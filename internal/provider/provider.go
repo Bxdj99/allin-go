@@ -29,8 +29,8 @@ import (
 	"allin/internal/provider/qoder"
 	"allin/internal/provider/raccoon"
 	"allin/internal/provider/trae"
-	"allin/internal/provider/workbuddy"
 	"allin/internal/provider/wenxin"
+	"allin/internal/provider/workbuddy"
 )
 
 // Kind 是供应商协议族。
@@ -95,6 +95,9 @@ func init() {
 		pool = x509.NewCertPool()
 	}
 	pool.AppendCertsFromPEM(caBundle)
+
+	// trae 用自己的指纹客户端（utls），也要带上这份内置 CA
+	trae.SetRootCertPool(pool)
 
 	// 所有供应商包共用同一份带内置 CA 的 Transport。
 	// 静态二进制在 Android 上找不到系统根证书（证书在 /system/etc/security/cacerts，
@@ -381,6 +384,15 @@ func BuildRequest(kind, baseURL, apiPath, key string, acct *config.Account, body
 		// 这里把「客户端发来的标准 OpenAI 请求体」翻译成上游要的形状；
 		// model 已经由网关改写进 body，所以不用额外传。
 		opts := trae.Options{Function: headerOf(extra, "X-Allin-Function")}
+		// model_name 是 Trae 的「模型变体名」，形如 qwen3.8-flash__dev。
+		//
+		// 实测：同一 token、同一指纹，带 model_name → 200 正常出流；
+		// 不带 → 上游回 {code:4011, rate limit}（又一个假限流）。
+		// 它是 Trae 模型目录里 modelMeta[model].modelName 的值，
+		// 由网关从同步到的目录里取，通过 X-Allin-Model-Name 头传进来。
+		if mn := headerOf(extra, "X-Allin-Model-Name"); mn != "" {
+			opts.ModelName = mn
+		}
 		if v := headerOf(extra, "X-Allin-Context-Window"); v != "" {
 			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
 				opts.PromptMaxTokens = n
@@ -452,8 +464,16 @@ func BuildRequest(kind, baseURL, apiPath, key string, acct *config.Account, body
 			DeviceID: acct.DeviceID, MachineID: acct.MachineID,
 			PublicKey: acct.PublicKey, PrivateKey: acct.PrivateKey,
 		}
+		// uid 必须在：缺了上游回 {code:4011, rate limit}，看起来像限流，
+		// 实际是「没告诉我你是谁」。老配置可能没存 uid，
+		// 这里从 Cloud-IDE-JWT 的 data.id 现解一个兜底，
+		// 避免整个 trae 通道被这条假错误堵死。
+		uid := acct.UID
+		if uid == "" {
+			uid = trae.UIDFromToken(key)
+		}
 		headers := trae.Headers(&trae.Account{
-			UID: acct.UID, Token: key,
+			UID: uid, Token: key,
 			DeviceID: acct.DeviceID, MachineID: acct.MachineID,
 		})
 		for k, v := range headers {

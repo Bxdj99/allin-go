@@ -32,6 +32,9 @@ type credUpdate struct {
 	access   string
 	refresh  string
 	expires  int64
+	// uid 是 x-uid 头的来源（trae 必需）。放在这里是为了让续期补上的
+	// uid 真能落盘 —— 否则每个请求都带空 x-uid，上游回假的 4011 限流。
+	uid string
 }
 
 // keepaliveAll 对所有（或指定供应商的）带 refresh 账号做一次续期。
@@ -71,6 +74,7 @@ func (s *Server) keepaliveAll(ctx context.Context, wantPID string) (results []ke
 
 			// 记下续期前的凭据，用于判断是否真的变了
 			oldAccess, oldRefresh, oldExpires := a.Access, a.Refresh, a.Expires
+			oldUID := a.UID
 
 			err := s.refreshOne(ctx, p, a)
 			switch {
@@ -81,13 +85,15 @@ func (s *Server) keepaliveAll(ctx context.Context, wantPID string) (results []ke
 				if s.pool.NeedRelogin(p.ID, a.ID) {
 					s.pool.MarkNeedRelogin(p.ID, a.ID, false)
 				}
-				if a.Access != oldAccess || a.Refresh != oldRefresh || a.Expires != oldExpires {
+				if a.Access != oldAccess || a.Refresh != oldRefresh ||
+					a.Expires != oldExpires || a.UID != oldUID {
 					updates = append(updates, credUpdate{
 						provider: p.ID,
 						account:  a.ID,
 						access:   a.Access,
 						refresh:  a.Refresh,
 						expires:  a.Expires,
+						uid:      a.UID,
 					})
 				}
 			case isSkipRefresh(err):
@@ -130,6 +136,9 @@ func (s *Server) mergeCredentials(updates []credUpdate) error {
 			a.Access = u.access
 			a.Refresh = u.refresh
 			a.Expires = u.expires
+			if u.uid != "" {
+				a.UID = u.uid
+			}
 			applied++
 			break
 		}

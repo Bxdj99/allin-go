@@ -3,6 +3,7 @@ package trae
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -37,8 +38,8 @@ type Flow struct {
 // Account 是登录成功后的账号凭据。
 type Account struct {
 	UID        string `json:"uid"`
-	Token      string `json:"token"`      // Cloud-IDE-JWT
-	Refresh    string `json:"refresh"`    // 刷新令牌
+	Token      string `json:"token"`   // Cloud-IDE-JWT
+	Refresh    string `json:"refresh"` // 刷新令牌
 	DeviceID   string `json:"deviceId"`
 	MachineID  string `json:"machineId"`
 	PublicKey  string `json:"publicKey"`
@@ -300,9 +301,9 @@ func exchangeOnce(ident *Identity, refresh, clientID, platform, version string) 
 
 	var env struct {
 		Result struct {
-			Token        string `json:"Token"`
-			RefreshToken string `json:"RefreshToken"`
-			TokenExpireAt any   `json:"TokenExpireAt"`
+			Token         string `json:"Token"`
+			RefreshToken  string `json:"RefreshToken"`
+			TokenExpireAt any    `json:"TokenExpireAt"`
 		} `json:"Result"`
 		responseMetadata any
 	}
@@ -317,38 +318,43 @@ func exchangeOnce(ident *Identity, refresh, clientID, platform, version string) 
 	if nextRefresh == "" {
 		nextRefresh = refresh
 	}
-	return &Account{
+	acc := &Account{
 		Token:      env.Result.Token,
 		Refresh:    nextRefresh,
 		DeviceID:   ident.DeviceID,
 		MachineID:  ident.MachineID,
 		PublicKey:  ident.PublicKey,
 		PrivateKey: ident.PrivateKey,
-	}, nil
+	}
+	// 续期路径必须把 uid 补回来：x-uid 缺了上游会回假的 4011 限流。
+	if uid := UIDFromToken(acc.Token); uid != "" {
+		acc.UID = uid
+	}
+	return acc, nil
 }
 
 // Headers 构造调用 Trae API 需要的头（伪装 Windows 桌面端）。
 func Headers(acc *Account) map[string]string {
 	h := map[string]string{
-		"Content-Type":        "application/json",
-		"Authorization":       "Cloud-IDE-JWT " + acc.Token,
-		"X-Cloudide-Token":    acc.Token,
-		"x-ide-token":         acc.Token,
-		"x-uid":               acc.UID,
-		"x-app-id":            AppID,
-		"x-device-id":         acc.DeviceID,
-		"x-machine-id":        acc.MachineID,
-		"x-request-id":        newUUID(),
-		"x-app-version":       "0.1.69",
-		"x-app-version-code":  "20260917",
-		"x-ide-version":       "0.1.69",
-		"x-ide-version-code":  "20260917",
-		"x-ide-version-type":  "stable",
-		"x-device-cpu":        "AMD",
-		"x-device-brand":      Brand,
-		"x-device-type":       "windows",
-		"x-os-version":        "Windows 10",
-		"x-system-type":       "Windows",
+		"Content-Type":       "application/json",
+		"Authorization":      "Cloud-IDE-JWT " + acc.Token,
+		"X-Cloudide-Token":   acc.Token,
+		"x-ide-token":        acc.Token,
+		"x-uid":              acc.UID,
+		"x-app-id":           AppID,
+		"x-device-id":        acc.DeviceID,
+		"x-machine-id":       acc.MachineID,
+		"x-request-id":       newUUID(),
+		"x-app-version":      "0.1.69",
+		"x-app-version-code": "20260917",
+		"x-ide-version":      "0.1.69",
+		"x-ide-version-code": "20260917",
+		"x-ide-version-type": "stable",
+		"x-device-cpu":       "AMD",
+		"x-device-brand":     Brand,
+		"x-device-type":      "windows",
+		"x-os-version":       "Windows 10",
+		"x-system-type":      "Windows",
 	}
 	return h
 }
@@ -371,4 +377,54 @@ func newUUID() string {
 	b[8] = (b[8] & 0x3f) | 0x80
 	s := hex.EncodeToString(b)
 	return strings.Join([]string{s[0:8], s[8:12], s[12:16], s[16:20], s[20:32]}, "-")
+}
+
+// UIDFromToken 从 Cloud-IDE-JWT 里解出用户 id。
+//
+// 为什么必须解：调用 Trae 接口时要带 x-uid 头，上游靠它认账号。
+// 缺了 x-uid，上游不会报「缺参数」，而是回 {code:4011,
+// "your requests have exceeded the rate limit"} —— 一个极具误导性的
+// 假限流。实测两个不同账号、两个不同出口 IP 都稳定复现，换 IP 换号都没用。
+//
+// token 的载荷形如：
+//
+//	{"data":{"id":"146713860384474","type":"user",...},"exp":..,"iat":..}
+//
+// 注意 uid 是嵌在 data.id 里的，不在顶层，所以早先从顶层
+// 找 UID/uid/userId 才一直是空字符串。
+func UIDFromToken(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		// 有些实现带 padding，补一次再解
+		padded := parts[1]
+		if m := len(padded) % 4; m > 0 {
+			padded += strings.Repeat("=", 4-m)
+		}
+		payload, err = base64.URLEncoding.DecodeString(padded)
+		if err != nil {
+			return ""
+		}
+	}
+	var claims map[string]any
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	// 先看顶层（不同版本可能不同），再退回 data.id
+	for _, k := range []string{"UID", "uid", "UserId", "userId"} {
+		if v, ok := claims[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	if data, ok := claims["data"].(map[string]any); ok {
+		for _, k := range []string{"id", "uid", "ID"} {
+			if v, ok := data[k].(string); ok && v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }

@@ -70,6 +70,15 @@ func (s *Server) refreshTrae(ctx context.Context, a *config.Account) error {
 		if r.acc.Expires > 0 {
 			a.Expires = r.acc.Expires
 		}
+		// uid 是 x-uid 头的来源，缺了上游会回假的 4011 限流。
+		// 老配置里可能是空的，这里顺手补上。
+		if r.acc.UID != "" {
+			a.UID = r.acc.UID
+		} else if a.UID == "" {
+			if uid := trae.UIDFromToken(a.Access); uid != "" {
+				a.UID = uid
+			}
+		}
 		log.Printf("Trae 续期成功: %s（access 变化=%v）", a.ID, oldAccess != a.Access)
 		return nil
 	}

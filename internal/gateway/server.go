@@ -686,7 +686,30 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				stepBody = workbuddy.InjectPromptCacheKey(stepBody, acct.UID, sessKey)
 			}
 
-			upreq, err := provider.BuildRequest(kind, stepBase, apiPath, acct.Key(), acct, stepBody, sp.Headers)
+			// Trae 需要 model_name（模型变体名），缺了上游回假的 4011 限流。
+			// 变体规则实测：个人免费账号走 __dev，内部目录里也有 __max 的超大档。
+			// 这里按模型名推导，用户不用手工配。
+			extraHeaders := sp.Headers
+			if kind == provider.KindTrae {
+				mn := "qwen3.8-flash__dev"
+				if strings.Contains(step.Model, "claude") {
+					mn = step.Model + "__max"
+				} else {
+					mn = step.Model + "__dev"
+				}
+				if extraHeaders == nil {
+					extraHeaders = map[string]string{}
+				} else {
+					cp := make(map[string]string, len(extraHeaders)+1)
+					for k, v := range extraHeaders {
+						cp[k] = v
+					}
+					extraHeaders = cp
+				}
+				extraHeaders["X-Allin-Model-Name"] = mn
+				_ = mn
+			}
+			upreq, err := provider.BuildRequest(kind, stepBase, apiPath, acct.Key(), acct, stepBody, extraHeaders)
 			if err != nil {
 				s.fail(w, http.StatusInternalServerError, "构造上游请求失败: "+err.Error())
 				return
@@ -700,7 +723,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			if s.statsEnabled() {
 				quality.RecordAttempt()
 			}
-			resp, err := provider.HTTPClient.Do(upreq)
+			// trae 必须走指纹伪装客户端。
+			//
+			// 上游按 TLS ClientHello 白名单识别客户端：不带 GREASE 的
+			// OpenSSL / Go 默认指纹一律被回 {code:4011, rate limit}，
+			// 同 token、同请求头、同 IP，换成 Chrome/Android 指纹立刻 200。
+			// 详见 internal/provider/trae/fingerprint.go 的实测记录。
+			var resp *http.Response
+			if kind == provider.KindTrae {
+				resp, err = trae.DoFingerprinted(upreq, stepBody)
+			} else {
+				resp, err = provider.HTTPClient.Do(upreq)
+			}
 			if err != nil {
 				uc.fail(sp.ID, step.Model)
 				s.pool.Fail(sp.ID, acct.ID, 0, err.Error())
