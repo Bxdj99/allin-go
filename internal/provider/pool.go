@@ -11,7 +11,16 @@ import (
 
 // 账号健康状态。上游 401/403 视为凭据失效，429/5xx 视为临时故障，两者冷却时长不同。
 const (
-	coolAuth = 30 * time.Minute // 凭据失效：短时间内别再用
+	// coolAuth 是首次收到 401/403 时的冷却。
+	//
+	// 原来写 30 分钟，配合「失败次数倍增」变成第 1 次 30 分、第 2 次 60 分，
+	// 第 3 次直接 7 天 —— 对没有 refresh 的 cookie 账号（小浣熊这类）太狠了：
+	// 上游偶尔一次 401（限流误报、网关抖动、短暂网络问题导致的鉴权失败）
+	// 就让账号消失半小时，用户看到的就是「小浣熊很快就进冷却」。
+	//
+	// 改成 2 分钟起步：真的凭据失效会在 3 次内升到 7 天（见下面 failures>=3 分支），
+	// 假 401 则 2 分钟就恢复，代价小得多。
+	coolAuth = 2 * time.Minute
 	// coolDeadCredential 是「凭据确定失效」的冷却时长。
 	// token 过期或账号被封不会自己好，继续每 10 分钟试一次纯属浪费。
 	coolDeadCredential = 7 * 24 * time.Hour
@@ -705,6 +714,10 @@ func (p *Pool) fail(pid, aid string, status int, reason, errBody string) {
 
 	var cool time.Duration
 	switch {
+	case (status == 401 || status == 403) && authFailureIsActuallyRateLimit(errBody):
+		// 401/403 但内容是限流文案 —— 按限流处理，不能当凭据失效。
+		// 否则一次上游误报就把账号冻 30 分钟起步（小浣熊那边就是这样卡住的）。
+		cool = coolRateLimit
 	case status == 401 || status == 403:
 		cool = coolAuth
 	case status == 429:
@@ -742,7 +755,7 @@ func (p *Pool) fail(pid, aid string, status int, reason, errBody string) {
 	//
 	// 积分刷新那条路径另有一套更快的判定（见 gateway.credits_refresh）：
 	// 它 90 秒一轮，等 3 次会白刷 6 分钟，所以在那里用 MarkNeedRelogin 直接打标。
-	if (status == 401 || status == 403) && st.failures >= 3 {
+	if (status == 401 || status == 403) && st.failures >= 3 && !authFailureIsActuallyRateLimit(errBody) {
 		st.coolUntil = time.Now().Add(coolDeadCredential)
 		st.needRelogin = true
 		return

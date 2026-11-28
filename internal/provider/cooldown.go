@@ -196,3 +196,37 @@ func extractMessage(errBody string) string {
 	}
 	return probe.Message
 }
+
+// authFailureIsActuallyRateLimit 判断一个 401/403 是否其实是限流误报。
+//
+// 为什么需要这一层：有些上游在限流或风控时不用 429，而是回 401 + 限流文案
+// （trae 就是典型：它把「客户端指纹不对」也说成 rate limit，状态码给 401/200）。
+// 如果一律按「凭据失效」处理，账号会被 30 分钟起步、连续几次直接冻 7 天 ——
+// 用户看到的就是「小浣熊很容易进冷却」。
+//
+// 判据只在响应体里明确说了限流/频率/过多请求时才成立，且要求没有
+// 明确的鉴权失败措辞，避免把真失效误判成限流。
+func authFailureIsActuallyRateLimit(errBody string) bool {
+	if errBody == "" || len(errBody) > 64<<10 {
+		return false
+	}
+	lower := strings.ToLower(errBody)
+
+	// 明确说了限流
+	limited := strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "too many requests") ||
+		strings.Contains(lower, "exceeded the rate") ||
+		strings.Contains(lower, "频率") ||
+		strings.Contains(lower, "请求过于频繁")
+	if !limited {
+		return false
+	}
+
+	// 但同时明确说了鉴权失败 → 按凭据失效处理，别心软
+	authy := strings.Contains(lower, "not able to authenticate") ||
+		strings.Contains(lower, "invalid token") ||
+		strings.Contains(lower, "unauthorized") ||
+		strings.Contains(lower, "登录已失效") ||
+		strings.Contains(lower, "未授权")
+	return !authy
+}
