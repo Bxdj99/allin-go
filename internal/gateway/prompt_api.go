@@ -62,15 +62,26 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mode 只能是 passthrough / inject / replace / scrub / inject+scrub"})
 			return
 		}
-		// scrub 不需要提示词正文：它是剥离模式，不是注入模式
-		if mode != prompt.ModePassthrough && mode != prompt.ModeScrub && body.Inline == "" && body.File == "" {
+		// scrub 不需要提示词正文：它是剥离模式，不是注入模式。
+		// 其它模式要正文，但「原来就存过正文」也算数（见下面的保留逻辑）。
+		hasText := body.Inline != "" || body.File != "" ||
+			cfg.Prompt.Inline != "" || cfg.Prompt.File != ""
+		if mode != prompt.ModePassthrough && mode != prompt.ModeScrub && !hasText {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "选了 " + mode + " 就必须填提示词正文或文件路径"})
 			return
 		}
+		// 只改传进来的字段，没传的保留原值。
+		//
+		// 之前是整个替换，于是从 inject 切到 scrub（scrub 不需要正文）
+		// 时 inline 被清空 —— 用户再切回来人设就没了，而且不报错，
+		// 只有下次发请求才发现「怎么变成裸模型了」。
+		_, inline, file := prompt.MergeConfig(
+			cfg.Prompt.Mode, cfg.Prompt.Inline, cfg.Prompt.File,
+			mode, body.Inline, strings.TrimSpace(body.File))
 		cfg.Prompt = config.PromptConfig{
 			Mode:   mode,
-			Inline: body.Inline,
-			File:   strings.TrimSpace(body.File),
+			Inline: inline,
+			File:   file,
 		}
 		if err := s.store.Save(cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存失败: " + err.Error()})
@@ -79,7 +90,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
 			"mode":   mode,
-			"length": len(body.Inline),
+			"length": len(inline),
 			"hint":   "已保存，下一个请求立即生效（无需重启）",
 		})
 		return
