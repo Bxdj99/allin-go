@@ -11,7 +11,7 @@ import (
 // loadPromptText 按配置读取要注入的系统提示词。
 func loadPromptText(cfg *config.Config) (string, error) {
 	mode := strings.TrimSpace(cfg.Prompt.Mode)
-	if mode != prompt.ModeInject && mode != prompt.ModeReplace {
+	if mode != prompt.ModeInject && mode != prompt.ModeReplace && mode != prompt.ModeInjectScrub {
 		return "", nil
 	}
 	if cfg.Prompt.File != "" {

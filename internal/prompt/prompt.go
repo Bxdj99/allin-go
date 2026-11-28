@@ -23,6 +23,9 @@ const (
 	// ModeScrub 保留客户端提示词，只剥掉「第三方 agent 身份」的行。
 	// 用于上游按内容指纹风控的场景（DSHA / dshgo 那条线）。
 	ModeScrub = "scrub"
+	// ModeInjectScrub 先剥掉客户端提示词里的第三方身份痕迹，再注入自己的。
+	// 相当于 scrub + inject 组合：既要人设，又要过上游的内容风控。
+	ModeInjectScrub = "inject+scrub"
 )
 
 // Config 是提示词配置（与 Java 版的 prompt 字段兼容并扩展）。
@@ -34,7 +37,7 @@ type Config struct {
 
 // Load 返回要注入的提示词正文。File 优先，其次 Inline。
 func (c Config) Load() (string, error) {
-	if c.Mode != ModeInject && c.Mode != ModeReplace {
+	if c.Mode != ModeInject && c.Mode != ModeReplace && c.Mode != ModeInjectScrub {
 		return "", nil
 	}
 	if c.File != "" {

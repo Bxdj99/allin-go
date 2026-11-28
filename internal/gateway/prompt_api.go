@@ -37,6 +37,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 				{"value": "inject", "label": "inject — 插在客户端提示词前面（压过它）"},
 				{"value": "replace", "label": "replace — 丢掉客户端自带的，只用自己的"},
 				{"value": "scrub", "label": "scrub — 保留客户端的，只剥掉 DeepSeek Harness 身份行（修 dshgo 被上游拒）"},
+				{"value": "inject+scrub", "label": "inject+scrub — 先剥掉身份行，再把自己的提示词前置（既要人设又要过风控）"},
 			},
 		})
 		return
@@ -53,11 +54,12 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		}
 		mode := strings.TrimSpace(body.Mode)
 		switch mode {
-		case prompt.ModePassthrough, prompt.ModeInject, prompt.ModeReplace, prompt.ModeScrub:
+		case prompt.ModePassthrough, prompt.ModeInject, prompt.ModeReplace,
+			prompt.ModeScrub, prompt.ModeInjectScrub:
 		case "":
 			mode = prompt.ModePassthrough
 		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mode 只能是 passthrough / inject / replace / scrub"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mode 只能是 passthrough / inject / replace / scrub / inject+scrub"})
 			return
 		}
 		// scrub 不需要提示词正文：它是剥离模式，不是注入模式

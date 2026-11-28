@@ -547,7 +547,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 所以放在网关这层处理 —— 客户端一个字节都不用改。
 	//
 	// 只动 system / developer 消息，用户消息不动：用户可能正在讨论这些产品名。
-	if strings.TrimSpace(cfg.Prompt.Mode) == prompt.ModeScrub {
+	pmode := strings.TrimSpace(cfg.Prompt.Mode)
+	// inject+scrub：先剥身份痕迹，再注入人设（下面那段注入会把 mode 当 inject 用）。
+	if pmode == prompt.ModeScrub || pmode == prompt.ModeInjectScrub {
 		if upstreamProto == protocolAnthropic {
 			if nb, n, serr := prompt.ApplyScrubAnthropic(upstreamBody); serr == nil {
 				upstreamBody = nb
@@ -566,13 +568,20 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 
 	// 系统提示词注入：网关层强制，客户端改不掉
+	//
+	// inject+scrub 走到这里时按 inject 处理：身份行已经在上面剥掉了，
+	// 现在把自己的提示词前置上去，两份都保留。
+	injectMode := pmode
+	if injectMode == prompt.ModeInjectScrub {
+		injectMode = prompt.ModeInject
+	}
 	if ptext, perr := loadPromptText(cfg); perr == nil && ptext != "" {
 		if upstreamProto == protocolAnthropic {
-			if nb, aerr := prompt.ApplyAnthropic(upstreamBody, ptext, cfg.Prompt.Mode); aerr == nil {
+			if nb, aerr := prompt.ApplyAnthropic(upstreamBody, ptext, injectMode); aerr == nil {
 				upstreamBody = nb
 			}
 		} else {
-			if nb, aerr := prompt.ApplyOpenAI(upstreamBody, ptext, cfg.Prompt.Mode); aerr == nil {
+			if nb, aerr := prompt.ApplyOpenAI(upstreamBody, ptext, injectMode); aerr == nil {
 				upstreamBody = nb
 			}
 		}
