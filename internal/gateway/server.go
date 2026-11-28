@@ -538,6 +538,33 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 	}
 
+	// mode=scrub：不注入自己的提示词，只剥掉客户端提示词里的身份痕迹。
+	//
+	// 为什么要有这个模式：有些上游按内容指纹风控，提示词里带
+	// "You are an AI agent powered by DeepSeek Harness" 这类身份行、
+	// 或 dsh-file-reference / dsh-harness-dev-context 这些带产品名的说明段，
+	// 整个请求就被拒。客户端（dshgo / dshmobile）每次升级都会把源码覆盖回去，
+	// 所以放在网关这层处理 —— 客户端一个字节都不用改。
+	//
+	// 只动 system / developer 消息，用户消息不动：用户可能正在讨论这些产品名。
+	if strings.TrimSpace(cfg.Prompt.Mode) == prompt.ModeScrub {
+		if upstreamProto == protocolAnthropic {
+			if nb, n, serr := prompt.ApplyScrubAnthropic(upstreamBody); serr == nil {
+				upstreamBody = nb
+				if n > 0 {
+					log.Printf("提示词脱敏: 剥掉 %d 处身份痕迹（Anthropic）", n)
+				}
+			}
+		} else {
+			if nb, n, serr := prompt.ApplyScrubOpenAI(upstreamBody); serr == nil {
+				upstreamBody = nb
+				if n > 0 {
+					log.Printf("提示词脱敏: 剥掉 %d 处身份痕迹", n)
+				}
+			}
+		}
+	}
+
 	// 系统提示词注入：网关层强制，客户端改不掉
 	if ptext, perr := loadPromptText(cfg); perr == nil && ptext != "" {
 		if upstreamProto == protocolAnthropic {

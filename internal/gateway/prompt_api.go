@@ -36,6 +36,7 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 				{"value": "passthrough", "label": "passthrough — 原样转发，不注入"},
 				{"value": "inject", "label": "inject — 插在客户端提示词前面（压过它）"},
 				{"value": "replace", "label": "replace — 丢掉客户端自带的，只用自己的"},
+				{"value": "scrub", "label": "scrub — 保留客户端的，只剥掉 DeepSeek Harness 身份行（修 dshgo 被上游拒）"},
 			},
 		})
 		return
@@ -52,14 +53,15 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		}
 		mode := strings.TrimSpace(body.Mode)
 		switch mode {
-		case prompt.ModePassthrough, prompt.ModeInject, prompt.ModeReplace:
+		case prompt.ModePassthrough, prompt.ModeInject, prompt.ModeReplace, prompt.ModeScrub:
 		case "":
 			mode = prompt.ModePassthrough
 		default:
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mode 只能是 passthrough / inject / replace"})
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "mode 只能是 passthrough / inject / replace / scrub"})
 			return
 		}
-		if mode != prompt.ModePassthrough && body.Inline == "" && body.File == "" {
+		// scrub 不需要提示词正文：它是剥离模式，不是注入模式
+		if mode != prompt.ModePassthrough && mode != prompt.ModeScrub && body.Inline == "" && body.File == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "选了 " + mode + " 就必须填提示词正文或文件路径"})
 			return
 		}

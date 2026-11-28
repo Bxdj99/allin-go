@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"allin/internal/config"
+	"allin/internal/provider/trae"
 )
 
 // 端到端：起一个假的 Trae 上游，走完整的 /v1/chat/completions 链路。
@@ -18,7 +19,7 @@ import (
 func TestTraeEndToEnd(t *testing.T) {
 	var gotPath string
 	var gotBody map[string]any
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
@@ -29,6 +30,11 @@ func TestTraeEndToEnd(t *testing.T) {
 		_, _ = io.WriteString(w, traeSSE)
 	}))
 	defer upstream.Close()
+	// trae 现在强制走带指纹伪装的 TLS 客户端（见 internal/provider/trae/fingerprint.go），
+	// 测试服务器也得是 TLS，并让客户端信任这张自签证书。
+	if tr, ok := upstream.Client().Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
+		trae.SetRootCertPool(tr.TLSClientConfig.RootCAs)
+	}
 
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

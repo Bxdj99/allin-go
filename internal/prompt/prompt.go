@@ -20,6 +20,9 @@ const (
 	ModePassthrough = "passthrough" // 原样转发（默认）
 	ModeInject      = "inject"      // 强制注入
 	ModeReplace     = "replace"     // 替换客户端自带的 system
+	// ModeScrub 保留客户端提示词，只剥掉「第三方 agent 身份」的行。
+	// 用于上游按内容指纹风控的场景（DSHA / dshgo 那条线）。
+	ModeScrub = "scrub"
 )
 
 // Config 是提示词配置（与 Java 版的 prompt 字段兼容并扩展）。
