@@ -101,6 +101,9 @@ func init() {
 
 	// trae 用自己的指纹客户端（utls），也要带上这份内置 CA
 	trae.SetRootCertPool(pool)
+	// Codex 走独立的 HTTP/1.1 客户端（ChatGPT 后端协商 h2 会被 reset），
+	// 也要带上内置根证书，否则 Android 上全员 x509 失败。
+	codex.SetCodexRootCAs(pool)
 
 	// 所有供应商包共用同一份带内置 CA 的 Transport。
 	// 静态二进制在 Android 上找不到系统根证书（证书在 /system/etc/security/cacerts，
