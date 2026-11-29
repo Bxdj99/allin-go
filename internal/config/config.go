@@ -219,6 +219,16 @@ type Provider struct {
 	//   "expiry"     到期优先：优先用完最早过期的额度
 	RouteMode string `json:"routeMode,omitempty"`
 
+	// Custom 表示这是用户自定义的供应商（中转站等）。
+	// 自定义供应商的模型名要生成公开别名，避免与路由语法撞车。
+	Custom bool `json:"custom,omitempty"`
+	// ModelAliases 是「真实模型名 → 公开别名」的映射。
+	// 由别名系统生成后写回，保证重启后别名不变。
+	ModelAliases map[string]string `json:"modelAliases,omitempty"`
+	// CatalogModels 是探测到的模型目录（可能含未选中的）。
+	// 别名系统会用它给未选中的模型也留一个解析入口。
+	CatalogModels []string `json:"catalogModels,omitempty"`
+
 	// PreferredAccountID 是「优先账号」：只要它可用就一直优先用它。
 	//
 	// 为什么需要：换号会让上游前缀缓存失效（整段输入从约 10% 计价变全价）。
