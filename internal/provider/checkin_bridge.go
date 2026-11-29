@@ -35,7 +35,7 @@ func SetWorkBuddyCheckin(fn func(ctx context.Context, acc *AllowanceAccount) (*C
 // TaskOptions.Checkin 是 nil（签到回调由 gateway 注入），
 // 所以 RunAllTasks 里的签到这一步压根没跑，10 个账号全返回
 // 「签到未产生结果」。现在改成走注入。
-func workbuddyCheckin(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func workbuddyCheckin(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	if WorkBuddyCheckinFunc == nil {
 		return &CheckinResult{
 			Outcome: CheckinUnknown,
@@ -104,7 +104,7 @@ func loomyRefreshDaily(ctx context.Context, acc *AllowanceAccount) (*CheckinResu
 //	9095 → ineligible
 //	其他非 0 → rejected
 //	claim 后 checked_in=true 才算 done，否则 unknown
-func traeCheckin(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func traeCheckin(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	status, err := traeCheckinCall(ctx, acc, "status")
 	if err != nil {
 		return classifyCheckinErr(err), nil
@@ -119,6 +119,7 @@ func traeCheckin(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, er
 		return &CheckinResult{Outcome: CheckinInactive, Message: "签到活动未开放"}, nil
 	}
 
+	ev.Claim()
 	claim, err := traeCheckinCall(ctx, acc, "claim")
 	if err != nil {
 		return classifyCheckinErr(err), nil

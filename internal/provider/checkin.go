@@ -88,23 +88,42 @@ func Checkin(ctx context.Context, kind string, acc *AllowanceAccount) (*CheckinR
 	if acc == nil {
 		return &CheckinResult{Outcome: CheckinFailed, Message: "账号为空"}, nil
 	}
+	// 证据链：记录阶段，失败时据此判断「能不能重试」。
+	// 这是「查询失败」与「领取后未确认」的唯一区分依据。
+	ev := BeginCheckinEvidence()
+	ev.PrepareCredential()
+	res, err := checkinWithEvidence(ctx, kind, acc, ev)
+	if err != nil {
+		// 连结果都没拿到：交给证据链推导
+		return ev.CheckinFailure(err), nil
+	}
+	return res, nil
+}
+
+// checkinWithEvidence 按供应商分发，同时把阶段写进证据链。
+func checkinWithEvidence(ctx context.Context, kind string, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	k := NormalizeKind(kind)
+	// 除 ZCode / Qoder 这类「查询即领取」的之外，先标记进入状态查询阶段
+	switch k {
+	case "workbuddy", "raccoon", "loomy", "minimax-code", "trae-cn":
+		ev.QueryStatus()
+	}
 	switch k {
 	case "workbuddy":
-		return checkinWorkBuddy(ctx, acc)
+		return checkinWorkBuddy(ctx, acc, ev)
 	case "raccoon":
-		return checkinRaccoon(ctx, acc)
+		return checkinRaccoon(ctx, acc, ev)
 	case "loomy":
-		return checkinLoomy(ctx, acc)
+		return checkinLoomy(ctx, acc, ev)
 	case "minimax-code":
-		return checkinMiniMax(ctx, acc)
+		return checkinMiniMax(ctx, acc, ev)
 	case "trae-cn":
-		return checkinTrae(ctx, acc)
+		return checkinTrae(ctx, acc, ev)
 	case "zcode":
-		return checkinZCode(ctx, acc)
+		return checkinZCode(ctx, acc, ev)
 	case "qoder_cn":
 		// Qoder 的签到就是活动领奖，查询与领取共用同一套判定。
-		return checkinQoder(ctx, acc)
+		return checkinQoder(ctx, acc, ev)
 	}
 	return &CheckinResult{
 		Outcome: CheckinIneligible,
@@ -148,7 +167,7 @@ func CheckinStatus(ctx context.Context, kind string, acc *AllowanceAccount) (*Ch
 //
 // 上游原话："A successful HTTP call or unchanged balance is never reward evidence."
 // 这句话是这套逻辑的核心：只有官方账单出现记录才算领到。
-func checkinRaccoon(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinRaccoon(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	tok := acc.Access
 	if tok == "" {
 		tok = acc.Token
@@ -174,6 +193,9 @@ func checkinRaccoon(ctx context.Context, acc *AllowanceAccount) (*CheckinResult,
 			Message: "账单查询范围不完整，请到官方客户端核对；不会重复领取",
 		}, nil
 	}
+
+	// 从这里开始「可能已经发出领取请求」—— 之后的失败不能当没发过。
+	ev.Claim()
 
 	// 触发发放。
 	//
@@ -443,7 +465,7 @@ func raccoonCheckinStatus(ctx context.Context, acc *AllowanceAccount) (*CheckinR
 // checkinLoomy 走 Loomy 的每日首次登录刷新。
 //
 // 上游语义：refreshed 表示「每日额度已刷新」，不是「签到成功」。
-func checkinLoomy(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinLoomy(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	if acc.Token == "" {
 		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少 session"}, nil
 	}
@@ -468,7 +490,7 @@ func checkinLoomy(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, e
 // 这套签名 + 面板解析在 minimax 包里已经完整实现了（CheckinFull），
 // 这里直接调它，不要自己拼请求 —— 之前我拼了个 /v1/api/openplatform/user/sign_in，
 // 那个端点根本不存在。
-func checkinMiniMax(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinMiniMax(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	if acc.Access == "" && acc.Token == "" {
 		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
 	}
@@ -524,9 +546,9 @@ func checkinMiniMax(ctx context.Context, acc *AllowanceAccount) (*CheckinResult,
 }
 
 // checkinTrae 走 Trae 的签到。
-func checkinTrae(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinTrae(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	// Trae 的签到需要签名，走 trae 包的实现
-	return traeCheckin(ctx, acc)
+	return traeCheckin(ctx, acc, ev)
 }
 
 // traeCheckinStatus 只查 Trae 签到状态。
@@ -559,7 +581,7 @@ const (
 //
 // 领取需要具体的 campaignId，且上游要求面板二次确认，
 // 所以这里只做到「查到状态」，可领时返回 available 并附上活动 id。
-func checkinQoder(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinQoder(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	return qoderCampaignStatus(ctx, acc)
 }
 
@@ -708,7 +730,7 @@ func qoderCredit(item map[string]any) int {
 //   - 可领列表为空 → not_offered，不是失败
 //   - 需要验证码 / 读不到验证码配置 → 一个请求都不发
 //   - 领取结果不确定 → unknown，当天不重放
-func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+func checkinZCode(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
 	jwt := acc.Refresh
 	if jwt == "" && strings.Count(acc.Access, ".") == 2 {
 		jwt = acc.Access
@@ -742,6 +764,9 @@ func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, e
 			Message: "ZCode 当前没有可领取的赠送计划（不代表账号有问题）",
 		}, nil
 	}
+
+	// 从这里开始可能已发出领取请求
+	ev.Claim()
 
 	// 逐个领
 	var claimed []string
@@ -804,8 +829,8 @@ func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, e
 }
 
 // checkinWorkBuddy 复用已有的 workbuddy 任务中心（它已包含签到等 10 项任务）。
-func checkinWorkBuddy(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
-	res, err := workbuddyCheckin(ctx, acc)
+func checkinWorkBuddy(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
+	res, err := workbuddyCheckin(ctx, acc, ev)
 	if err != nil {
 		return classifyCheckinErr(err), nil
 	}
