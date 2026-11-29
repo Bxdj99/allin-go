@@ -164,6 +164,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/usage/summary", s.withAuth(s.handleUsageSummary))
 	s.mux.HandleFunc("/api/usage/heatmap", s.withAuth(s.handleUsageHeatmap))
 	s.mux.HandleFunc("/api/usage/csv", s.withAuth(s.handleUsageCSV))
+	// 用量统计的额外视图（对齐上游 UsageLedger）
+	s.mux.HandleFunc("/api/usage/providers", s.withAuth(s.handleUsageProviderStats))
+	s.mux.HandleFunc("/api/usage/hourly", s.withAuth(s.handleUsageHourly))
+	s.mux.HandleFunc("/api/usage/recent", s.withAuth(s.handleUsageRecent))
 	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
 	s.mux.HandleFunc("/api/auth/workbuddy/start", s.withAuth(s.handleWorkBuddyStart))
 	s.mux.HandleFunc("/api/auth/workbuddy/poll", s.withAuth(s.handleWorkBuddyPoll))
@@ -198,6 +202,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckin))
 	// 凭据到期预警：只列不能自动续期的家
 	s.mux.HandleFunc("/api/credentials/expiring", s.withAuth(s.handleExpiringCredentials))
+	// 端点匿名探测：登录前先确认网络通不通
+	s.mux.HandleFunc("/api/providers/endpoint-probe", s.withAuth(s.handleEndpointProbe))
 	s.mux.HandleFunc("/api/checkin/run-all", s.withAuth(s.handleCheckinRunAll))
 
 	// 网关中间件：模型映射/参数覆盖/system 注入/思维链/敏感词
