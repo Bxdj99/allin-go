@@ -309,6 +309,33 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
+	// Responses 协议字段比 Chat 多得多。先做一次规范化：
+	// 剔除未知字段（新客户端可能带新字段，剔除比拒绝宽容）、
+	// 把显式 null 视为未提供、对明显不合法的值给出明确报错。
+	//
+	// 这样客户端拿到的是「哪个字段错了」，而不是上游含糊的 invalid request。
+	// 见 responses_normalize.go（对齐上游 ResponsesBridge.normalize）。
+	if r.Method == http.MethodPost && r.Body != nil {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+		_ = r.Body.Close()
+		if err == nil {
+			var req map[string]any
+			if json.Unmarshal(body, &req) == nil {
+				if normalized, nerr := NormalizeResponsesRequest(req); nerr == nil {
+					if nb, merr := json.Marshal(normalized); merr == nil {
+						body = nb
+					}
+				} else {
+					// 规范化失败说明请求本身不合法，直接回明确错误，
+					// 不必白跑一次上游
+					s.fail(w, http.StatusBadRequest, nerr.Error())
+					return
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.ContentLength = int64(len(body))
+		}
+	}
 	s.forward(w, r, "/responses", protocolOpenAI)
 }
 
