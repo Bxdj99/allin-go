@@ -31,6 +31,7 @@ import (
 	"allin/internal/provider/catpaw"
 	"allin/internal/provider/cline"
 	"allin/internal/provider/codex"
+	"allin/internal/provider/loomy"
 	"allin/internal/provider/minimax"
 	"allin/internal/provider/qoder"
 	"allin/internal/provider/raccoon"
@@ -95,6 +96,13 @@ type authVendor struct {
 // 注意 minimax / qoder / wenxin 三家的 provider id 与 vendor 名不同
 // （minimax-code / qoder_cn / wenxin_web），它们是包里定死的值，不能随手改。
 var authVendors = map[string]authVendor{
+	"loomy": {
+		ProviderID: loomy.ProviderID,
+		Name:       "讯飞 Loomy（手机号+短信）",
+		Kind:       loomy.ProviderID,
+		BaseURL:    loomy.GatewayBase,
+		Models:     []string{"loomy"},
+	},
 	"zcode": {
 		ProviderID: zcode.ProviderID,
 		Name:       "智谱 ZCode",
@@ -307,6 +315,10 @@ func (s *Server) handleProviderAuth(w http.ResponseWriter, r *http.Request) {
 		s.handleAuthPoll(w, r, vendor)
 	case "token":
 		s.handleAuthToken(w, r, vendor)
+	case "sendcode":
+		s.handleAuthSendCode(w, r, vendor)
+	case "code":
+		s.handleAuthSMSLogin(w, r, vendor)
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "不支持的动作: " + action})
 	}
@@ -570,6 +582,18 @@ func startAuthFlow(ctx context.Context, vendor string) (*authFlow, map[string]an
 		}
 		out["url"] = f.AuthorizeURL
 		out["hint"] = "打开授权页选择要授权的账号，完成 Qoder 设备码授权（无需粘贴）。"
+		return af, out, nil
+
+	case "loomy":
+		// Loomy 没有浏览器 OAuth，只能手机号+短信。
+		// start 直接告诉调用方该走哪个接口，不去打上游。
+		af := &authFlow{
+			vendor: vendor, provider: loomy.ProviderID,
+			created: now, deadline: now.Add(smsFlowTTL),
+		}
+		out["needsPhone"] = true
+		out["hint"] = "Loomy 用手机号登录：先 POST /api/auth/loomy/sendcode {\"phone\":\"1xxxxxxxxxx\"} 收码，" +
+			"再 POST /api/auth/loomy/code {\"phone\",\"code\",\"msgid\"} 换 session。"
 		return af, out, nil
 
 	case "zcode":
