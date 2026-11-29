@@ -343,6 +343,14 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 		// 会话已绑定的账号也会走到这里：余额跌破门槛时强制解绑换号。
 		// 代价是长对话可能中途换号，换号后上游 prompt cache 会失效一次
 		// （上下文由网关侧维护，对话本身不会断）。
+		// 严格模式：已绑定的会话也要过统一判据，不达标即解绑换号。
+		if p.reserveActive() && p.reserveIsStrict() {
+			if ok, why := p.strictAdmit(st, now); !ok {
+				log.Printf("[STRICT] %s", p.strictRejectReason(aid, st, why))
+				p.mu.Unlock()
+				return nil, false
+			}
+		}
 		if st != nil && p.shouldSwitchAway(st, now) {
 			// 缓存优先：命中率高的会话换号代价极大。
 			//
@@ -550,6 +558,17 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			}
 			continue
 		}
+		// 严格模式统一准入：放最前面，任何不达标的账号直接排除，不留兜底。
+		// 这里是所有选号路径的唯一入口，不允许下面再各自判一遍。
+		if stx := p.state[key(prov.ID, a.ID)]; p.reserveActive() && p.reserveIsStrict() {
+			if ok, why := p.strictAdmit(stx, now); !ok {
+				if lowFallback == nil {
+					lowFallback, lowFallbackState = a, stx
+				}
+				log.Printf("[STRICT] %s", p.strictRejectReason(a.ID, stx, why))
+				continue
+			}
+		}
 		// 余额明确不够（或严格模式下余额未知）的账号在候选阶段就剔除。
 		//
 		// 这一步和下面的 rank 分工不同，别合并：
@@ -586,8 +605,8 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 	}
 	// 连冷却兜底都没有，说明候选全被余额过滤掉了。
 	// 非严格模式退回余额最低门槛的那个（旧行为：不让用户看到「全部不可用」）；
-	// 严格模式保持 nil，由下面统一拒绝。
-	if best == nil && !p.reserveIsStrict() {
+	// 严格模式保持 nil —— 严格模式没有兜底，这是用户明确要求的。
+	if best == nil && !(p.reserveActive() && p.reserveIsStrict()) {
 		best, bestState = lowFallback, lowFallbackState
 	}
 	// 严格模式：选出来的账号若也低于保底值，就别派活。
@@ -859,6 +878,13 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		if fallback == nil {
 			fallback = a
 		}
+		// 严格模式统一准入：新会话选号同样不允许绕过。
+		if stx := p.state[key(prov.ID, a.ID)]; p.reserveActive() && p.reserveIsStrict() {
+			if ok, why := p.strictAdmit(stx, now); !ok {
+				log.Printf("[STRICT] 新会话排除 %s", p.strictRejectReason(a.ID, stx, why))
+				continue
+			}
+		}
 		// 新会话门槛：余额达到 minSessionCredits 的账号优先。
 		//
 		// 为什么单独一档：新会话本来没有缓存可保，
@@ -892,6 +918,13 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 			p.state[key(prov.ID, best.ID)] = st
 		}
 		st.lastUsed = now
+	}
+	// 严格模式：返回前再过一次统一判据，任何路径都不许绕过，也不留兜底。
+	if best == nil && fallback != nil && p.reserveActive() && p.reserveIsStrict() {
+		if ok, why := p.strictAdmit(p.state[key(prov.ID, fallback.ID)], now); !ok {
+			log.Printf("[STRICT] 兜底也被拒 %s", p.strictRejectReason(fallback.ID, p.state[key(prov.ID, fallback.ID)], why))
+			fallback = nil
+		}
 	}
 	p.mu.Unlock()
 	if best != nil {

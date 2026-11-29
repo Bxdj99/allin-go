@@ -69,14 +69,18 @@ func TestStrictReserveSticky(t *testing.T) {
 	}
 }
 
-// 没有积分快照的账号不该被严格模式拦
-func TestStrictReserveAllowsUnknownBalance(t *testing.T) {
+// 严格模式下，没有积分快照的账号必须被拦 —— 不拿未知余额去赌。
+//
+// 注意：这条语义是用户明确要求的「开了严格模式，不符合要求全部排除」。
+// 早先的实现对未知余额放行，导致余额耗尽的号照样被派活。
+func TestStrictReserveRejectsUnknownBalance(t *testing.T) {
 	p := NewPool()
 	pr := prov(pid, acct("a"))
-	// 不设积分快照
+	// 不设积分快照，但有账号状态（provider 支持查余额但还没查到）
+	p.state[key(pid, "a")] = &acctState{creditsSupported: true}
 	p.SetCreditReserve(true, 20, true)
 
-	if a := p.PickForSession(pr, nil, ""); a == nil {
-		t.Fatal("没有积分快照时判断不了，不该被拦")
+	if a := p.PickForSession(pr, nil, ""); a != nil {
+		t.Errorf("严格模式下余额未知应被拦，实际选中 %s", a.ID)
 	}
 }
