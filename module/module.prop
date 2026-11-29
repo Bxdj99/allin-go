@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.69.0-go
-versionCode=169000
+version=v1.70.0-go
+versionCode=170000
 author=M0SS
-description=纯 Go 静态二进制 AI 网关：OpenAI/Anthropic 双协议入口、账号池轮转与失败换号、WorkBuddy 完整反代（流式/非流式自适应）与每日签到、积分感知选号、局域网共用、账号批量导入导出、日志面板、积分消耗统计、会话绑定/四种账号路由策略、切号保底（可开关/可设值/严格模式）；**v1.69.0：①10 家供应商统一额度查询 + 7 家签到（对齐上游 All-in 1.2.160）；②补齐网关中间件（模型映射/参数覆盖/system 注入/思维链标签/敏感词，五项全部生效）；③用量热力图与 CSV 导出；④/health 增加 service+instance 身份校验；⑤expiry 策略区分吞吐窗口与真过期积分；⑥修复凭据失效账号被误放行导致「网关一直失败」、WorkBuddy 签到未执行、小浣熊账单完整性误判、秒级时间戳被忽略**；自动任务独立守护进程 + 看门狗；非 root 运行，常驻内存约 8MB
+description=纯 Go 静态二进制 AI 网关：OpenAI/Anthropic 双协议入口、账号池轮转与失败换号、WorkBuddy 完整反代与每日签到、积分感知选号、局域网共用、账号批量导入导出、日志面板、积分消耗统计、会话绑定/四种账号路由策略、切号保底；**v1.70.0：逐家核对上游登录/额度/签到三条链路并修正——Cline 余额端点（需先取 clineUserId）、MiniMax 签到（签名 status/claim）、ZCode（marketing/touch→billing/balance→billing/claim，未接入时如实报）、Qoder 活动领奖（campaigns + CLAIM_BENEFIT 窗口校验）、Loomy 不做过度断言、小浣熊账单按上游规则翻页 + setting_info 用桌面 UA**；自动任务独立守护进程 + 看门狗；非 root 运行，常驻内存约 8MB
