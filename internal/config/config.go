@@ -219,6 +219,16 @@ type Provider struct {
 	//   "expiry"     到期优先：优先用完最早过期的额度
 	RouteMode string `json:"routeMode,omitempty"`
 
+	// Type 是供应商类型标识。custom-api 表示用户自定义的中转站。
+	Type string `json:"type,omitempty"`
+	// Protocol 是上游协议（openai / responses / anthropic）。
+	// 只有自定义供应商需要显式指定；内置供应商用 Kind 推导。
+	Protocol string `json:"protocol,omitempty"`
+	// AuthMode 是自定义供应商的认证方式：auto / headers / none。
+	AuthMode string `json:"authMode,omitempty"`
+	// Keys 是自定义供应商的 API Key 列表。
+	Keys []string `json:"keys,omitempty"`
+
 	// Custom 表示这是用户自定义的供应商（中转站等）。
 	// 自定义供应商的模型名要生成公开别名，避免与路由语法撞车。
 	Custom bool `json:"custom,omitempty"`
