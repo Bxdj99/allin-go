@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"log"
 	"net/http"
 	"sort"
@@ -37,11 +36,9 @@ import (
 // 太早（比如 7 天）会天天提醒，反而让人麻木。
 const expiryWarnDays = 3
 
-// expiryScanInterval 是扫描间隔。
-//
-// 一天扫一次足够：凭据有效期最短也是几天量级，
-// 扫太勤没有意义，还白耗电。
-const expiryScanInterval = 12 * time.Hour
+// 不单独开 ticker：凭据有效期最短也是几天量级，
+// 多一个后台循环只是白耗电。到期信息在「每日保活」那一轮顺带算一次，
+// 同时也随 /api/health 实时计算，面板要读随时能读。
 
 // noRefreshKinds 是不能自动续期的供应商。
 var noRefreshKinds = map[string]string{
@@ -74,30 +71,11 @@ var (
 	expiryWarned  = map[string]string{} // key -> 告警时的日期
 )
 
-// startExpiryWatcher 启动到期巡检。
-func (s *Server) startExpiryWatcher(ctx context.Context) {
-	go func() {
-		// 启动后等 3 分钟再扫，避开启动高峰
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(3 * time.Minute):
-		}
-		ticker := time.NewTicker(expiryScanInterval)
-		defer ticker.Stop()
-		for {
-			s.scanExpiringCredentials()
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-}
-
+// warnExpiringCredentials 在每日保活那一轮顺带记一次到期日志。
+//
+// 不做独立巡检：凭据有效期以天计，每天看一次足够。
 // scanExpiringCredentials 扫一遍所有账号，把快过期的写进日志。
-func (s *Server) scanExpiringCredentials() {
+func (s *Server) warnExpiringCredentials() {
 	list := s.ExpiringCredentials()
 	if len(list) == 0 {
 		return

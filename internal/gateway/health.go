@@ -139,15 +139,33 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		return rank[provs[i].State] < rank[provs[j].State]
 	})
 
-	// 顶部横幅提示
+	// 到期信息：只算「不能自动续期」的家。
+	// 这里实时计算，不依赖后台任务，面板随时读到最新值。
+	expiring := s.ExpiringCredentials()
+	expiredCount, expiringCount := 0, 0
+	for _, it := range expiring {
+		if it.DaysLeft < 0 {
+			expiredCount++
+		} else {
+			expiringCount++
+		}
+	}
+
+	// 顶部横幅提示（按严重程度从高到低）
 	banner := ""
 	bannerLevel := "ok"
 	switch {
 	case anyExhausted:
 		banner = "有供应商的账号全部在冷却中，调用会失败。等冷却结束，或补充账号。"
 		bannerLevel = "err"
+	case expiredCount > 0:
+		banner = "有 " + itoa(expiredCount) + " 个凭据已过期，且这家不能自动续期，需要重新登录。"
+		bannerLevel = "err"
 	case anyCooling:
 		banner = "有账号正在冷却（被上游限流或凭据失效），其余账号仍可用。"
+		bannerLevel = "warn"
+	case expiringCount > 0:
+		banner = "有 " + itoa(expiringCount) + " 个凭据即将过期（" + itoa(expiryWarnDays) + " 天内），到期后需重新登录。"
 		bannerLevel = "warn"
 	}
 
@@ -162,7 +180,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"banner":      banner,
 		"bannerLevel": bannerLevel,
 		"providers":   provs,
-		"checkedAt":   time.Now().Unix(),
+		// expiring 只列「不能自动续期」的凭据（loomy/zcode/catpaw/wenxin/deepseekweb）。
+		// 能续期的由 token_refresher 静默处理，列出来只是噪音。
+		"expiring":       expiring,
+		"expiringCount":  expiringCount,
+		"expiredCount":   expiredCount,
+		"expiryWarnDays": expiryWarnDays,
+		"checkedAt":      time.Now().Unix(),
 	})
 }
 

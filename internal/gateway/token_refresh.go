@@ -114,6 +114,9 @@ func (s *Server) maybeDailyKeepalive(ctx context.Context, lastSlot *string) bool
 		log.Printf("每日保活结果保存失败: %v", err)
 	}
 	log.Printf("每日 Token 保活完成：成功 %d / 跳过 %d / 失败 %d", okN, skipN, failN)
+	// 顺带记一次「不能自动续期」那几家的到期情况。
+	// 不单独开 ticker：凭据以天计，每天看一眼足够。
+	s.warnExpiringCredentials()
 	return true
 }
 

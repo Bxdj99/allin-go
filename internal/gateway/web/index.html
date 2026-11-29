@@ -1645,8 +1645,19 @@ async function loadHealth() {
         });
       }
     });
+    // 到期信息：只列不能自动续期的家（后端已过滤），最急的排前面
+    (d.expiring || []).forEach(it => {
+      const days = Number(it.daysLeft);
+      const overdue = days < 0;
+      const color = overdue ? '#f85149' : '#d29922';
+      detail += '<div style="font-size:11px;margin-top:4px;opacity:.9;color:' + color + '">' +
+        (overdue ? '⚠ ' : '⏳ ') + esc(it.providerName || it.provider) + ' / ' + esc(it.accountName || it.accountId) +
+        '：' + (overdue ? '已过期 ' + Math.abs(days).toFixed(1) + ' 天' : '还剩 ' + days.toFixed(1) + ' 天') +
+        (it.action ? '（' + esc(it.action) + '）' : '') + '</div>';
+    });
     const text = d.banner || ('一切正常 —— ' + (d.providers || []).length + ' 个供应商可用');
-    box.innerHTML = '<b>✓ ' + esc(text) + '</b>' + detail;
+    const icon = (d.bannerLevel === 'err' || d.bannerLevel === 'warn') ? '⚠ ' : '✓ ';
+    box.innerHTML = '<b>' + icon + esc(text) + '</b>' + detail;
   } catch (e) { box.style.display = 'none'; }
 }
 

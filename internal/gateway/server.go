@@ -216,7 +216,6 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	s.startTokenRefresher(ctx)
 	s.startCreditsRefresher(ctx)
-	s.startExpiryWatcher(ctx)
 	// 账号用量：启动时从磁盘恢复，之后定期落盘
 	s.loadAccountUsage()
 	s.startAccountUsageSaver(ctx)
