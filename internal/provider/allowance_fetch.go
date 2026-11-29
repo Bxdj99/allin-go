@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,6 +23,7 @@ import (
 	"allin/internal/provider/raccoon"
 	"allin/internal/provider/trae"
 	"allin/internal/provider/workbuddy"
+	"allin/internal/provider/zcode"
 )
 
 // 各供应商额度查询的拉取层。
@@ -97,6 +99,8 @@ func allowanceClientFor(kind string) *http.Client {
 		return loomy.HTTPClient
 	case KindTrae, "trae-cn":
 		return trae.HTTPClient
+	case KindZCode:
+		return zcode.HTTPClient
 	}
 	ensureAllowanceTransport()
 	return allowanceHTTP
@@ -152,6 +156,8 @@ func FetchAllowance(ctx context.Context, kind string, acc *AllowanceAccount) (*A
 		return fetchAllowanceLoomy(ctx, acc, now)
 	case KindTrae, "trae-cn":
 		return fetchAllowanceTrae(ctx, acc, now)
+	case KindZCode:
+		return fetchAllowanceZCode(ctx, acc, now)
 	}
 	return nil, ErrAllowanceUnsupported
 }
@@ -160,7 +166,7 @@ func FetchAllowance(ctx context.Context, kind string, acc *AllowanceAccount) (*A
 func SupportsAllowance(kind string) bool {
 	switch NormalizeKind(kind) {
 	case KindWorkBuddy, KindCodex, KindCline, KindCopilot, KindCatPaw,
-		KindQoder, KindRaccoon, KindMiniMax, KindLoomy, KindTrae, "trae-cn":
+		KindQoder, KindRaccoon, KindMiniMax, KindLoomy, KindTrae, "trae-cn", KindZCode:
 		return true
 	}
 	return false
@@ -704,6 +710,64 @@ func traeExpiry(v any) int64 {
 		}
 	}
 	return 0
+}
+
+// fetchAllowanceZCode 查 ZCode 的 gift / Start Plan 额度。
+//
+// 关键：gift 额度挂在 session JWT 上，不是 API Key 上。
+// 所以这里的「凭据」是 acc.Refresh（存 JWT），不是 acc.Access（存 API Key）。
+//
+// 上游语义：gift 余额只算「活着的计划」下的包，plan 过期或未开始都不算。
+func fetchAllowanceZCode(ctx context.Context, acc *AllowanceAccount, now int64) (*Allowance, error) {
+	// JWT 存在 refresh 字段（API Key 是 access，花不到 gift）
+	jwt := acc.Refresh
+	if jwt == "" {
+		// 也允许把 JWT 直接放在 access 里（用户手动导入时可能这么填）
+		if strings.Count(acc.Access, ".") == 2 {
+			jwt = acc.Access
+		}
+	}
+	if jwt == "" {
+		return nil, nil
+	}
+	za := &zcode.Account{
+		ID:     acc.ID,
+		Name:   acc.Name,
+		Site:   acc.Realm,
+		JWT:    jwt,
+		Device: acc.Device,
+		Key:    acc.Access,
+	}
+	bal, err := zcode.FetchBalance(ctx, za)
+	if err != nil {
+		if strings.Contains(err.Error(), "HTTP 401") || strings.Contains(err.Error(), "HTTP 403") {
+			return nil, ErrAllowanceAuth
+		}
+		return nil, err
+	}
+	if bal == nil {
+		return nil, nil
+	}
+	out := newAllowance("credits", now)
+	out.Remaining = f64(zcodeRound2(bal.Remaining))
+	if bal.Total > 0 {
+		w := AllowanceWindow{
+			Name:      "gift",
+			Unit:      "credits",
+			Remaining: f64(zcodeRound2(bal.Remaining)),
+			Total:     f64(zcodeRound2(bal.Total)),
+		}
+		if bal.Total > 0 {
+			w.RemainingPercent = f64(zcodeRound2(100 * bal.Remaining / bal.Total))
+		}
+		out.Windows = append(out.Windows, w)
+	}
+	return out, nil
+}
+
+// zcodeRound2 保留两位小数，避免浮点噪声进面板。
+func zcodeRound2(v float64) float64 {
+	return math.Round(v*100) / 100
 }
 
 // fetchAllowanceWorkBuddy 查 WorkBuddy 积分，复用已有实现。

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"allin/internal/provider/minimax"
+	"allin/internal/provider/zcode"
 )
 
 // 每日签到中心。
@@ -694,28 +695,112 @@ func qoderCredit(item map[string]any) int {
 	return 0
 }
 
-// checkinZCode 走 ZCode 的礼包领取。
+// checkinZCode 走 ZCode 的 gift 领取。
 //
-// 现状：Go 版没有 zcode 包（聊天链路也没接），所以这里如实报「未接入」。
+// 完整流程（对齐上游 ZCodeGiftControl.claimAll + ZCodeAuth）：
+//  1. GET  /api/v1/marketing/touch            读可领计划 feed
+//  2. GET  /api/v1/zcode-plan/billing/balance?app_version=3.17.2   读余额
+//  3. GET  /api/v1/client/configs             查验证码开关
+//  4. POST /api/v1/zcode-plan/billing/claim   带 plan_id 领取
 //
-// 为什么不能先糊一个端点上去：ZCode 的 gift 不是「一个 POST 就领」，
-// 上游流程是三步且每步都有坑：
-//  1. GET /api/v1/marketing/touch            读可领计划 feed（v3.17 起取代 billing/preview）
-//  2. GET /api/v1/zcode-plan/billing/balance?app_version=3.17.2
-//     读余额，必须带 app_version，否则能力标签为空
-//  3. POST /api/v1/zcode-plan/billing/claim  带 plan_id 领取
-//
-// 且第 3 步之前必须先查 client/configs 要不要验证码：
-// 说开着或读不懂就一个请求都不发（没有 App 的 captcha 证明，发了只会换 3007）。
-// 之前我写的 /api/v1/zcode-plan/gift/claim 这个路径根本不存在。
-//
-// 要做完整支持得把 ZCodeAuth 那一套（含 marketing 头、平台标识、计划存活判定）
-// 整体移植过来，属于新增一个 provider，不适合塞在签到里顺手做。
+// 铁律（全部照抄上游）：
+//   - feed 读不懂 → 一个都不领（未知不是「没有」，更不是「全都领」）
+//   - 可领列表为空 → not_offered，不是失败
+//   - 需要验证码 / 读不到验证码配置 → 一个请求都不发
+//   - 领取结果不确定 → unknown，当天不重放
 func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
-	return &CheckinResult{
-		Outcome: CheckinIneligible,
-		Message: "ZCode 未接入（Go 版缺 zcode provider；gift 需要 marketing/touch + billing/balance + billing/claim 三步加验证码预检）",
-	}, nil
+	jwt := acc.Refresh
+	if jwt == "" && strings.Count(acc.Access, ".") == 2 {
+		jwt = acc.Access
+	}
+	if jwt == "" {
+		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少 ZCode session JWT（gift 额度挂在 JWT 上，API Key 花不到）"}, nil
+	}
+	za := &zcode.Account{
+		ID:     acc.ID,
+		Name:   acc.Name,
+		Site:   acc.Realm,
+		JWT:    jwt,
+		Device: acc.Device,
+		Key:    acc.Access,
+	}
+
+	plans, known, err := zcode.FetchPlans(ctx, za)
+	if err != nil {
+		return classifyCheckinErr(err), nil
+	}
+	if !known {
+		// feed 读不懂：不能当成「没有可领」
+		return &CheckinResult{
+			Outcome: CheckinUnknown,
+			Message: "ZCode 可领取计划数据不完整，未发起领取",
+		}, nil
+	}
+	if len(plans) == 0 {
+		return &CheckinResult{
+			Outcome: CheckinInactive,
+			Message: "ZCode 当前没有可领取的赠送计划（不代表账号有问题）",
+		}, nil
+	}
+
+	// 逐个领
+	var claimed []string
+	var done []string
+	var ineligible []string
+	var failedMsg string
+	for _, p := range plans {
+		err := zcode.Claim(ctx, za, p.PlanID)
+		switch {
+		case err == nil:
+			claimed = append(claimed, p.Name)
+		case errors.Is(err, zcode.ErrCaptcha):
+			return &CheckinResult{
+				Outcome: CheckinCaptcha,
+				Message: "ZCode 领取需要它自己客户端的验证码，请在 ZCode 客户端里领取",
+			}, nil
+		case errors.Is(err, zcode.ErrUnknown):
+			return &CheckinResult{
+				Outcome: CheckinUnknown,
+				Message: "ZCode 领取结果未确认，今天不重复领取",
+			}, nil
+		default:
+			msg := err.Error()
+			low := strings.ToLower(msg)
+			if strings.Contains(low, "already") || strings.Contains(msg, "已领") {
+				done = append(done, p.Name)
+			} else if strings.Contains(low, "not eligible") || strings.Contains(low, "ineligible") ||
+				strings.Contains(msg, "1004") {
+				ineligible = append(ineligible, p.Name)
+			} else {
+				failedMsg = msg
+			}
+		}
+	}
+
+	if len(claimed) > 0 {
+		return &CheckinResult{
+			Outcome:  CheckinClaimed,
+			Message:  "已领取：" + strings.Join(claimed, "、"),
+			Verified: true,
+		}, nil
+	}
+	if len(done) > 0 {
+		return &CheckinResult{
+			Outcome:  CheckinDone,
+			Message:  "今日已领取：" + strings.Join(done, "、"),
+			Verified: true,
+		}, nil
+	}
+	if len(ineligible) > 0 {
+		return &CheckinResult{
+			Outcome: CheckinIneligible,
+			Message: "当前账号不具备领取资格：" + strings.Join(ineligible, "、"),
+		}, nil
+	}
+	if failedMsg != "" {
+		return &CheckinResult{Outcome: CheckinFailed, Message: failedMsg, SafeToRetry: true}, nil
+	}
+	return &CheckinResult{Outcome: CheckinUnknown, Message: "领取结果未确认"}, nil
 }
 
 // checkinWorkBuddy 复用已有的 workbuddy 任务中心（它已包含签到等 10 项任务）。

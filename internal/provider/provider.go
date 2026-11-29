@@ -31,6 +31,7 @@ import (
 	"allin/internal/provider/trae"
 	"allin/internal/provider/wenxin"
 	"allin/internal/provider/workbuddy"
+	"allin/internal/provider/zcode"
 )
 
 // Kind 是供应商协议族。
@@ -47,6 +48,8 @@ const (
 	KindQoder     = "qoder"
 	KindCline     = "cline"
 	KindMiniMax   = "minimax"
+	// KindZCode 是智谱 ZCode（zcode.z.ai）。
+	KindZCode = "zcode"
 	// 下面三家是「网页版私有协议」：请求拼装与响应翻译都在各自包里完成，
 	// 不走 BuildRequest 那套透传（详见 gateway.forwardWebChat）。
 	KindCatPaw      = "catpaw"      // 美团妙手（ai.catpaw.meituan.com）
@@ -136,6 +139,7 @@ func init() {
 	minimax.HTTPClient.Transport = sharedTransport
 	catpaw.HTTPClient.Transport = sharedTransport
 	workbuddy.HTTPClient.Transport = sharedTransport
+	zcode.HTTPClient.Transport = sharedTransport
 	// antigravity 必须禁 HTTP/2（cloudcode-pa 协商到 h2 会被 reset），单独一份
 	agTransport := sharedTransport.Clone()
 	agTransport.ForceAttemptHTTP2 = false
@@ -581,6 +585,10 @@ func DefaultBaseURL(kind string) string {
 		return "https://gateway.qoder.com.cn"
 	case KindCline:
 		return "https://api.cline.bot/api/v1"
+	case KindZCode:
+		// ZCode 的编码套餐走 OpenAI 兼容地址（上游注释：本项目只实现了 OpenAI 入口，
+		// 没有 OpenAI→Anthropic 转换，所以必须用 OpenAI 兼容地址，否则 404）。
+		return "https://api.z.ai/api/coding/paas/v4"
 	case KindMiniMax:
 		return "https://agent.minimax.cn/mavis/api/v1/llm/v1"
 	case KindDeepSeekW:

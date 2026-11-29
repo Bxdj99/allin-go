@@ -35,6 +35,7 @@ import (
 	"allin/internal/provider/qoder"
 	"allin/internal/provider/raccoon"
 	"allin/internal/provider/wenxin"
+	"allin/internal/provider/zcode"
 )
 
 // raccoonCallbackPort 是小浣熊回环回调的**首选**端口。
@@ -94,6 +95,13 @@ type authVendor struct {
 // 注意 minimax / qoder / wenxin 三家的 provider id 与 vendor 名不同
 // （minimax-code / qoder_cn / wenxin_web），它们是包里定死的值，不能随手改。
 var authVendors = map[string]authVendor{
+	"zcode": {
+		ProviderID: zcode.ProviderID,
+		Name:       "智谱 ZCode",
+		Kind:       provider.KindZCode,
+		BaseURL:    "https://api.z.ai/api/coding/paas/v4",
+		Models:     []string{"glm-4.6", "glm-4.5", "glm-4.5-air"},
+	},
 	"antigravity": {
 		ProviderID: antigravity.ProviderID,
 		Name:       "Google Antigravity（登录态）",
@@ -179,7 +187,9 @@ type authFlow struct {
 	mm *minimax.DeviceFlow
 	qd *qoder.Flow
 	wx *wenxin.Flow
-	rc *raccoonState
+	// zcf 是 ZCode 的登录流程（CLI OAuth 设备码）。
+	zcf *zcode.Flow
+	rc  *raccoonState
 	// cb 是本地回环监听（Google / OpenAI / 小浣熊的回调都打到这里）。
 	ca *codeWaiter
 }
@@ -562,6 +572,22 @@ func startAuthFlow(ctx context.Context, vendor string) (*authFlow, map[string]an
 		out["hint"] = "打开授权页选择要授权的账号，完成 Qoder 设备码授权（无需粘贴）。"
 		return af, out, nil
 
+	case "zcode":
+		f, err := zcode.Start(ctx, "zai")
+		if err != nil {
+			return nil, nil, err
+		}
+		af := &authFlow{
+			vendor: vendor, provider: zcode.ProviderID,
+			created: now, deadline: f.Deadline,
+			zcf: f,
+		}
+		out["url"] = f.AuthorizeURL
+		out["flowId"] = f.FlowID
+		out["intervalSec"] = int(f.Interval.Seconds())
+		out["hint"] = "用浏览器打开 url 完成 ZCode 登录；登录完成后会自动换出 API Key 并写入账号。"
+		return af, out, nil
+
 	case "raccoon":
 		state := newAuthFlowID()
 
@@ -719,6 +745,25 @@ func pollAuthFlow(ctx context.Context, f *authFlow, code, cookie string) (status
 			m = "等待中（" + res.Error + "）"
 		}
 		return "pending", nil, m
+
+	case "zcode":
+		if f.zcf == nil {
+			return "failed", nil, "登录流程已失效，请重新发起"
+		}
+		pr, err := zcode.Poll(ctx, f.zcf.FlowID)
+		if err != nil {
+			return "failed", nil, err.Error()
+		}
+		switch pr.Status {
+		case "pending":
+			return "pending", nil, hintOf(f.hint, "等待你在浏览器完成 ZCode 登录…")
+		case "failed":
+			return "failed", nil, pr.Error
+		}
+		if pr.SignIn == nil {
+			return "failed", nil, "ZCode 登录没有返回账号"
+		}
+		return "done", zcodeDone(ctx, pr.SignIn, pr.Account), ""
 
 	case "raccoon":
 		c, st, err, ok := takeCallback(f, code)
@@ -939,6 +984,29 @@ func qoderDone(ctx context.Context, a *qoder.Account) *authDone {
 }
 
 // raccoonDone 小浣熊：access 是 JWT，refresh 是一次性的。
+// zcodeDone 把 ZCode 登录结果转成账号。
+//
+// 字段约定（与上游一致）：
+//   - Access 存 API Key（<id>.<secret>），聊天用
+//   - Refresh 存 session JWT，gift 额度用它
+//   - DeviceID 存 X-Device-Mid，gift 请求必须与登录一致
+//   - Realm 存站点（zai / bigmodel）
+func zcodeDone(ctx context.Context, si *zcode.Account, displayName string) *authDone {
+	enabled := true
+	name := authFirst(displayName, si.Name, si.Plan, "ZCode 账号")
+	acc := &config.Account{
+		ID:       "zcode-" + authFirst(displayName, si.Site, "account"),
+		Name:     name,
+		Type:     "oauth",
+		Enabled:  &enabled,
+		Access:   si.Key,
+		Refresh:  si.JWT,
+		Realm:    si.Site,
+		DeviceID: si.Device,
+	}
+	return &authDone{acc: acc, name: name}
+}
+
 func raccoonDone(ctx context.Context, a *raccoon.Account) *authDone {
 	enabled := true
 	name := authFirst(a.Name, a.UID, "小浣熊账号")
