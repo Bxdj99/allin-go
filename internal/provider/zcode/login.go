@@ -398,15 +398,66 @@ func fetchArray(ctx context.Context, rawURL, auth string) ([]any, error) {
 //
 // 必须替换而不是追加：上游踩过的坑 —— 原 authorize_url 已带 redirect_uri，
 // 追加会变成两个同名参数，页面只认第一个。
-func setQueryParam(rawURL, key, value string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
+// setQueryParam 替换 URL 里的同名查询参数。
+//
+// 注意：value 必须**已经做了一次 URL 编码**（调用方用 url.QueryEscape 编过）；
+// 这里直接拼进 query，绝不能再转义一次。
+//
+// 之前的实现用 url.Values.Encode()，会把 value 里的 % 再编成 %25，
+// 于是 redirect_uri 变成双重编码：Z.ai 解码一次后得到的是
+// "https%3A%2F%2Fzcode.z.ai%2F..." 而不是注册表里的
+// "https://zcode.z.ai/..."，直接报 Redirect URI not registered。
+//
+// 上游（ZCodeAuth.setQueryParam）是手工 split("&") 后拼接：
+// 找到同名参数就替换（只替换第一个），没找到就追加。照抄。
+func setQueryParam(rawURL, name, value string) string {
+	q := strings.IndexByte(rawURL, '?')
+	head := rawURL
+	query := ""
+	if q >= 0 {
+		head = rawURL[:q]
+		query = rawURL[q+1:]
 	}
-	q := u.Query()
-	q.Set(key, value)
-	u.RawQuery = q.Encode()
-	return u.String()
+	var sb strings.Builder
+	done := false
+	if query != "" {
+		for _, kv := range strings.Split(query, "&") {
+			if kv == "" {
+				continue
+			}
+			eq := strings.IndexByte(kv, '=')
+			k := kv
+			if eq >= 0 {
+				k = kv[:eq]
+			}
+			if k == name {
+				if !done {
+					if sb.Len() > 0 {
+						sb.WriteByte('&')
+					}
+					sb.WriteString(k) // 原名，可能带编码
+					sb.WriteByte('=')
+					sb.WriteString(value) // 已编码，原样写入
+					done = true
+				}
+				// 同名参数只保留一个：出现第二次的旧值直接丢弃
+			} else {
+				if sb.Len() > 0 {
+					sb.WriteByte('&')
+				}
+				sb.WriteString(kv) // 原样保留（含 = 和值）
+			}
+		}
+	}
+	if !done {
+		if sb.Len() > 0 {
+			sb.WriteByte('&')
+		}
+		sb.WriteString(name)
+		sb.WriteByte('=')
+		sb.WriteString(value)
+	}
+	return head + "?" + sb.String()
 }
 
 // dropFlow 删除一个流程。

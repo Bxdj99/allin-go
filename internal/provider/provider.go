@@ -452,6 +452,14 @@ func BuildRequest(kind, baseURL, apiPath, key string, acct *config.Account, body
 		for k, v := range loomy.Headers(ca) {
 			req.Header.Set(k, v)
 		}
+	case KindZCode:
+		// ZCode 的编码套餐走标准 OpenAI 兼容接口，认证就是 API Key 做 Bearer。
+		// 但 UA 必须是 ZCode/<版本>：上游按它判「是不是官方客户端」，
+		// 裸 allin-go 的 UA 会被拒。
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("User-Agent", zcode.UA)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Content-Type", "application/json")
 	case KindCodex:
 		ca := &codex.Account{Access: key, Refresh: acct.Refresh, AccountID: acct.UID}
 		for k, v := range codex.Headers(ca) {

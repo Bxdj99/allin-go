@@ -816,6 +816,33 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			upreq = upreq.WithContext(r.Context())
 
+			// 出站准入：按供应商限流，防止并发把上游打到 429。
+			// 拿不到许可就按状态返回，不无限等。
+			// 见 provider/limiter.go（参数取自上游实测值）。
+			var limitTicket *provider.LimitTicket
+			if limiterDomain := p.ID; limiterDomain != "" {
+				tk, st := provider.DefaultLimiter().Acquire(r.Context(), limiterDomain)
+				switch st {
+				case provider.LimitAcquired:
+					limitTicket = tk
+				case provider.LimitQueueFull:
+					s.fail(w, http.StatusTooManyRequests,
+						"上游并发已满（"+p.ID+"），请稍后重试")
+					return
+				case provider.LimitWaitTimeout:
+					s.fail(w, http.StatusGatewayTimeout,
+						"等待上游并发名额超时（"+p.ID+"），请稍后重试")
+					return
+				case provider.LimitCancelled:
+					return
+				default:
+					// would_block 等：不拦，让请求照发（宁可少限也不误伤）
+				}
+			}
+			if limitTicket != nil {
+				defer limitTicket.Close()
+			}
+
 			tTry := time.Now()
 			if s.statsEnabled() {
 				quality.RecordAttempt()
