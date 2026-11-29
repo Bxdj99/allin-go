@@ -196,6 +196,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/allowance/capabilities", s.withAuth(s.handleAllowance))
 	s.mux.HandleFunc("/api/checkin", s.withAuth(s.handleCheckin))
 	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckin))
+	// 凭据到期预警：只列不能自动续期的家
+	s.mux.HandleFunc("/api/credentials/expiring", s.withAuth(s.handleExpiringCredentials))
 	s.mux.HandleFunc("/api/checkin/run-all", s.withAuth(s.handleCheckinRunAll))
 
 	// 网关中间件：模型映射/参数覆盖/system 注入/思维链/敏感词
@@ -214,6 +216,7 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	s.startTokenRefresher(ctx)
 	s.startCreditsRefresher(ctx)
+	s.startExpiryWatcher(ctx)
 	// 账号用量：启动时从磁盘恢复，之后定期落盘
 	s.loadAccountUsage()
 	s.startAccountUsageSaver(ctx)
