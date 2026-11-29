@@ -2,13 +2,14 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"allin/internal/provider/workbuddy"
+	"allin/internal/provider"
 )
 
 // creditsRefreshInterval 是积分快照的刷新周期。
@@ -89,17 +90,26 @@ func (s *Server) refreshCredits(parent context.Context) {
 
 	type job struct {
 		providerID string
+		kind       string
 		accountID  string
-		customer   workbuddy.Customer
+		acc        *provider.AllowanceAccount
 	}
 	var jobs []job
 
+	// 覆盖所有接了额度查询的供应商，不再只限 WorkBuddy。
+	//
+	// 之前只刷 WorkBuddy，其它家永远「余额未知」，于是 strictAdmit 里
+	// 「不支持查余额 → 放行」那条对它们全生效，保底策略形同虚设。
+	// 上游（Java 版）是 11 家全查的，这里对齐。
 	for _, p := range cfg.Providers {
-		if p == nil || (p.ID != "workbuddy" && p.ID != "workbuddy-ai") {
+		if p == nil {
+			continue
+		}
+		if !provider.SupportsAllowance(p.ID) {
 			continue
 		}
 		for _, a := range p.Accounts {
-			if a == nil || !a.IsEnabled() || a.UID == "" || a.Key() == "" {
+			if a == nil || !a.IsEnabled() || a.Key() == "" {
 				continue
 			}
 			// 凭据已判死的账号跳过本轮：它不会因为再刷一次积分就恢复，
@@ -110,8 +120,21 @@ func (s *Server) refreshCredits(parent context.Context) {
 			}
 			jobs = append(jobs, job{
 				providerID: p.ID,
+				kind:       p.ID,
 				accountID:  a.ID,
-				customer:   workbuddy.NewCustomer(a.UID, a.Key(), a.Domain, "", "", p.ID == "workbuddy-ai"),
+				acc: &provider.AllowanceAccount{
+					ID:      a.ID,
+					Name:    a.Name,
+					Type:    a.Type,
+					Access:  a.Access,
+					Token:   a.Key(),
+					Refresh: a.Refresh,
+					UID:     a.UID,
+					Domain:  a.Domain,
+					Realm:   a.Realm,
+					Device:  a.DeviceID,
+					Expires: a.Expires,
+				},
 			})
 		}
 	}
@@ -130,38 +153,42 @@ func (s *Server) refreshCredits(parent context.Context) {
 		wg.Add(1)
 		go func(j job) {
 			defer wg.Done()
-			sum, err := workbuddy.GetCredits(ctx, j.customer)
+			al, err := provider.FetchAllowance(ctx, j.kind, j.acc)
 			if err != nil {
 				failCount.Add(1)
 				// 查不到就保留旧快照，让它自然过期失效，不要清零余额
-				if isAuthError(err) {
+				if errors.Is(err, provider.ErrAllowanceAuth) || isAuthError(err) {
 					// 鉴权失败：下面会打 needRelogin 标记，之后的轮次直接跳过，
 					// 所以这里只值得记一次，不必每 90 秒刷一条。
-					log.Printf("积分刷新失败（凭据失效，后续轮次跳过）: %s/%s", j.providerID, j.accountID)
+					log.Printf("额度刷新失败（凭据失效，后续轮次跳过）: %s/%s", j.providerID, j.accountID)
+					s.pool.Fail(j.providerID, j.accountID, 401, "额度接口鉴权失败")
+				} else if errors.Is(err, provider.ErrAllowanceUnsupported) {
+					// 不支持就算了，不当失败计数，否则会拖累整体退避
+					failCount.Add(-1)
 				} else {
-					log.Printf("积分刷新失败: %s/%s: %v", j.providerID, j.accountID, err)
-				}
-				// 凭据本身失效（401/403）的账号直接在账号池里标记失败，
-				// 让 Pick 跳过它。否则每次请求都可能选中一个死号，
-				// 白等一轮上游往返再换号，首字延迟白白翻倍。
-				if isAuthError(err) {
-					// 走 pool.Fail 的累计逻辑，而不是首次就判死。
-					//
-					// 之前这里首次 401 就打 needRelogin，等于一条 401 就废掉账号。
-					// 而 401 也可能来自瞬时故障（网络中间层、上游抖动），
-					// 一刀切会把还能用的号误杀 —— 实测有账号因此被永久跳过。
-					// pool.Fail 自己会在连续 3 次后标 needRelogin，够了。
-					s.pool.Fail(j.providerID, j.accountID, 401, "积分接口鉴权失败")
+					log.Printf("额度刷新失败: %s/%s: %v", j.providerID, j.accountID, err)
 				}
 				return
 			}
-			if sum == nil {
+			if al == nil || al.IsEmpty() {
+				// 读不到：不算失败，保持「未知」
 				return
 			}
-			var resetAt time.Time
-			if t, ok := parseCreditTime(sum.ResetAt); ok {
-				resetAt = t
+
+			remaining, ok := al.BestRemaining()
+			if !ok {
+				return
 			}
+
+			// 只有百分比的家（Codex/Copilot/MiniMax）没有绝对余额，
+			// 不能当成积分参与保底比较，否则「剩 50%」会被当成「剩 50 分」。
+			if al.PercentOnly() {
+				// 用百分比本身当余额不成立，这里只写快照不写余额，
+				// 让 shouldSwitchAway 的 creditUnknown 继续判为未知。
+				okCount.Add(1)
+				return
+			}
+
 			// 用「余额下降量」反推这段时间的积分消耗。
 			//
 			// 上游的聊天响应里**不返回 credit 字段**（实测确认），
@@ -170,11 +197,21 @@ func (s *Server) refreshCredits(parent context.Context) {
 			//
 			// 注意只在「余额下降」时记：余额上升是重置或充值，不算消耗。
 			if cfg.Server.CreditStatsEnabled() {
-				if prev, ok := s.pool.LastRemaining(j.providerID, j.accountID); ok && prev > sum.Remaining {
-					s.recordCreditDelta(j.providerID, j.accountID, prev-sum.Remaining)
+				if prev, had := s.pool.LastRemaining(j.providerID, j.accountID); had && prev > remaining {
+					s.recordCreditDelta(j.providerID, j.accountID, prev-remaining)
 				}
 			}
-			s.pool.SetCreditsFull(j.providerID, j.accountID, sum.Remaining, sum.Total, resetAt)
+
+			var resetAt time.Time
+			if len(al.Windows) > 0 && al.Windows[0].ResetAt != nil {
+				resetAt = parseResetAny(al.Windows[0].ResetAt)
+			}
+			var total float64
+			if len(al.Windows) > 0 && al.Windows[0].Total != nil {
+				total = *al.Windows[0].Total
+			}
+			s.pool.SetCreditsFull(j.providerID, j.accountID, remaining, total, resetAt)
+			s.pool.SetAllowance(j.providerID, j.accountID, al)
 			okCount.Add(1)
 		}(j)
 	}
@@ -188,7 +225,7 @@ func (s *Server) refreshCredits(parent context.Context) {
 		first := creditsFailStreak == 1
 		creditsMu.Unlock()
 		if first {
-			log.Printf("积分刷新全部失败，进入退避（下一轮 %v 后）", nextRefreshDelay())
+			log.Printf("额度刷新全部失败，进入退避（下一轮 %v 后）", nextRefreshDelay())
 		}
 	} else {
 		creditsMu.Lock()
@@ -196,9 +233,32 @@ func (s *Server) refreshCredits(parent context.Context) {
 		creditsFailStreak = 0
 		creditsMu.Unlock()
 		if was > 0 {
-			log.Printf("积分刷新恢复（此前连续失败 %d 轮）", was)
+			log.Printf("额度刷新恢复（此前连续失败 %d 轮）", was)
 		}
 	}
+}
+
+// parseResetAny 把各家的重置时间统一成 time.Time。
+// 可能给的是毫秒时间戳、秒时间戳或 ISO 字符串。
+func parseResetAny(v any) time.Time {
+	switch x := v.(type) {
+	case int64:
+		if x > 1e12 {
+			return time.UnixMilli(x)
+		}
+		if x > 1e9 {
+			return time.Unix(x, 0)
+		}
+	case float64:
+		return parseResetAny(int64(x))
+	case string:
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z", "2006-01-02 15:04:05", "2006-01-02"} {
+			if t, err := time.Parse(layout, x); err == nil {
+				return t
+			}
+		}
+	}
+	return time.Time{}
 }
 
 // parseCreditTime 解析 CreditSummary.ResetAt（格式 "2006-01-02 15:04"，UTC+8）。

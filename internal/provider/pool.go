@@ -2,6 +2,7 @@ package provider
 
 import (
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -51,7 +52,10 @@ type acctState struct {
 	creditsSupported bool
 
 	// 积分快照：由后台刷新任务灌入，Pick 只读，绝不在此触发网络请求。
-	creditsAt   time.Time // 快照时间，零值表示从未刷新过
+	creditsAt time.Time // 快照时间，零值表示从未刷新过
+	// allowance 是各家的完整额度快照（窗口明细），供面板展示。
+	// remaining 只是从它里面提炼出的「可比较的那个数」。
+	allowance   *Allowance
 	remaining   float64   // 当前可用余额
 	creditTotal float64   // 当前周期总额度，用于算余额比例
 	resetAt     time.Time // 最近一次额度重置/到期时间，零值表示未知
@@ -334,6 +338,12 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 			p.mu.Unlock()
 			return nil, false
 		}
+		// 凭据已失效：已绑定的会话也要解绑换号，不能让死号继续吃流量。
+		if st != nil && st.needRelogin {
+			p.mu.Unlock()
+			log.Printf("[DEAD] %s 凭据已失效，解绑换号", aid)
+			return nil, false
+		}
 		// 余额低于下限就换号，否则接下来必然失败。
 		//
 		// 这里连带处理「余额未知」：快照过期在严格模式下同样视为不可用。
@@ -493,7 +503,13 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			}
 		case config.RouteExpiry, config.RouteSticky:
 			if aReady && bReady {
-				ar, br := creditReset(sa), creditReset(sb)
+				// 优先比「会真正作废」的窗口，跳过吞吐窗口
+				// （小时级/interval 这类到期只是重置，不存在浪费）。
+				ar, br := firstExpiringReset(sa), firstExpiringReset(sb)
+				if ar.IsZero() && br.IsZero() {
+					// 都没有会过期的额度，退回通用重置时间
+					ar, br = creditReset(sa), creditReset(sb)
+				}
 				switch {
 				case ar.IsZero() && !br.IsZero():
 					return false // 到期未知的排后面
@@ -551,6 +567,16 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		}
 		st := p.state[key(prov.ID, a.ID)]
 		if st != nil && now.Before(st.coolUntil) {
+			// 凭据已判死的账号不参与兜底。
+			//
+			// 它的冷却长达 7 天，而「等它恢复」这件事根本不会发生：
+			// refresh token 已被上游吊销，时间过去多久都不会自己变好。
+			// 把它记进 fallback 的后果是 —— 当所有健康号都被门槛排除
+			// 干净时，best 会退到它头上，白撞一次 401 再换号，用户看到
+			// 的就是「网关一直失败」。
+			if st.needRelogin {
+				continue
+			}
 			// 冷却中，记下最早恢复的作为兜底
 			if fallback == nil || st.coolUntil.Before(fallbackUntil) {
 				fallback = a
@@ -612,9 +638,20 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 	// 严格模式：选出来的账号若也低于保底值，就别派活。
 	// 这里覆盖两种情况——正常候选全被过滤掉后退到 fallback，
 	// 或者 fallback 本身就是个余额见底的号。
-	if best != nil && p.reserveActive() && p.reserveIsStrict() {
-		if p.accountBelowReserve(p.state[key(prov.ID, best.ID)], now) {
+	//
+	// 凭据失效的账号无条件拒绝，不受严格模式开关影响：
+	// 它跟余额无关，派出去必然 401。之前它靠「余额未知 = 不算不足」
+	// 混过了这一关，是「网关一直失败」的直接原因。
+	if best != nil {
+		bst := p.state[key(prov.ID, best.ID)]
+		if bst != nil && bst.needRelogin {
+			log.Printf("[DEAD] %s 凭据已失效，跳过派活", best.ID)
 			return nil
+		}
+		if p.reserveActive() && p.reserveIsStrict() {
+			if p.accountBelowReserve(bst, now) {
+				return nil
+			}
 		}
 	}
 	if best != nil {
@@ -649,6 +686,47 @@ func creditPct(st *acctState) float64 {
 	return st.remaining / st.creditTotal
 }
 
+// isThroughputWindow 判断一个额度窗口是不是「吞吐窗口」而不是会过期的积分。
+//
+// 对齐上游 AccountRoutingPolicy 的判据：
+//
+//	名字含 hour / 等于 interval / primary_window / five_hour → 吞吐窗口
+//
+// 为什么必须区分：吞吐窗口（如 MiniMax 的 interval、Codex 的 primary_window）
+// 到期就重置，剩余额度不会作废；而积分池（如 WorkBuddy 的资源包）
+// 到期是真的作废。expiry 策略的意图是「把要作废的先用掉」，
+// 把吞吐窗口也当成要作废的，会导致明明刚重置的账号被优先打爆。
+func isThroughputWindow(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(n, "hour") {
+		return true
+	}
+	switch n {
+	case "interval", "primary_window", "five_hour":
+		return true
+	}
+	return false
+}
+
+// firstExpiringReset 取账号「第一个会真正作废」的额度窗口重置时间。
+//
+// 跳过吞吐窗口；没有这样的窗口时返回零值（表示这个号的额度不会过期，
+// expiry 策略下应排后面）。
+func firstExpiringReset(st *acctState) time.Time {
+	if st == nil || st.allowance == nil {
+		return time.Time{}
+	}
+	for _, w := range st.allowance.Windows {
+		if w.Aside || isThroughputWindow(w.Name) {
+			continue
+		}
+		if t := ParseResetAny(w.ResetAt); !t.IsZero() {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
 // creditReset 取账号的额度重置时间，未知返回零值。
 func creditReset(st *acctState) time.Time {
 	if st == nil {
@@ -678,6 +756,29 @@ func (p *Pool) SetCreditsFull(pid, aid string, remaining, total float64, resetAt
 	st.creditsAt = time.Now()
 	// 能写进来就说明这家支持查询余额
 	st.creditsSupported = true
+}
+
+// SetAllowance 保存账号的完整额度快照（窗口明细），供面板展示。
+func (p *Pool) SetAllowance(pid, aid string, al *Allowance) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		st = &acctState{}
+		p.state[key(pid, aid)] = st
+	}
+	st.allowance = al
+}
+
+// AllowanceOf 读取账号的额度快照。
+func (p *Pool) AllowanceOf(pid, aid string) *Allowance {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		return nil
+	}
+	return st.allowance
 }
 
 // Success 记录一次成功。
@@ -870,6 +971,10 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		}
 		st := p.state[key(prov.ID, a.ID)]
 		if st != nil && now.Before(st.coolUntil) {
+			continue
+		}
+		// 凭据已失效的账号直接排除：它不可能成功，不该占用会话绑定位。
+		if st != nil && st.needRelogin {
 			continue
 		}
 		if p.shouldSwitchAway(st, now) {

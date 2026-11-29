@@ -64,16 +64,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		LastFailure string `json:"lastFailure,omitempty"`
 	}
 	type provView struct {
-		ID           string     `json:"id"`
-		Name         string     `json:"name"`
-		Kind         string     `json:"kind"`
-		Enabled      bool       `json:"enabled"`
-		State        string     `json:"state"` // ok / partial / exhausted / unconfigured
-		Available    int        `json:"available"`
-		Total        int        `json:"total"`
-		ModelCount   int        `json:"modelCount"`
-		Accounts     []acctView `json:"accounts"`
-		Note         string     `json:"note,omitempty"`
+		ID         string     `json:"id"`
+		Name       string     `json:"name"`
+		Kind       string     `json:"kind"`
+		Enabled    bool       `json:"enabled"`
+		State      string     `json:"state"` // ok / partial / exhausted / unconfigured
+		Available  int        `json:"available"`
+		Total      int        `json:"total"`
+		ModelCount int        `json:"modelCount"`
+		Accounts   []acctView `json:"accounts"`
+		Note       string     `json:"note,omitempty"`
 	}
 
 	var provs []provView
@@ -152,7 +152,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":          true,
+		"ok": true,
+		// service / instance 是身份字段，对齐上游 HealthProbe 的用途：
+		// 探活时除了看 200，还要确认「这个端口上跑的确实是我的网关」，
+		// 否则端口被别的程序占了也会误判健康。
+		"service":     "allin-go",
+		"instance":    s.instanceID,
+		"version":     BuildVersion,
 		"banner":      banner,
 		"bannerLevel": bannerLevel,
 		"providers":   provs,

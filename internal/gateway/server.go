@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -67,13 +68,38 @@ type Server struct {
 	// ttft 保存最近请求的首字延迟采样，供「日志」页展示。
 	// 受 config.Server.LogCapture 开关控制。
 	ttft *ttftBuffer
+
+	// instanceID 是本进程的唯一标识，由启动时随机生成。
+	//
+	// 用途对齐上游 HealthProbe：探活时除了看 200，还要比对 instance，
+	// 确认「这个端口上跑的确实是我的网关」而不是别的程序。
+	// 进程重启就换新值，这是刻意的 —— 探活方能据此发现「网关重启过」。
+	instanceID string
 }
 
 // New 构造网关。
 func New(store *config.Store) *Server {
-	s := &Server{store: store, pool: provider.NewPool(), mux: http.NewServeMux(), started: time.Now(), ttft: newTTFTBuffer()}
+	s := &Server{store: store, pool: provider.NewPool(), mux: http.NewServeMux(), started: time.Now(), ttft: newTTFTBuffer(), instanceID: newInstanceID()}
 	s.routes()
 	return s
+}
+
+// newInstanceID 生成一个短随机标识，供 /api/health 的 instance 字段用。
+func newInstanceID() string {
+	const alphabet = "0123456789abcdef"
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// 取不到随机数就退回时间，instance 只用于区分，不需要密码学强度
+		now := time.Now().UnixNano()
+		for i := range b {
+			b[i] = byte(now >> uint(i*4))
+		}
+	}
+	out := make([]byte, len(b))
+	for i, v := range b {
+		out[i] = alphabet[v&0x0f]
+	}
+	return string(out)
 }
 
 func (s *Server) routes() {
@@ -136,6 +162,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/keys/toggle", s.withAuth(s.handleKeyToggle))
 	s.mux.HandleFunc("/api/usage", s.withAuth(s.handleUsage))
 	s.mux.HandleFunc("/api/usage/summary", s.withAuth(s.handleUsageSummary))
+	s.mux.HandleFunc("/api/usage/heatmap", s.withAuth(s.handleUsageHeatmap))
+	s.mux.HandleFunc("/api/usage/csv", s.withAuth(s.handleUsageCSV))
 	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
 	s.mux.HandleFunc("/api/auth/workbuddy/start", s.withAuth(s.handleWorkBuddyStart))
 	s.mux.HandleFunc("/api/auth/workbuddy/poll", s.withAuth(s.handleWorkBuddyPoll))
@@ -161,6 +189,17 @@ func (s *Server) routes() {
 	// makeup→buddy→travel→lottery），GET 只读汇总。
 	s.mux.HandleFunc("/api/workbuddy/tasks", s.withAuth(s.handleWorkBuddyTasks))
 	s.mux.HandleFunc("/api/workbuddy/tasks/status", s.withAuth(s.handleWorkBuddyTaskStatus))
+
+	// 通用额度与签到：覆盖所有接了额度/签到的供应商，不再只限 WorkBuddy。
+	// 上游（Java 版）11 家查额度、7 家签到，这里对齐。
+	s.mux.HandleFunc("/api/allowance", s.withAuth(s.handleAllowance))
+	s.mux.HandleFunc("/api/allowance/capabilities", s.withAuth(s.handleAllowance))
+	s.mux.HandleFunc("/api/checkin", s.withAuth(s.handleCheckin))
+	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckin))
+	s.mux.HandleFunc("/api/checkin/run-all", s.withAuth(s.handleCheckinRunAll))
+
+	// 网关中间件：模型映射/参数覆盖/system 注入/思维链/敏感词
+	s.mux.HandleFunc("/api/middleware", s.withAuth(s.handleMiddleware))
 
 	// 面板
 	s.mux.HandleFunc("/", s.handleIndex)
@@ -352,6 +391,16 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	//   - 失败休息表同理，只有真正发请求的人才该登记
 	// 顺序主备本身就是重试链，groupOrder 返回整个顺序，
 	// 后续失败换模型的循环直接顺着往下走即可。
+	// 中间件的模型映射必须发生在 provider.Resolve 之前：
+	// 客户端发的可能是别名（如 my-alias），Resolve 不认就直接 400 了，
+	// 根本走不到后面的中间件。
+	if mw := prompt.ParseMiddleware(cfg.Middleware); mw != nil && mw.IsEnabled() {
+		if mapped := mw.MapModel("", modelNoSuffix); mapped != modelNoSuffix {
+			log.Printf("[MW] 模型映射 %s → %s（解析前）", modelNoSuffix, mapped)
+			modelNoSuffix = mapped
+		}
+	}
+
 	groupTargets, groupID := groupTargetsFor(cfg, modelNoSuffix)
 	if len(groupTargets) > 0 {
 		modelNoSuffix = groupTargets[0]
@@ -587,6 +636,16 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 	} else if perr != nil {
 		log.Printf("提示词注入失败（按原样发送）: %v", perr)
+	}
+
+	// 网关中间件：参数覆盖、system 注入、敏感词。
+	//
+	// 模型映射已经在 provider.Resolve 之前做过了（见上），这里不再重复。
+	// 共同语义是「钩子出错就原样放行」，绝不因为中间件出问题让请求失败。
+	if mw := prompt.ParseMiddleware(cfg.Middleware); mw != nil && mw.IsEnabled() {
+		if nb, changed := applyMiddleware(mw, p.ID, upstreamBody); changed {
+			upstreamBody = nb
+		}
 	}
 
 	// 其它供应商：把档位按各自协议写进请求体

@@ -35,7 +35,26 @@ func (p *Pool) strictAdmit(st *acctState, now time.Time) (bool, string) {
 		return true, ""
 	}
 	if st == nil {
-		return false, "无账号状态"
+		// 全新账号（从未被使用、也没有余额快照）在这里放行。
+		//
+		// 旧实现在这里直接返回「无账号状态」拒绝，会死锁：acctState 是
+		// 在选号成功或写入余额快照时才创建的，被拒绝就永远创建不出来，
+		// 于是 trae / raccoon 这类不支持查余额的供应商，全新账号一辈子
+		// 派不出活 —— 严格模式一开，那几家就等于整体下线。
+		//
+		// 放行的依据：「没有任何信息」不等于「确定不行」。真正该拒的是
+		// 已知失效（上面 needRelogin）和已知余额不足（下面两条）。
+		return true, ""
+	}
+	// 凭据已判死的账号一律拒绝，不看余额。
+	//
+	// 这一条必须排在「余额未知就放行」前面，否则会踩一个反向筛选的坑：
+	// 死号的积分刷新永远失败（401），于是它永远没有余额快照，
+	// creditsSupported 一直是 false，被当成「这家不支持查余额」而放行；
+	// 反倒是余额查得到、只是偏低的健康号被门槛挡在门外。
+	// 结果就是「能用的全被排除，不能用的全被派出去」。
+	if st.needRelogin {
+		return false, "凭据已失效（需重新登录）"
 	}
 	// 供应商本身不支持查余额 → 未知不代表没额度，放行（trae 这类）
 	if !st.creditsSupported && p.creditUnknown(st, now) {

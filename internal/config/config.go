@@ -404,6 +404,12 @@ type Config struct {
 		Done   bool  `json:"done"`
 		DoneAt int64 `json:"doneAt,omitempty"`
 	} `json:"setup"`
+	// Middleware 是网关中间件：模型映射、参数覆盖、system 注入、
+	// 思维链标签转换、敏感词处理。对齐上游 All-in 的 Middleware.java。
+	//
+	// 存成 json.RawMessage 而不是具体结构：config 包不该认识 prompt 包
+	// （会形成循环依赖），由 gateway 侧解析。
+	Middleware json.RawMessage `json:"middleware,omitempty"`
 }
 
 // Store 管理配置文件的读写，所有写操作串行化。
