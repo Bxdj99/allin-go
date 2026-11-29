@@ -369,14 +369,15 @@ func RefreshDaily(ctx context.Context, acc *Account) (outcome string, before, af
 			after = again.Daily
 		}
 	}
-	switch {
-	case before == nil || after == nil:
+	// 上游口径（LoomyAuth.refreshDaily 原注释）：
+	//   "The endpoint acknowledges a refresh, but exposes no attributable reward record.
+	//    Even a larger wallet may have changed elsewhere; do not call it a new grant."
+	// 也就是说：钱包变大不能证明是这次签到给的，绝不能报 claimed。
+	// 只区分「拿到了每日额度读数」和「读不到」。
+	if after == nil || (after != nil && *after < 0) {
 		return "unknown", before, after, nil
-	case *after > *before:
-		return "claimed", before, after, nil
-	default:
-		return "done", before, after, nil
 	}
+	return "available", before, after, nil
 }
 
 // NormalizePhone 去掉空格/横线/国家码，返回 11 位手机号。

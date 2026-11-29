@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -250,8 +251,15 @@ func fetchAllowanceCodex(ctx context.Context, acc *AllowanceAccount, now int64) 
 
 // fetchAllowanceCline 查 Cline 的余额与套餐限额。
 //
-// 上游读两个接口：/users/me（余额）与 /users/me/plan/usage-limits（限额）。
-// 任一成功就能出快照，两个都失败才算失败。
+// 上游（ClineAuth.fetchUsage）是三步，缺一步都读不到余额：
+//  1. GET /users/me            拿 clineUserId（依次取 clineUserId / subject / id）
+//  2. GET /users/{id}/balance  拿 balance（微单位，除以 1e6 得美元）
+//  3. GET /users/me/plan/usage-limits  拿 limits[]
+//
+// 注意第 2 步的路径里带 userId，不是 /users/me/balance —— 之前写错成后者，
+// 结果 Cline 的余额永远读不到。
+//
+// oauth 类型的 token 要加 WorkOS 前缀。
 func fetchAllowanceCline(ctx context.Context, acc *AllowanceAccount, now int64) (*Allowance, error) {
 	cli := allowanceClientFor(KindCline)
 	tok := acc.Access
@@ -261,42 +269,66 @@ func fetchAllowanceCline(ctx context.Context, acc *AllowanceAccount, now int64) 
 	if tok == "" {
 		return nil, nil
 	}
-	h := bearer(tok)
-	merged := map[string]any{}
+	bearer := tok
+	// 上游 WORKOS_PREFIX；oauth 类型的 token 需要前缀
+	if acc.Type == "oauth" && !strings.HasPrefix(strings.ToLower(bearer), "workos:") {
+		bearer = "workos:" + bearer
+	}
+	h := map[string]string{
+		"Authorization": "Bearer " + bearer,
+		"Accept":        "application/json",
+	}
 	authErr := 0
+	merged := map[string]any{}
 
-	// 余额
+	// 1. identity → userId
+	userId := ""
 	if raw, _, err := doJSONWith(ctx, cli, http.MethodGet, "https://api.cline.bot/api/v1/users/me", h, nil, 1<<20); err == nil {
-		// 上游把 balance 里的 credits（微单位）换算成美元
-		if v, ok := raw["balance"]; ok {
-			if b, ok := v.(map[string]any); ok {
-				if units, ok := b["credits"].(float64); ok && units >= 0 {
-					merged["balanceUSD"] = units / 1e6
-				}
-			}
+		data := raw
+		if d, ok := raw["data"].(map[string]any); ok {
+			data = d
 		}
-		if v, ok := raw["balanceUSD"]; ok {
-			merged["balanceUSD"] = v
+		for _, k := range []string{"clineUserId", "subject", "id"} {
+			if v, ok := data[k].(string); ok && strings.TrimSpace(v) != "" {
+				userId = strings.TrimSpace(v)
+				break
+			}
 		}
 	} else if errors.Is(err, ErrAllowanceAuth) {
 		authErr++
 	}
 
-	// 限额
+	// 2. balance（必须带 userId）
+	if userId != "" {
+		url := "https://api.cline.bot/api/v1/users/" + url.PathEscape(userId) + "/balance"
+		if raw, _, err := doJSONWith(ctx, cli, http.MethodGet, url, h, nil, 1<<20); err == nil {
+			data := raw
+			if d, ok := raw["data"].(map[string]any); ok {
+				data = d
+			}
+			// balance 是微单位
+			if units := nonneg(data["balance"]); units != nil {
+				merged["balanceUSD"] = *units / 1e6
+			}
+		} else if errors.Is(err, ErrAllowanceAuth) {
+			authErr++
+		}
+	}
+
+	// 3. limits
 	if raw, _, err := doJSONWith(ctx, cli, http.MethodGet, "https://api.cline.bot/api/v1/users/me/plan/usage-limits", h, nil, 1<<20); err == nil {
-		if limits, ok := raw["limits"]; ok {
+		data := raw
+		if d, ok := raw["data"].(map[string]any); ok {
+			data = d
+		}
+		if limits, ok := data["limits"]; ok {
 			merged["limits"] = limits
 		}
-		if data, ok := raw["data"].(map[string]any); ok {
-			if limits, ok := data["limits"]; ok {
-				merged["limits"] = limits
-			}
-		}
 	} else if errors.Is(err, ErrAllowanceAuth) {
 		authErr++
 	}
 
-	if authErr >= 2 {
+	if authErr >= 3 {
 		return nil, ErrAllowanceAuth
 	}
 	if len(merged) == 0 {

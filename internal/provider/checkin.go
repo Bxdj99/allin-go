@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"allin/internal/provider/minimax"
 )
 
 // 每日签到中心。
@@ -100,10 +102,8 @@ func Checkin(ctx context.Context, kind string, acc *AllowanceAccount) (*CheckinR
 	case "zcode":
 		return checkinZCode(ctx, acc)
 	case "qoder_cn":
-		return &CheckinResult{
-			Outcome: CheckinIneligible,
-			Message: "Qoder CN 请在账号卡片上手动查询和领取",
-		}, nil
+		// Qoder 的签到就是活动领奖，查询与领取共用同一套判定。
+		return checkinQoder(ctx, acc)
 	}
 	return &CheckinResult{
 		Outcome: CheckinIneligible,
@@ -122,6 +122,8 @@ func CheckinStatus(ctx context.Context, kind string, acc *AllowanceAccount) (*Ch
 		return raccoonCheckinStatus(ctx, acc)
 	case "trae-cn":
 		return traeCheckinStatus(ctx, acc)
+	case "qoder_cn":
+		return qoderCampaignStatus(ctx, acc)
 	}
 	// 其余家没有独立的状态接口
 	return &CheckinResult{
@@ -154,7 +156,7 @@ func checkinRaccoon(ctx context.Context, acc *AllowanceAccount) (*CheckinResult,
 		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
 	}
 
-	before, err := raccoonReadBills(ctx, tok)
+	before, _, err := raccoonReadBills(ctx, tok)
 	if err != nil {
 		return classifyCheckinErr(err), nil
 	}
@@ -172,14 +174,22 @@ func checkinRaccoon(ctx context.Context, acc *AllowanceAccount) (*CheckinResult,
 		}, nil
 	}
 
-	// 触发发放
+	// 触发发放。
+	//
+	// 关键：这一步必须带「桌面版 UA」，否则上游不认、不发放。
+	// 上游 sendRaccoonAccountRequest 里 desktop=true 时用的是
+	//   Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaoHuanXiong/1.0
+	// 而账单接口用普通 "Mozilla/5.0"。
+	// 之前我给两者都用了默认 UA，结果 setting_info 返回 200 但不发放，
+	// 账单里永远没有新增记录，签到只能报 unknown。
 	if _, _, err := doJSONWith(ctx, allowanceClientFor(KindRaccoon), http.MethodGet,
-		"https://xiaohuanxiong.com/api/web/office/v3/setting_info", bearer(tok), nil, 1<<20); err != nil {
+		"https://xiaohuanxiong.com/api/web/office/v3/setting_info",
+		raccoonHeaders(tok, true), nil, 1<<20); err != nil {
 		return classifyCheckinErr(err), nil
 	}
 
 	// 再读一次账单，看有没有新增
-	after, err := raccoonReadBills(ctx, tok)
+	after, _, err := raccoonReadBills(ctx, tok)
 	if err != nil {
 		return classifyCheckinErr(err), nil
 	}
@@ -202,15 +212,104 @@ func checkinRaccoon(ctx context.Context, acc *AllowanceAccount) (*CheckinResult,
 	}, nil
 }
 
-// raccoonReadBills 读小浣熊账单。
-func raccoonReadBills(ctx context.Context, tok string) (map[string]any, error) {
-	raw, _, err := doJSONWith(ctx, allowanceClientFor(KindRaccoon), http.MethodGet,
-		"https://xiaohuanxiong.com/api/web/points/v1/bills?paging.limit=20&paging.offset=0",
-		bearer(tok), nil, 1<<20)
-	if err != nil {
-		return nil, err
+// 小浣熊账单翻页参数（对齐上游 BILL_PAGE_SIZE / BILL_MAX_PAGES）。
+const (
+	raccoonBillPageSize = 20
+	raccoonBillMaxPages = 5
+)
+
+// raccoonReadBills 读小浣熊账单，按上游规则翻页。
+//
+// 上游 readBills 的逻辑（必须照抄，否则判断会错）：
+//   - 最多翻 5 页，每页 20 条
+//   - 某页返回不足 20 条 → 读全了，complete=true，停止
+//   - 某页数据畸形、或这一页没有新增条目 → 停止，complete=false
+//   - 达到 5 页上限仍未读全 → complete=false
+//
+// 我之前的实现只读一页，然后按「有没有非今天的记录」猜完整性 ——
+// 账号用得勤时一页全是今天的记录，于是永远判「不完整」，
+// 签到永远出不来结果。这是错的。
+func raccoonReadBills(ctx context.Context, tok string) (map[string]any, bool, error) {
+	cli := allowanceClientFor(KindRaccoon)
+	seen := map[string]bool{}
+	allItems := []any{}
+	complete := false
+
+	for page := 0; page < raccoonBillMaxPages; page++ {
+		offset := page * raccoonBillPageSize
+		url := fmt.Sprintf(
+			"https://xiaohuanxiong.com/api/web/points/v1/bills?paging.limit=%d&paging.offset=%d",
+			raccoonBillPageSize, offset)
+		h := raccoonHeaders(tok, false)
+		raw, _, err := doJSONWith(ctx, cli, http.MethodGet, url, h, nil, 1<<20)
+		if err != nil {
+			if page == 0 {
+				return nil, false, err
+			}
+			break
+		}
+		items := raccoonBillItems(raw)
+		before := len(seen)
+		for _, it := range items {
+			k := raccoonBillKey(it)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			allItems = append(allItems, it)
+		}
+		// 不足一页 → 读全了
+		if len(items) < raccoonBillPageSize {
+			complete = true
+			break
+		}
+		// 这一页没有新增条目 → 上游在重复返回，停止
+		if len(seen) == before {
+			break
+		}
 	}
-	return raw, nil
+
+	// 组装成与单页响应同形的结构，供后续函数复用
+	return map[string]any{
+		"data": map[string]any{
+			"items":    allItems,
+			"complete": complete,
+		},
+	}, complete, nil
+}
+
+// raccoonHeaders 返回小浣熊请求头。
+//
+// desktop=true 用桌面版 UA（触发发放的 setting_info 必须用这套），
+// 否则用普通 UA（账单、余额查询用这套）。
+func raccoonHeaders(tok string, desktop bool) map[string]string {
+	ua := "Mozilla/5.0"
+	if desktop {
+		ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) XiaoHuanXiong/1.0"
+	}
+	return map[string]string{
+		"Authorization":   "Bearer " + tok,
+		"Accept":          "application/json",
+		"Accept-Encoding": "identity",
+		"User-Agent":      ua,
+	}
+}
+
+// raccoonBillKey 生成账单条目的去重键（对齐上游 key()）。
+func raccoonBillKey(it any) string {
+	m, ok := it.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if id, _ := m["bill_id"].(string); id != "" {
+		return id
+	}
+	if id, _ := m["biz_id"].(string); id != "" {
+		return id
+	}
+	created, _ := m["created_at"].(string)
+	points, _ := m["points"].(float64)
+	return fmt.Sprintf("%s:%v", created, points)
 }
 
 // raccoonBillItems 取账单条目列表。
@@ -230,12 +329,9 @@ func raccoonBillItems(raw map[string]any) []any {
 	return nil
 }
 
-// raccoonBillsComplete 判断账单窗口是否读全。
+// raccoonBillsComplete 读账单时算好的完整性标记。
 //
-// 实测（2026-11-29）：data.paging 是 {"offset":0,"limit":20,"total":0}，
-// total 恒为 0 不可信，不能拿它判完整性。
-// 上游 Java 版是逐页翻到没有新条目才算 complete；Go 版这里只读一页，
-// 所以判据改成「这一页读满了 limit 就认为可能还有更早记录」。
+// 上游的判据是「翻到某页不足 20 条」，不是猜。
 func raccoonBillsComplete(raw map[string]any) bool {
 	data, _ := raw["data"].(map[string]any)
 	if data == nil {
@@ -244,29 +340,6 @@ func raccoonBillsComplete(raw map[string]any) bool {
 	if complete, ok := data["complete"].(bool); ok {
 		return complete
 	}
-	items := raccoonBillItems(raw)
-	if len(items) == 0 {
-		return true // 一条都没有 = 确实没有记录
-	}
-	// 实测（2026-11-29）：offset=0 返回 20 条，offset=20 返回 0 条，
-	// 说明服务端就是这么分页的，读满 20 条也未必被截断。
-	// 不能只凭「读满一页」就判不完整，那样永远签不了。
-	// 真正的判据是「这一页里有没有今天之前更早的记录」：
-	// 有 → 今天的记录确实不存在（窗口足够新）；没有 → 窗口可能不够。
-	loc := time.FixedZone("CST", 8*3600)
-	today := time.Now().In(loc).Format("2006-01-02")
-	for _, it := range items {
-		m, ok := it.(map[string]any)
-		if !ok {
-			continue
-		}
-		created, _ := m["created_at"].(string)
-		if created != "" && !strings.HasPrefix(created, today) {
-			// 出现了非今天的记录，说明窗口覆盖到今天之后
-			return true
-		}
-	}
-	// 全是今天的记录，可能还有更早的没读到
 	return false
 }
 
@@ -347,7 +420,7 @@ func raccoonCheckinStatus(ctx context.Context, acc *AllowanceAccount) (*CheckinR
 	if tok == "" {
 		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
 	}
-	raw, err := raccoonReadBills(ctx, tok)
+	raw, _, err := raccoonReadBills(ctx, tok)
 	if err != nil {
 		return classifyCheckinErr(err), nil
 	}
@@ -383,21 +456,70 @@ func checkinLoomy(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, e
 }
 
 // checkinMiniMax 走 MiniMax 的签到。
+//
+// 必须走签名接口，不能用裸 HTTP：
+//
+//	GET {agent.minimaxi.com}/minimax-cloud/api/v1/signin/status
+//	GET {agent.minimaxi.com}/minimax-cloud/api/v1/signin/claim
+//
+// 两个都要带 yy / x-timestamp / x-signature 三个签名头，缺一个上游直接拒。
+//
+// 这套签名 + 面板解析在 minimax 包里已经完整实现了（CheckinFull），
+// 这里直接调它，不要自己拼请求 —— 之前我拼了个 /v1/api/openplatform/user/sign_in，
+// 那个端点根本不存在。
 func checkinMiniMax(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+	if acc.Access == "" && acc.Token == "" {
+		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
+	}
 	tok := acc.Access
 	if tok == "" {
 		tok = acc.Token
 	}
-	if tok == "" {
-		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
+	ma := &minimax.Account{
+		Name:    acc.Name,
+		Access:  tok,
+		Refresh: acc.Refresh,
+		Expires: acc.Expires,
+		UserID:  acc.UID,
+		GroupID: acc.Group,
 	}
-	h := bearer(tok)
-	h["Content-Type"] = "application/json"
-	raw, _, err := doJSON(ctx, http.MethodPost, "https://agent.minimaxi.com/v1/api/openplatform/user/sign_in", h, strings.NewReader("{}"), 1<<20)
+	res, err := minimax.CheckinFull(ctx, ma)
 	if err != nil {
+		if errors.Is(err, minimax.ErrAlreadyChecked) {
+			return &CheckinResult{Outcome: CheckinDone, Message: "今日已签到", Verified: true}, nil
+		}
+		if errors.Is(err, minimax.ErrNotEligible) {
+			return &CheckinResult{Outcome: CheckinIneligible, Message: "今天不可领取"}, nil
+		}
+		if errors.Is(err, minimax.ErrInactive) {
+			return &CheckinResult{Outcome: CheckinInactive, Message: "不在签到周期内"}, nil
+		}
 		return classifyCheckinErr(err), nil
 	}
-	return normalizeGenericCheckin(raw), nil
+	if res == nil {
+		return &CheckinResult{Outcome: CheckinUnknown, Message: "签到未返回结果"}, nil
+	}
+	out := &CheckinResult{Credit: res.Credit, Streak: res.DayStatus}
+	switch res.Outcome {
+	case "claimed":
+		out.Outcome = CheckinClaimed
+		out.Message = "签到成功"
+		out.Verified = true
+	case "done":
+		out.Outcome = CheckinDone
+		out.Message = "今日已签到"
+		out.Verified = true
+	case "ineligible":
+		out.Outcome = CheckinIneligible
+		out.Message = "今天不可领取"
+	case "inactive":
+		out.Outcome = CheckinInactive
+		out.Message = "不在签到周期内"
+	default:
+		out.Outcome = CheckinUnknown
+		out.Message = "签到结果未确认: " + res.Outcome
+	}
+	return out, nil
 }
 
 // checkinTrae 走 Trae 的签到。
@@ -411,22 +533,189 @@ func traeCheckinStatus(ctx context.Context, acc *AllowanceAccount) (*CheckinResu
 	return traeCheckinState(ctx, acc)
 }
 
-// checkinZCode 走 ZCode 的礼包领取。
-func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
-	tok := acc.Access
+// Qoder CN 的签到实际是「活动领奖」（campaign）。
+//
+// 上游 QoderCheckin 的两个端点：
+//
+//	GET https://openapi.qoder.com.cn/sash/api/v1/me/campaigns        活动列表
+//	GET https://gateway.qoder.com.cn/sash/api/v1/me/daily-check-in/status  老的每日签到（已休眠）
+//
+// 判定规则（照抄上游 campaignStatus）：
+//   - 只看 actionType == "CLAIM_BENEFIT" 的活动
+//   - 窗口必须有效：start > 0 且 end > start
+//   - now < start  → 记下最早开始时间，继续
+//   - now >= end   → 跳过（已过期）
+//   - claimStatus 只能是 CLAIMED / CLAIMABLE，其它跳过
+//   - 同一时刻出现两个有效窗口 → 报错（上游判为 Ambiguous）
+//   - 一个有效窗口都没有 → not_offered（不是「没有签到功能」）
+//
+// 关键：上游明确「没有可领活动」不等于「签到不存在」，也不能据此判失败。
+const (
+	qoderCampaignsURL = "https://openapi.qoder.com.cn/sash/api/v1/me/campaigns"
+)
+
+// checkinQoder 是「签到」入口：Qoder 的签到即活动领奖。
+//
+// 领取需要具体的 campaignId，且上游要求面板二次确认，
+// 所以这里只做到「查到状态」，可领时返回 available 并附上活动 id。
+func checkinQoder(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+	return qoderCampaignStatus(ctx, acc)
+}
+
+// qoderCampaignStatus 查 Qoder 当前可领活动。
+func qoderCampaignStatus(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+	if acc == nil {
+		return &CheckinResult{Outcome: CheckinUnknown, Message: "账号为空"}, nil
+	}
+	tok := acc.Device
+	if tok == "" {
+		tok = acc.Access
+	}
 	if tok == "" {
 		tok = acc.Token
 	}
 	if tok == "" {
-		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少 jwt"}, nil
+		return &CheckinResult{Outcome: CheckinAuthRequired, Message: "缺少凭据"}, nil
 	}
-	h := bearer(tok)
-	h["Content-Type"] = "application/json"
-	raw, _, err := doJSON(ctx, http.MethodPost, "https://zcode.z.ai/api/v1/zcode-plan/gift/claim", h, strings.NewReader("{}"), 1<<20)
+	raw, status, err := doJSONWith(ctx, allowanceClientFor(KindQoder), http.MethodGet,
+		qoderCampaignsURL, bearer(tok), nil, 1<<20)
 	if err != nil {
+		if errors.Is(err, ErrAllowanceAuth) || status == 401 || status == 403 {
+			return &CheckinResult{Outcome: CheckinAuthRequired, Message: "Qoder 活动查询需要重新登录"}, nil
+		}
 		return classifyCheckinErr(err), nil
 	}
-	return normalizeGenericCheckin(raw), nil
+	campaigns, _ := raw["campaigns"].([]any)
+	if campaigns == nil {
+		if data, ok := raw["data"].(map[string]any); ok {
+			campaigns, _ = data["campaigns"].([]any)
+		}
+	}
+	if campaigns == nil {
+		return &CheckinResult{Outcome: CheckinUnknown, Message: "活动列表缺失，结果未确认"}, nil
+	}
+
+	now := time.Now().Unix()
+	var next int64
+	var current *CheckinResult
+	var currentID string
+	for _, it := range campaigns {
+		item, ok := it.(map[string]any)
+		if !ok {
+			return &CheckinResult{Outcome: CheckinUnknown, Message: "活动数据格式异常"}, nil
+		}
+		if action, _ := item["actionType"].(string); action != "CLAIM_BENEFIT" {
+			continue
+		}
+		id, _ := item["campaignId"].(string)
+		start := qoderTime(item["startAt"])
+		end := qoderTime(item["endAt"])
+		if id == "" || start <= 0 || end <= start {
+			return &CheckinResult{Outcome: CheckinUnknown, Message: "活动窗口数据异常"}, nil
+		}
+		if now < start {
+			if next == 0 || start < next {
+				next = start
+			}
+			continue
+		}
+		if now >= end {
+			continue
+		}
+		claimStatus, _ := item["claimStatus"].(string)
+		if claimStatus != "CLAIMED" && claimStatus != "CLAIMABLE" {
+			continue
+		}
+		if current != nil {
+			return &CheckinResult{Outcome: CheckinUnknown, Message: "同时存在多个有效活动窗口，结果未确认"}, nil
+		}
+		if claimStatus == "CLAIMED" {
+			credit := qoderCredit(item)
+			current = &CheckinResult{
+				Outcome: CheckinDone, Message: "本轮活动已领取",
+				Credit: credit, Verified: true,
+			}
+		} else {
+			current = &CheckinResult{
+				Outcome: CheckinAvailable, Message: "本轮活动可领取",
+			}
+		}
+		currentID = id
+	}
+	if current != nil {
+		_ = currentID
+		return current, nil
+	}
+	res := &CheckinResult{
+		Outcome: CheckinInactive,
+		Message: "官方奖励活动列表当前未提供可领取的每日奖励（不代表签到功能不存在）",
+	}
+	if next > 0 {
+		res.Message += "，下个活动 " + time.Unix(next, 0).Format("01-02 15:04") + " 开始"
+	}
+	return res, nil
+}
+
+// qoderTime 把活动时间解析成 Unix 秒。
+func qoderTime(v any) int64 {
+	switch x := v.(type) {
+	case float64:
+		n := int64(x)
+		if n > 1e12 {
+			return n / 1000
+		}
+		if n > 0 {
+			return n
+		}
+	case string:
+		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04:05Z", "2006-01-02 15:04:05"} {
+			if t, err := time.Parse(layout, x); err == nil {
+				return t.Unix()
+			}
+		}
+	}
+	return 0
+}
+
+// qoderCredit 从活动条目里取奖励积分数（配置值，不是已到账证据）。
+func qoderCredit(item map[string]any) int {
+	for _, k := range []string{"rewardCredits", "reward_credits", "credits"} {
+		if v, ok := item[k].(float64); ok && v > 0 {
+			return int(v)
+		}
+	}
+	if benefit, ok := item["benefit"].(map[string]any); ok {
+		for _, k := range []string{"rewardCredits", "credits", "amount"} {
+			if v, ok := benefit[k].(float64); ok && v > 0 {
+				return int(v)
+			}
+		}
+	}
+	return 0
+}
+
+// checkinZCode 走 ZCode 的礼包领取。
+//
+// 现状：Go 版没有 zcode 包（聊天链路也没接），所以这里如实报「未接入」。
+//
+// 为什么不能先糊一个端点上去：ZCode 的 gift 不是「一个 POST 就领」，
+// 上游流程是三步且每步都有坑：
+//  1. GET /api/v1/marketing/touch            读可领计划 feed（v3.17 起取代 billing/preview）
+//  2. GET /api/v1/zcode-plan/billing/balance?app_version=3.17.2
+//     读余额，必须带 app_version，否则能力标签为空
+//  3. POST /api/v1/zcode-plan/billing/claim  带 plan_id 领取
+//
+// 且第 3 步之前必须先查 client/configs 要不要验证码：
+// 说开着或读不懂就一个请求都不发（没有 App 的 captcha 证明，发了只会换 3007）。
+// 之前我写的 /api/v1/zcode-plan/gift/claim 这个路径根本不存在。
+//
+// 要做完整支持得把 ZCodeAuth 那一套（含 marketing 头、平台标识、计划存活判定）
+// 整体移植过来，属于新增一个 provider，不适合塞在签到里顺手做。
+func checkinZCode(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+	return &CheckinResult{
+		Outcome: CheckinIneligible,
+		Message: "ZCode 未接入（Go 版缺 zcode provider；gift 需要 marketing/touch + billing/balance + billing/claim 三步加验证码预检）",
+	}, nil
 }
 
 // checkinWorkBuddy 复用已有的 workbuddy 任务中心（它已包含签到等 10 项任务）。
