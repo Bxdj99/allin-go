@@ -4459,6 +4459,14 @@ function allowColor(pct) {
   return pct > 50 ? '#3fb950' : pct > 20 ? '#d29922' : '#f85149';
 }
 
+// fmtReset 把上游的 resetAt 转成人能看的：数字毫秒 / 纯数字字符串都当时刻。
+function fmtReset(v) {
+  if (v === undefined || v === null) return '-';
+  const n = typeof v === 'number' ? v : (/^\d{10,}$/.test(String(v)) ? Number(v) : NaN);
+  if (isFinite(n) && n > 1e11) return fmtTS(n);
+  return String(v);
+}
+
 function renderAllowanceAll(d) {
   const box = el('allowBox');
   const groups = (d.providers || []).filter(g => g.accountCount > 0);
@@ -4521,7 +4529,7 @@ function renderAllowanceAll(d) {
           } else { v = '-'; }
           html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0;opacity:.85">' +
             '<span>' + esc(w.name || '窗口') + (w.aside ? ' <span class="dim">(附属)</span>' : '') +
-            (w.resetAt ? ' <span class="dim">重置 ' + esc(String(w.resetAt)) + '</span>' : '') + '</span>' +
+            (w.resetAt ? ' <span class="dim">重置 ' + esc(fmtReset(w.resetAt)) + '</span>' : '') + '</span>' +
             '<span>' + v + '</span></div>';
         });
         html += '</div></details>';
