@@ -51,7 +51,31 @@ func OpenAIToAnthropicRequest(in []byte, model string) ([]byte, error) {
 		}
 
 		content := []map[string]any{}
-		if t := extractText(m["content"]); t != "" {
+		// content 可能是字符串，也可能是多段数组（含图片）。
+		//
+		// 2026-11-30 补：之前这里只调 extractText，把数组里的
+		// image_url 段**静默丢掉** —— 客户端发图给 Anthropic 上游，
+		// 上游只收到文字，模型答非所问，且没有任何报错。
+		// 现在按段转换：text → text block，image_url → image block（走
+		// image.go 的 ToAnthropicImage，那里有 data URI / URL 的严格校验）。
+		if parts, ok := contentParts(m["content"]); ok {
+			for _, part := range parts {
+				switch anyString(part["type"]) {
+				case "text":
+					if t := anyString(part["text"]); t != "" {
+						content = append(content, map[string]any{"type": "text", "text": t})
+					}
+				case "image_url", "input_image":
+					img, ierr := ToAnthropicImage(part)
+					if ierr != nil {
+						// 图片不合法就明确报错，不要静默降级成纯文本 ——
+						// 用户会以为图发出去了，实际模型根本没看到。
+						return nil, ierr
+					}
+					content = append(content, img)
+				}
+			}
+		} else if t := extractText(m["content"]); t != "" {
 			content = append(content, map[string]any{"type": "text", "text": t})
 		}
 		// assistant 的工具调用
@@ -167,4 +191,27 @@ func OpenAIToAnthropicRequest(in []byte, model string) ([]byte, error) {
 	}
 
 	return json.Marshal(out)
+}
+
+// contentParts 把「多段 content 数组」解析成 []map[string]any。
+//
+// 返回 ok=false 表示这不是数组（可能直接是字符串），调用方走纯文本路径。
+// 段里的字段保留原类型，交给具体转换函数自己校验。
+func contentParts(raw json.RawMessage) ([]map[string]any, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	var parts []map[string]any
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return nil, false
+	}
+	return parts, true
+}
+
+// anyString 取 map 里 any 值对应的字符串（空字符串表示不是字符串）。
+func anyString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }

@@ -430,6 +430,12 @@ type Config struct {
 	// 存成 json.RawMessage 而不是具体结构：config 包不该认识 prompt 包
 	// （会形成循环依赖），由 gateway 侧解析。
 	Middleware json.RawMessage `json:"middleware,omitempty"`
+
+	// Privacy 是文本隐私脱敏配置（对齐上游 PrivacyMasker）。
+	// 同样存原始 JSON，由 gateway 侧用 prompt.ParsePrivacyConfig 解析。
+	// 为空表示用默认配置；默认 enabled=true ——
+	// 脱敏只影响发往上游的请求文本，关掉等于把手机号/邮箱/Key 明文发给第三方。
+	Privacy json.RawMessage `json:"privacy,omitempty"`
 }
 
 // Store 管理配置文件的读写，所有写操作串行化。

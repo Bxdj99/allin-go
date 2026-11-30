@@ -472,6 +472,14 @@ type providerPayload struct {
 	// RouteMode 是账号路由策略：sticky / rotate / balance / expiry。
 	RouteMode string `json:"routeMode"`
 	Delete    bool   `json:"delete"`
+
+	// 自定义供应商（中转站）相关字段。之前面板填不了、后端也不收，
+	// 导致 ValidateCustomProvider 那套校验永远没机会跑。
+	Protocol string            `json:"protocol"`
+	AuthMode string            `json:"authMode"`
+	Headers  map[string]string `json:"headers"`
+	Keys     []string          `json:"keys"`
+	Type     string            `json:"type"`
 }
 
 // handleProviderWrite 新增、更新或删除一个供应商。
@@ -557,6 +565,21 @@ func (s *Server) handleProviderWrite(w http.ResponseWriter, r *http.Request) {
 	if in.BaseURL != "" {
 		p.BaseURL = in.BaseURL
 	}
+	if in.Protocol != "" {
+		p.Protocol = in.Protocol
+	}
+	if in.AuthMode != "" {
+		p.AuthMode = in.AuthMode
+	}
+	if in.Headers != nil {
+		p.Headers = in.Headers
+	}
+	if in.Type != "" {
+		p.Type = in.Type
+	}
+	if in.Keys != nil {
+		p.Keys = in.Keys
+	}
 	if in.APIKey != "" && !strings.Contains(in.APIKey, "...") {
 		p.APIKey = in.APIKey
 	}
@@ -568,6 +591,58 @@ func (s *Server) handleProviderWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.AutoSyncModels != nil {
 		p.AutoSyncModels = *in.AutoSyncModels
+	}
+
+	// 安全校验（2026-11-30 补：之前这些函数一行都没被调用）
+	//
+	// 第一层对所有供应商生效：地址不能带凭据/query/路径穿越，
+	// 请求头不能覆盖传输层与网关安全头、值必须单行 ASCII。
+	if err := SanitizeProviderEndpoint(p); err != nil {
+		// 新加的供应商校验失败就别留在配置里，避免半成品落盘
+		if created {
+			kept := make([]*config.Provider, 0, len(cfg.Providers))
+			for _, q := range cfg.Providers {
+				if q != nil && q.ID == p.ID {
+					continue
+				}
+				kept = append(kept, q)
+			}
+			cfg.Providers = kept
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+
+	// 第二层：声明为自定义供应商时跑完整规则（ID/协议/认证/Key/模型别名）
+	if IsCustomProviderPayload(p) {
+		validated, verr := ValidateCustomProvider(p)
+		if verr != nil {
+			if created {
+				kept := make([]*config.Provider, 0, len(cfg.Providers))
+				for _, q := range cfg.Providers {
+					if q != nil && q.ID == p.ID {
+						continue
+					}
+					kept = append(kept, q)
+				}
+				cfg.Providers = kept
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": verr.Error()})
+			return
+		}
+		p = validated
+		// ValidateCustomProvider 返回副本，要放回切片里
+		replaced := false
+		for i, q := range cfg.Providers {
+			if q != nil && q.ID == validated.ID {
+				cfg.Providers[i] = validated
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cfg.Providers = append(cfg.Providers, validated)
+		}
 	}
 
 	if err := s.store.Save(cfg); err != nil {

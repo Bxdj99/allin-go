@@ -454,6 +454,41 @@
       <label>模型列表（英文逗号分隔）</label>
       <input id="fPmodels" placeholder="gpt-4o, claude-sonnet-4-5" autocomplete="off" autocapitalize="off" spellcheck="false">
     </div>
+    <details id="fPcustomBox" style="margin-top:10px">
+      <summary style="cursor:pointer;font-size:12px;color:#8b949e">自定义中转站（高级，可选）</summary>
+      <div style="margin-top:8px">
+        <div class="dim" style="font-size:11px;margin-bottom:8px">
+          填了这里就走「自定义供应商」完整校验：id 必须以 <code>custom-</code> 开头，
+          地址只接受 HTTP 或 HTTPS 根地址（不能带凭据/查询/路径穿越），
+          请求头不能覆盖传输层与网关安全头。
+        </div>
+        <div class="field">
+          <label>上游协议</label>
+          <select id="fPprotocol">
+            <option value="">（不用，走 kind 推导）</option>
+            <option value="openai">openai — /chat/completions</option>
+            <option value="responses">responses — /responses</option>
+            <option value="anthropic">anthropic — /messages</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>认证方式</label>
+          <select id="fPauthmode">
+            <option value="auto">auto — 自动（Key 走 Authorization）</option>
+            <option value="headers">headers — 仅用自定义请求头带凭据</option>
+            <option value="none">none — 不带凭据</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>自定义请求头（每行一个，格式 <code>Name: Value</code>）</label>
+          <textarea id="fPheaders" rows="3" placeholder="X-Domain: copilot.tencent.com" style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label>API Key 列表（每行一把，可选；会替代上面的单个 Key）</label>
+          <textarea id="fPkeys" rows="2" placeholder="sk-..." style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+        </div>
+      </div>
+    </details>
     <div class="hint" id="provHint"></div>
     <div class="btnrow">
       <button class="btn primary" id="btnProvSave">保存供应商</button>
@@ -544,15 +579,16 @@
       <button class="btn primary" data-authflow="catpaw">走 CatPaw 登录</button>
       <button class="btn primary" data-authflow="cline">走 Cline 登录</button>
       <button class="btn primary" data-authflow="codex">走 Codex 登录</button>
+      <button class="btn primary" data-authflow="loomy">走 讯飞 Loomy 登录（手机号）</button>
       <button class="btn primary" data-authflow="minimax">走 MiniMax 登录</button>
       <button class="btn primary" data-authflow="qoder">走 Qoder 登录</button>
       <button class="btn primary" data-authflow="raccoon">走 小浣熊 登录</button>
       <button class="btn primary" data-authflow="wenxin">走 文心 登录</button>
+      <button class="btn primary" data-authflow="zcode">走 智谱 ZCode 登录</button>
     </div>
     <div class="flow" id="flowBox"></div>
   </div>
 <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(127,127,127,.22)">
-    <div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(127,127,127,.22)">
     <div style="font-weight:600;margin-bottom:8px;font-size:14px">手动添加 / 覆盖单个账号</div>
     <div class="field">
       <label>所属供应商</label>
@@ -1034,6 +1070,21 @@
   </div>
 
   <div class="card">
+    <h2>隐私脱敏 <span class="dim" id="pvHead"></span></h2>
+    <div class="hint" style="margin-top:0">
+      把手机号 / 邮箱 / API Key 等替换成 <code>{{MASK_PHONE_ab12cd34}}</code> 这类占位符。<br>
+      <b>只作用于落盘与面板展示的副本</b>（诊断文件 <code>/data/local/tmp/allin-last-request.json</code>），
+      发往上游的请求体一个字节都不改 —— 改了模型看到的就是占位符，那是功能损坏。
+    </div>
+    <div id="privacyBox"></div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnPrivacySave">保存脱敏设置</button>
+      <button class="btn" id="btnPrivacyReload">重新加载</button>
+    </div>
+    <div id="privacyMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
+  <div class="card">
     <h2>客户端 API Key</h2>
     <div class="dim" style="font-size:12px;margin-bottom:8px">
       给客户端用的调用凭据，可以给不同设备各发一把、单独吊销。主网关口令本身也能直接当 key 用。
@@ -1313,7 +1364,7 @@ const LOADERS = {
   },
   groups: loadGroups,
   logs: loadLogs,
-  settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
+  settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
 
 function switchTab(name) {
@@ -2943,11 +2994,31 @@ function resetProviderForm() {
   el('fPkey').value = '';
   el('fPkey').placeholder = 'sk-... / 访问令牌';
   el('fPmodels').value = '';
+  // 自定义中转站字段一并清空，避免编辑下一个供应商时串味
+  if (el('fPprotocol')) el('fPprotocol').value = '';
+  if (el('fPauthmode')) el('fPauthmode').value = 'auto';
+  if (el('fPheaders')) el('fPheaders').value = '';
+  if (el('fPkeys')) el('fPkeys').value = '';
+  if (el('fPcustomBox')) el('fPcustomBox').open = false;
   el('btnProvCancel').hidden = true;
   updateKindHint();
 }
 
 on('btnProvCancel', 'click', resetProviderForm);
+
+// parseHeaderLines 把「Name: Value」逐行文本解析成对象。
+// 值里的冒号保留（X-Url: https://... 这种），只按第一个冒号切。
+function parseHeaderLines(text) {
+  const out = {};
+  String(text || '').split(/[\r\n]+/).forEach(line => {
+    const i = line.indexOf(':');
+    if (i <= 0) return;
+    const name = line.slice(0, i).trim();
+    const value = line.slice(i + 1).trim();
+    if (name) out[name] = value;
+  });
+  return out;
+}
 
 on('btnProvSave', 'click', async (e) => {
   const btn = e.currentTarget;
@@ -2963,6 +3034,18 @@ on('btnProvSave', 'click', async (e) => {
     apiKey: el('fPkey').value.trim(),
     models: models,
   };
+  // 自定义中转站字段：只有用户真填了才带上，避免把内置供应商误判成自定义
+  const mwProto = el('fPprotocol') ? el('fPprotocol').value : '';
+  const mwAuth = el('fPauthmode') ? el('fPauthmode').value : '';
+  const mwHeaders = parseHeaderLines(el('fPheaders') ? el('fPheaders').value : '');
+  const mwKeys = (el('fPkeys') ? el('fPkeys').value : '').split(/[\r\n]+/).map(x => x.trim()).filter(Boolean);
+  if (mwProto) body.protocol = mwProto;
+  if (mwAuth && mwAuth !== 'auto') body.authMode = mwAuth;
+  if (Object.keys(mwHeaders).length) body.headers = mwHeaders;
+  if (mwKeys.length) body.keys = mwKeys;
+  if (id.toLowerCase().startsWith('custom-') || mwProto || mwAuth === 'headers' || mwKeys.length) {
+    body.type = 'custom-api';
+  }
   btn.disabled = true;
   try {
     const r = await api('/api/providers/write', { method: 'POST', body: body });
@@ -4230,6 +4313,7 @@ async function startCopilotFlow() {
 const AUTH_LABELS = {
   antigravity: 'Antigravity', catpaw: 'CatPaw', cline: 'Cline', codex: 'Codex',
   minimax: 'MiniMax', qoder: 'Qoder', raccoon: '小浣熊', wenxin: '文心',
+  loomy: '讯飞 Loomy', zcode: '智谱 ZCode',
 };
 
 function authLabel(v) { return AUTH_LABELS[v] || v; }
@@ -4982,6 +5066,71 @@ function renderProbe(d) {
     } finally { b.disabled = false; }
   });
 })();
+
+// ---------- 隐私脱敏 ----------
+const PV_RULES = [
+  ['enabled', '总开关', '关掉后完全不打码'],
+  ['maskApiKeys', 'API Key', 'sk- / ghp_ / xox? / AIza / Bearer'],
+  ['maskEmails', '邮箱', 'xxx@yyy.zz'],
+  ['maskPhones', '手机号', '中国大陆 11 位，可带国家码'],
+  ['maskIds', '身份证', '18 位（默认关，易误伤）'],
+  ['maskBankCards', '银行卡', '16-19 位数字（默认关，易误伤订单号）'],
+  ['maskLandlines', '座机', '0xx(x)-xxxxxxx（默认关）'],
+];
+
+async function loadPrivacy() {
+  const box = el('privacyBox');
+  if (!box) return;
+  try {
+    const d = await api('/api/privacy');
+    const cur = d.privacy || {};
+    let html = '';
+    PV_RULES.forEach(([key, name, detail]) => {
+      const on = !!cur[key];
+      html += '<label style="display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid #21262d;cursor:pointer">' +
+        '<span style="font-size:13px">' + esc(name) +
+          '<span class="dim" style="font-size:11px;margin-left:8px">' + esc(detail) + '</span></span>' +
+        '<input type="checkbox" data-pv="' + key + '"' + (on ? ' checked' : '') +
+          ' style="width:18px;height:18px">' +
+        '</label>';
+    });
+    html += '<div class="field" style="margin-top:10px">' +
+      '<label>自定义正则（每行一条，写错会直接报错不会静默跳过）</label>' +
+      '<textarea id="pvPatterns" rows="3" placeholder="订单号 \\d{12}" ' +
+      'style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px">' +
+      esc((cur.customPatterns || []).join('\n')) + '</textarea></div>';
+    box.innerHTML = html;
+    const enabled = !!cur.enabled;
+    el('pvHead').textContent = enabled ? '（开）' : '（关）';
+    el('privacyMsg').innerHTML = '<span class="dim">' + esc(d.note || '') + '</span>' +
+      (d.configured ? '' : '<div class="dim" style="font-size:11px;margin-top:2px">当前用的是默认配置（未单独保存过）</div>');
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+async function savePrivacy() {
+  const btn = el('btnPrivacySave'), msg = el('privacyMsg');
+  if (btn) btn.disabled = true;
+  msg.innerHTML = '<span class="dim">保存中…</span>';
+  const body = {};
+  document.querySelectorAll('#privacyBox [data-pv]').forEach(cb => {
+    body[cb.dataset.pv] = cb.checked;
+  });
+  const pats = (el('pvPatterns') ? el('pvPatterns').value : '')
+    .split(/[\r\n]+/).map(x => x.trim()).filter(Boolean);
+  body.customPatterns = pats;
+  try {
+    await api('/api/privacy', { method: 'POST', body: body });
+    msg.innerHTML = '<span style="color:#3fb950">已保存并生效</span>';
+    await loadPrivacy();
+  } catch (e) {
+    msg.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+on('btnPrivacySave', 'click', savePrivacy);
+on('btnPrivacyReload', 'click', loadPrivacy);
 
 on('btnMwSave', 'click', saveMiddleware);
 on('btnMwReload', 'click', loadMiddleware);

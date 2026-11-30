@@ -86,8 +86,11 @@ func (s *Server) handleEffort(w http.ResponseWriter, r *http.Request) {
 }
 
 func validEffort(e string) bool {
-	switch e {
-	case "", "off", "low", "medium", "high", "xhigh", "max":
+	// 走 NormalizeEffort 归一化（output_limit.go）：客户端常见的
+	// "disabled" / "enabled" 分别等价于 off / high，之前只认 off/高 那套
+	// 英文档位，这两个写法会被直接丢掉。
+	switch NormalizeEffort(e) {
+	case "", "off", "none", "low", "medium", "high", "xhigh", "max":
 		return true
 	}
 	return false
@@ -112,17 +115,17 @@ func splitModelEffort(model string) (string, string) {
 func resolveEffort(cfg *config.Config, modelSuffix string, body map[string]json.RawMessage) string {
 	// 1) 模型名后缀最优先
 	if modelSuffix != "" {
-		return modelSuffix
+		return canonicalEffort(modelSuffix)
 	}
 	// 2) force 模式无条件用全局值
 	if cfg.Reasoning.Mode == "force" && cfg.Reasoning.Effort != "" {
-		return cfg.Reasoning.Effort
+		return canonicalEffort(cfg.Reasoning.Effort)
 	}
 	// 3) 客户端自带的
 	if raw, ok := body["reasoning_effort"]; ok {
 		var v string
 		if json.Unmarshal(raw, &v) == nil && validEffort(v) {
-			return v
+			return canonicalEffort(v)
 		}
 	}
 	if raw, ok := body["reasoning"]; ok {
@@ -141,6 +144,19 @@ func resolveEffort(cfg *config.Config, modelSuffix string, body map[string]json.
 	return ""
 }
 
+// canonicalEffort 把档位统一成内部写法：关闭一律叫 "off"。
+//
+// NormalizeEffort 把 disabled→none、enabled→high；这里再把 none 归成 off，
+// 让 applyEffortToBody 只需要判一个值。客户端发 disabled / none / off
+// 三种写法现在都能正确关掉思考。
+func canonicalEffort(e string) string {
+	v := NormalizeEffort(e)
+	if v == "none" {
+		return "off"
+	}
+	return v
+}
+
 // applyEffortToBody 把档位写进请求体（按上游协议不同）。
 //
 // upstreamIsAnthropic 为真时写 thinking.budget_tokens，否则写 reasoning_effort。
@@ -157,18 +173,31 @@ func applyEffortToBody(body []byte, effort string, upstreamIsAnthropic bool) ([]
 		if effort == "off" {
 			m["thinking"] = json.RawMessage(`{"type":"disabled"}`)
 		} else {
-			budget := 4096
-			switch effort {
-			case "low":
-				budget = 1024
-			case "medium":
+			// 预算统一走 output_limit.go 的 ReasoningBudgetFor。
+			//
+			// 2026-11-30 改：这里原来自己维护一张档位表（1024/4096/16384/32768/65536），
+			// 与 output_limit.go 那份完全重复，而且**不看输出上限** ——
+			// 客户端要 max_tokens=2048、档位 high 时会写 budget_tokens=16384，
+			// 上游直接报「budget_tokens 不能大于 max_tokens」。
+			// ReasoningBudgetFor 会把预算压到 maxOutput 的一半，留一半给正文。
+			maxOut := 0
+			if raw, ok := m["max_tokens"]; ok {
+				var v float64
+				if json.Unmarshal(raw, &v) == nil {
+					maxOut = int(v)
+				}
+			}
+			if maxOut <= 0 {
+				if raw, ok := m["max_completion_tokens"]; ok {
+					var v float64
+					if json.Unmarshal(raw, &v) == nil {
+						maxOut = int(v)
+					}
+				}
+			}
+			budget := ReasoningBudgetFor(effort, maxOut)
+			if budget <= 0 {
 				budget = 4096
-			case "high":
-				budget = 16384
-			case "xhigh":
-				budget = 32768
-			case "max":
-				budget = 65536
 			}
 			v, _ := json.Marshal(map[string]any{"type": "enabled", "budget_tokens": budget})
 			m["thinking"] = v

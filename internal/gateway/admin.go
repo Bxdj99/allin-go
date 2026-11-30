@@ -56,6 +56,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cur := s.store.Snapshot()
+		// 严格 JSON 校验（strict_json.go）。
+		//
+		// 2026-11-30 补：这个文件之前是死代码 —— Go 的 json.Unmarshal
+		// 会静默接受重复键（只留最后一个值），
+		// 于是 {"authKey":"safe","authKey":"attacker"} 这种包在不同解析器
+		// 上能读出不同结果（JSON 走私）。上游明确拒绝，这里对齐。
+		if serr := ValidateStrictJSON(string(raw)); serr != nil {
+			s.fail(w, http.StatusBadRequest,
+				"配置 JSON 不合法（重复键 / 前导零 / 未转义控制字符 / 嵌套过深）: "+serr.Error())
+			return
+		}
 		var incoming config.Config
 		if err := json.Unmarshal(raw, &incoming); err != nil {
 			s.fail(w, http.StatusBadRequest, "配置不是合法 JSON: "+err.Error())

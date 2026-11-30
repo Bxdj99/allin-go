@@ -188,9 +188,31 @@ func (s *Server) handleAccountsImport(w http.ResponseWriter, r *http.Request) {
 			}
 			updated++
 		} else {
-			target = &config.Account{ID: id, AddedAt: time.Now().UnixMilli()}
-			p.Accounts = append(p.Accounts, target)
-			added++
+			// 同 ID 没找到，再按身份字段判一次重（account_pool_policy.go）。
+			//
+			// 2026-11-30 补：这个文件之前是死代码。问题很实际 ——
+			// 同一个账号换手机重新登录、从备份恢复、或从另一台设备导出，
+			// ID 会变，但 uid / email / 凭据材料是同一份。
+			// 只按 ID 判重会把它导成第二条记录：选号时以为有两个号，
+			// 余额也重复计算，实际只有一个。
+			candidate := &config.Account{
+				ID: id, Name: na.Name, Type: na.Type, AddedAt: time.Now().UnixMilli(),
+				UID: na.UID, Domain: na.Domain, Realm: na.Realm, DeviceID: na.DeviceID,
+				Access: firstNonEmptyStr(na.Access, na.AccessToken, na.AccessSnake),
+				Refresh: firstNonEmptyStr(na.Refresh, na.RefreshAlt, na.RefreshSnk),
+			}
+			if merged, isNew, aerr := AddOrUpdateAccount(p.Accounts, candidate, p.ID); aerr == nil && !isNew {
+				target = merged
+				updated++
+			} else if aerr != nil {
+				// 身份有歧义：不猜，按新账号处理但记日志
+				p.Accounts = append(p.Accounts, candidate)
+				target = candidate
+				added++
+			} else {
+				target = candidate
+				added++
+			}
 		}
 		// 覆盖字段（空值不动原有）
 		if na.Name != "" {

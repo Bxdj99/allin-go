@@ -3,10 +3,12 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
 	"allin/internal/config"
+	"allin/internal/provider"
 	"allin/internal/provider/antigravity"
 	"allin/internal/provider/qoder"
 	"allin/internal/provider/raccoon"
@@ -61,6 +63,24 @@ func (s *Server) refreshRaccoon(ctx context.Context, a *config.Account) error {
 		Refresh: a.Refresh, Expires: a.Expires,
 	}
 	if err := raccoon.RefreshToken(ctx, ra); err != nil {
+		// 一次性 refresh token 的发送阶段判定（refresh_send.go）。
+		//
+		// 2026-11-30 补：这个文件之前是死代码。小浣熊的 refresh token
+		// 是**一次性**的 —— 上游一处理完旧值就作废。所以失败时必须分清：
+		//   确定没发出（DNS 失败 / 拨号失败）→ 旧 token 仍有效，下次可以重试；
+		//   结果未知（读超时 / 连接被重置）→ 旧 token 可能已作废，
+		//     再重试只会用坏 token 反复打，必须直接标「需重登」。
+		// 不区分的话，超时一次就会把账号打成永久 401。
+		if fail := provider.ClassifyRefreshTransportError(err); fail != nil {
+			if provider.ReleasesRefreshReservation(fail) {
+				log.Printf("[REFRESH] %s 确定未发出（%s），保留旧 token 可重试",
+					a.ID, fail.Stage)
+			} else {
+				log.Printf("[REFRESH] %s 结果未知（%s），旧 one-time token 可能已作废，标记需重登",
+					a.ID, fail.Stage)
+				s.pool.MarkNeedRelogin(raccoon.ProviderID, a.ID, true)
+			}
+		}
 		return err
 	}
 	if ra.Access != "" {

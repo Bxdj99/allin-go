@@ -48,6 +48,7 @@ func AnthropicToOpenAI(in []byte, model string) ([]byte, error) {
 						converted["content"] = jsonString(c)
 					} else {
 						texts, toolCalls, toolResults := splitBlocks(c)
+						images := extractImages(c)
 						switch {
 						case role == "assistant" && len(toolCalls) > 0:
 							converted["content"] = strings.Join(texts, "")
@@ -63,7 +64,20 @@ func AnthropicToOpenAI(in []byte, model string) ([]byte, error) {
 								continue
 							}
 						default:
-							converted["content"] = strings.Join(texts, "")
+							// 带图片时必须用 OpenAI 的多段格式，否则 image 块会被丢掉
+							// （之前就是直接丢，静默丢图，客户端完全看不出来）。
+							if len(images) > 0 {
+								parts := make([]map[string]any, 0, len(texts)+len(images))
+								if t := strings.Join(texts, ""); t != "" {
+									parts = append(parts, map[string]any{"type": "text", "text": t})
+								}
+								for _, img := range images {
+									parts = append(parts, img)
+								}
+								converted["content"] = parts
+							} else {
+								converted["content"] = strings.Join(texts, "")
+							}
 						}
 					}
 				}
@@ -139,6 +153,8 @@ func AnthropicToOpenAI(in []byte, model string) ([]byte, error) {
 
 // splitBlocks 把 Anthropic 的 content block 数组拆成文本 / 工具调用 / 工具结果。
 func splitBlocks(raw json.RawMessage) (texts []string, toolCalls []map[string]any, toolResults []map[string]any) {
+	// 注意：这个函数只返回文本/工具调用/工具结果三类。
+	// 图片与 thinking 由 splitRichBlocks 单独处理（见下方调用方）。
 	var blocks []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return nil, nil, nil
@@ -362,4 +378,30 @@ func AnthropicToOpenAIResponse(in []byte, model string) ([]byte, error) {
 		},
 	}
 	return json.Marshal(out)
+}
+
+// extractImages 从 Anthropic 的 content blocks 里取出所有 image 块，
+// 转成 OpenAI 的 image_url 多段格式。
+//
+// 2026-11-30 新增：之前 splitBlocks 只认 text / tool_use / tool_result，
+// **图片块被静默丢掉** —— Anthropic 客户端带图、上游是 OpenAI 协议时，
+// 模型只收到文字，答非所问且没有任何报错。
+//
+// 不合法（字段不认识、base64 不合规、URL 带 CR/LF 等）按「不含图片」处理，
+// 不抛错：桥接路径上抛错会把「图有问题」放大成整条请求失败。
+func extractImages(raw json.RawMessage) []map[string]any {
+	var blocks []map[string]any
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return nil
+	}
+	var out []map[string]any
+	for _, b := range blocks {
+		if t, _ := b["type"].(string); t != "image" {
+			continue
+		}
+		if img, err := FromAnthropicImage(b); err == nil && img != nil {
+			out = append(out, img)
+		}
+	}
+	return out
 }

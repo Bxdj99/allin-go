@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -209,6 +210,8 @@ func (s *Server) routes() {
 
 	// 网关中间件：模型映射/参数覆盖/system 注入/思维链/敏感词
 	s.mux.HandleFunc("/api/middleware", s.withAuth(s.handleMiddleware))
+	// 隐私脱敏：只作用于落盘与面板展示的副本，不改上游请求
+	s.mux.HandleFunc("/api/privacy", s.withAuth(s.handlePrivacy))
 
 	// 面板
 	s.mux.HandleFunc("/", s.handleIndex)
@@ -376,7 +379,33 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 只用于日志，不参与任何逻辑判断。
 	tReq := time.Now()
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+	// 入站请求体：走 ingress_body.go 的有界读取，而不是裸 io.LimitReader。
+	//
+	// 2026-11-30 补：之前这里用 io.LimitReader(maxBodyBytes) 简单截断，
+	// 而 ingress_body.go 里那套「framing 校验 + 进程级内存预算」一行没跑，
+	// 等于上游有的请求走私防护我们写了却没生效。
+	//
+	// 现在的行为：
+	//   - Content-Length 与 Transfer-Encoding 同时存在、重复 Content-Length、
+	//     非 chunked 的 Transfer-Encoding、非 identity 的 Content-Encoding
+	//     → 直接 400/415 拒绝（走私经典手法）
+	//   - 超过进程内存预算 → 503，不再无限堆积
+	//   - 非 UTF-8 请求体 → 400
+	ing := ReadIngressBody(r, maxBodyBytes)
+	if !ing.OK() {
+		msg := ing.Message
+		if msg == "" {
+			msg = "请求体读取失败"
+		}
+		log.Printf("[INGRESS] 拒绝 %s：%s（%s）", apiPath,
+			IngressClassificationLabel(ing.Classification), msg)
+		s.fail(w, ing.Status, msg)
+		return
+	}
+	// 预算在请求处理结束时归还（body 已复制进内存，之后不再需要 lease）
+	defer ing.Close()
+	body := ing.Body
+
 	// 诊断：记录每个进来的请求（模型名 + 大小 + 是否流式）
 	{
 		var peek struct {
@@ -385,14 +414,28 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 		_ = json.Unmarshal(body, &peek)
 		log.Printf("[REQ] path=%s model=%q stream=%v size=%d", apiPath, peek.Model, peek.Stream, len(body))
-		// 诊断：把请求体落盘，便于复现奇怪的结构问题
+		// 诊断：把请求体落盘，便于复现奇怪的结构问题。
+		//
+		// 2026-11-30 补：落盘前过一遍隐私脱敏（prompt/privacy.go）。
+		// 之前 privacy.go 那套（手机号 / 邮箱 / API Key / 身份证）纯死代码，
+		// 诊断文件里就是明文 —— 这个文件权限 0644、放在 /data/local/tmp，
+		// 任何应用都能读。现在按配置脱敏，占位符形如 {{MASK_PHONE_ab12cd34}}。
+		// 注意：只脱敏「落盘的副本」，发往上游的请求体本身一个字节都不改 ——
+		// 改上游请求会让模型看到占位符，那是功能损坏不是隐私保护。
 		if len(body) > 100*1024 {
-			_ = os.WriteFile("/data/local/tmp/allin-last-request.json", body, 0o644)
+			dump := append([]byte(nil), body...)
+			// 脱敏只作用于「落盘的副本」，发往上游的请求体一个字节都不改：
+			// 改上游请求会让模型看到 {{MASK_...}} 占位符，那是功能损坏。
+			if snap := s.store.Snapshot(); snap != nil {
+				if pcfg := prompt.ParsePrivacyConfig(snap.Privacy); pcfg != nil && pcfg.Enabled {
+					if masked, n := prompt.MaskTextOnce(string(body), pcfg); n > 0 {
+						dump = []byte(masked)
+						log.Printf("[PRIVACY] 诊断落盘脱敏 %d 处", n)
+					}
+				}
+			}
+			_ = os.WriteFile("/data/local/tmp/allin-last-request.json", dump, 0o600)
 		}
-	}
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "读取请求体失败: "+err.Error())
-		return
 	}
 
 	var head struct {
@@ -409,7 +452,34 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		recordToolTraffic(body)
 	}
 
+	// 工具调用结构校验（tool_contract.go）。
+	//
+	// 2026-11-30 补：这个文件之前是死代码。它做的事是「只校验不改写」——
+	// 发现 assistant.tool_calls 结构不对（缺 name / 参数不是对象 / index 非法）
+	// 就明确报出来。不接的话这类请求会原样发给上游，拿回一个含糊的
+	// invalid request，排查时完全看不出是客户端拼坏了历史。
+	//
+	// 只校验「最后一条 assistant 的 tool_calls」：历史里更早的调用
+	// 上游本来就不重新校验，我们拦下来只会误伤。
+	if err := validateLastAssistantToolCalls(body); err != nil {
+		log.Printf("[TOOL-CONTRACT] 拒绝：%v", err)
+		s.fail(w, http.StatusBadRequest, "工具调用结构不合法："+err.Error()+
+			"（网关只校验不改写，请检查客户端拼的历史）")
+		return
+	}
+
 	cfg := s.store.Snapshot()
+
+	// 请求总预算（request_timing.go）。
+	//
+	// 2026-11-30 补：这个文件之前是死代码 —— 换号重试其实是无上限的，
+	// 第一个账号卡住就只能等它自己超时，客户端可能等到天荒地老。
+	// 现在分两层：整个请求有时间上限（默认 15 分钟，最高 30 分钟），
+	// 单次尝试也有自己的窗口（默认 60 秒），到点就换下一个号。
+	reqBudget := RequestBudget(nil)
+	reqDeadline := time.Now().Add(reqBudget)
+	log.Printf("[BUDGET] 请求预算 %s", reqBudget)
+
 	// 请求级记账上下文：一条客户端请求可能换号、换模型甚至换供应商，
 	// 最终记账以真正提供服务的那个供应商/模型为准（见 usageCtx）。
 	uc := newUsageCtx(head.Model)
@@ -434,6 +504,20 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		if mapped := mw.MapModel("", modelNoSuffix); mapped != modelNoSuffix {
 			log.Printf("[MW] 模型映射 %s → %s（解析前）", modelNoSuffix, mapped)
 			modelNoSuffix = mapped
+		}
+	}
+
+	// 自定义供应商的模型别名（model_aliases.go）。
+	//
+	// 2026-11-30 补：这个文件之前是死代码。它解决的问题很具体 ——
+	// 自定义中转站的模型名常带斜杠（如 anthropic/claude-sonnet-4.5），
+	// 而网关的「供应商/模型」路由也用斜杠分隔，直接暴露上游模型名会撞车。
+	// 别名系统给每个这样的模型生成一个可读公开名，客户端用公开名调用，
+	// 网关在这里换回真实的 供应商/模型。
+	if aliases, aerr := NewModelAliases(cfg); aerr == nil && aliases != nil {
+		if canon := aliases.Canonical(modelNoSuffix); canon != modelNoSuffix {
+			log.Printf("[ALIAS] %s → %s", modelNoSuffix, canon)
+			modelNoSuffix = canon
 		}
 	}
 
@@ -551,9 +635,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 放在裁剪之前：压缩通常是「无损」的——模型仍看得到调用过什么工具、
 		// 返回了多大结果，只是看不到原始内容。多数长会话压完就落回阈值内，
 		// 不需要裁剪，也就不会丢掉开头的任务目标。
-		// 输出上限封顶：只下调不上调，防止客户端传离谱值
-		if capOut := cfg.Server.MaxOutputCap(); capOut > 0 {
-			upstreamBody = workbuddy.CapMaxTokens(upstreamBody, capOut)
+		// 输出上限封顶：只下调不上调，防止客户端传离谱值。
+		//
+		// 2026-11-30 补：EffectiveOutputLimit 之前是死代码。
+		// 它的价值是「知道模型真实上限」—— 内置表里 ZCode 的 glm-5.3 是 128k、
+		// glm-5-turbo 是 64k，minimax-m2.7 是 128k。客户端不传 max_tokens 时
+		// 按模型实际能力补，而不是所有人都吃同一个 Guard 值。
+		// 仍然遵守「绝不提高客户端显式给的值」。
+		guardCap := cfg.Server.MaxOutputCap()
+		clientOut := bodyIntField(body, "max_tokens", "max_completion_tokens")
+		if eff := EffectiveOutputLimit(kind, realModel, clientOut, 0, guardCap); eff > 0 {
+			upstreamBody = workbuddy.CapMaxTokens(upstreamBody, eff)
 		}
 
 		if cfg.Server.HistoryCompressEnabled() {
@@ -760,8 +852,19 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 
 		tried := map[string]bool{}
-		// 会话绑定：同一段对话钉在同一账号，避免每轮换号触发上游限流
-		sessKey := provider.SessionKey(sp.ID, sessionFingerprint(body))
+		// 会话绑定：同一段对话钉在同一账号，避免每轮换号触发上游限流。
+		//
+		// 2026-11-30 补：先看 HTTP 头里的显式会话标识（conversation_session.go）。
+		// 之前只从 body 里找 conversation_id / session_id，而 Claude Code、
+		// Cursor 这类客户端把 session id 放在 HTTP 头（x-claude-code-session-id、
+		// x-session-id、x-opencode-session ...）。头里拿不到时指纹会退化成
+		// 「第一条 user 消息」，一旦注入内容变化就整个换 key，缓存白丢。
+		headerSess := SessionFromHeaders(r.Header)
+		fp := headerSess
+		if fp == "" {
+			fp = sessionFingerprint(body)
+		}
+		sessKey := provider.SessionKey(sp.ID, fp)
 		modelExhausted := false
 		// prevRelease 记录上一个尝试占用的在途名额，换号时归还。
 		var prevRelease func(float64)
@@ -771,7 +874,22 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 		}()
 		maxAttempts := s.maxAccountAttempts()
+		// attemptCancel 跨迭代释放：每轮开始时先收掉上一轮的超时定时器，
+		// 否则换号 N 次就攒 N 个定时器到本轮结束。函数退出时统一收尾。
+		var attemptCancel context.CancelFunc
+		defer func() {
+			if attemptCancel != nil {
+				attemptCancel()
+			}
+		}()
 		for attempt := 0; attempt < maxAttempts; attempt++ {
+			// 总预算用完了就别再换号：再试也只会让客户端等更久。
+			remaining := time.Until(reqDeadline)
+			if remaining <= 0 {
+				s.fail(w, http.StatusGatewayTimeout,
+					"网关已用完本次请求的总时限（"+reqBudget.String()+"），请重试或换模型")
+				return
+			}
 			acct := s.pool.PickForSession(sp, tried, sessKey)
 			if acct == nil {
 				// 分清「没有账号可用」与「账号都被保底拦住了」：
@@ -848,7 +966,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			if (head.Stream || kind == provider.KindWorkBuddy || kind == provider.KindTrae || kind == provider.KindOpenAI) && !needBridge {
 				upreq.Header.Set("Accept", "text/event-stream")
 			}
-			upreq = upreq.WithContext(r.Context())
+			// 单次尝试窗口：取「单次预算」与「剩余总预算」里更小的那个。
+			// 不收紧的话，一个卡死的账号会把整个请求预算吃光。
+			attemptBudget := AttemptBudget(nil)
+			if remaining < attemptBudget {
+				attemptBudget = remaining
+			}
+			if attemptCancel != nil {
+				attemptCancel()
+			}
+			var attemptCtx context.Context
+			attemptCtx, attemptCancel = context.WithTimeout(r.Context(), attemptBudget)
+			upreq = upreq.WithContext(attemptCtx)
 
 			// 出站准入：按供应商限流，防止并发把上游打到 429。
 			// 拿不到许可就按状态返回，不无限等。
@@ -895,11 +1024,32 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			if err != nil {
 				uc.fail(sp.ID, step.Model)
+				// 失败分类（upstream_failure.go）。
+				//
+				// 2026-11-30 补：这个文件之前是死代码，而它要区分的是
+				// 一件很要紧的事 ——「被拒绝」与「发出后结果未知」。
+				//   被拒绝：上游明确没处理，换号重发是安全的；
+				//   结果未知：请求可能已经执行，重放会重复扣费。
+				// 现在按「是不是超时」判定 sent：超时说明请求已经发出去
+				// 只是没等到响应，属于结果未知；连接被拒/解析失败则是没发出去。
+				sent := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+				failInfo := provider.ClassifyUpstreamFailure(sp.ID, 0, err.Error(), sent, false)
+				log.Printf("[FAIL] %s/%s kind=%s fallback=%v replay=%v err=%v",
+					sp.ID, acct.ID, failInfo.Kind, failInfo.Fallback,
+					failInfo.SameCredentialReplay, err)
+
 				s.pool.Fail(sp.ID, acct.ID, 0, err.Error())
 				// 绑定的账号不可用了，解绑让下一轮重新选
 				s.pool.UnbindSession(sessKey)
 				lastErrMsg = err.Error()
-				log.Printf("上游请求失败 %s/%s: %v", sp.ID, acct.ID, err)
+
+				// 结果未知时不换号重发：宁可让用户看到明确错误，
+				// 也不要重复扣一次费（上游注释原话：「结果未知一律不许重发」）。
+				if !provider.ShouldFallback(failInfo) && sent {
+					s.fail(w, http.StatusGatewayTimeout,
+						"上游已接收请求但未在时限内返回（结果未知，为避免重复扣费不再自动重试）："+err.Error())
+					return
+				}
 				continue
 			}
 
@@ -983,7 +1133,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				if fallback.RetryForbidden(string(sniff)) {
 					resp.Body.Close()
 					log.Printf("上游明确 retry:false，停止重试: %s/%s status=%d", sp.ID, acct.ID, resp.StatusCode)
-					s.fail(w, resp.StatusCode, "上游拒绝且不允许重试："+truncate(string(sniff), 300))
+					s.failUpstream(w, resp.StatusCode,
+						"上游拒绝且不允许重试："+truncate(string(sniff), 300),
+						resp.StatusCode, string(sniff))
 					return
 				}
 				if fallback.IsChannelBlocked(string(sniff)) {
@@ -1101,7 +1253,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		return
 	}
 	if lastErrMsg != "" {
-		s.fail(w, http.StatusBadGateway, "所有账号与模型均失败，最后一次错误: "+lastErrMsg)
+		s.failUpstream(w, http.StatusBadGateway,
+			"所有账号与模型均失败，最后一次错误: "+lastErrMsg, 0, lastErrMsg)
 	} else {
 		s.fail(w, http.StatusBadGateway, "所有账号尝试均失败")
 	}
@@ -1143,8 +1296,13 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		return
 	}
 
-	// 非流式：完整读取后按需转换
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	// 非流式：完整读取后按需转换。
+	//
+	// 2026-11-30 改：用 provider.ReadBounded 替代裸 LimitReader。
+	// LimitReader 到上限只会静默截断 —— 截断后的 JSON 解析必然失败，
+	// 但报出来的是「JSON 不合法」，完全看不出是「响应太大被截」。
+	// ReadBounded 超限明确返回 ErrResponseTooLarge（8MB），错误可读。
+	raw, err := provider.ReadBounded(resp.Body, provider.MaxResponseBytes)
 	if err != nil {
 		uc.fail(providerID, model)
 		s.fail(w, http.StatusBadGateway, "读取上游响应失败: "+err.Error())
@@ -1567,12 +1725,31 @@ func (s *Server) failModel(w http.ResponseWriter, msg string, cfg *config.Config
 
 func (s *Server) fail(w http.ResponseWriter, code int, msg string) {
 	s.errors.Add(1)
-	writeJSON(w, code, map[string]any{
-		"error": map[string]any{
-			"message": msg,
-			"type":    "gateway_error",
-		},
-	})
+	s.writeFailure(w, code, msg, nil)
+}
+
+// failUpstream 返回上游失败，并附带「哪一层坏了 / 该怎么办」。
+//
+// 2026-11-30 补：failure_layers.go 之前是死代码。
+// 它的价值是不把不同原因折叠成一句「查询失败」——
+// 缺省是 unknown，不编造确定结论（造一个「请换 Key」而其实 Key 没坏，
+// 用户会去换本来好好的密钥）。
+func (s *Server) failUpstream(w http.ResponseWriter, code int, msg string, status int, body string) {
+	s.errors.Add(1)
+	kind := ResponseFailureKind(status, body)
+	s.writeFailure(w, code, msg, &kind)
+}
+
+// writeFailure 写统一错误体；kind 非空时附上分层诊断。
+func (s *Server) writeFailure(w http.ResponseWriter, code int, msg string, kind *FailureKind) {
+	payload := map[string]any{
+		"message": msg,
+		"type":    "gateway_error",
+	}
+	if kind != nil {
+		DescribeFailure(payload, *kind)
+	}
+	writeJSON(w, code, map[string]any{"error": payload})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -1647,4 +1824,21 @@ func traeMarkAccountState(s *Server, providerID, accountID string, err error) {
 		s.pool.MarkNeedRelogin(providerID, accountID, true)
 		log.Printf("[TRAE] %s/%s 凭据失效（1001），标记需重登", providerID, accountID)
 	}
+}
+
+// bodyIntField 从请求体里取第一个存在的整数字段（0 表示没给）。
+func bodyIntField(body []byte, keys ...string) int {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return 0
+	}
+	for _, k := range keys {
+		if raw, ok := m[k]; ok {
+			var v float64
+			if json.Unmarshal(raw, &v) == nil && v > 0 {
+				return int(v)
+			}
+		}
+	}
+	return 0
 }
