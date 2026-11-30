@@ -197,6 +197,7 @@ func (s *Server) routes() {
 	// 通用额度与签到：覆盖所有接了额度/签到的供应商，不再只限 WorkBuddy。
 	// 上游（Java 版）11 家查额度、7 家签到，这里对齐。
 	s.mux.HandleFunc("/api/allowance", s.withAuth(s.handleAllowance))
+	s.mux.HandleFunc("/api/allowance/all", s.withAuth(s.handleAllowanceAll))
 	s.mux.HandleFunc("/api/allowance/capabilities", s.withAuth(s.handleAllowance))
 	s.mux.HandleFunc("/api/checkin", s.withAuth(s.handleCheckin))
 	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckin))

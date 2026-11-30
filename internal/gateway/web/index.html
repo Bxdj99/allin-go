@@ -314,6 +314,19 @@
   </div>
 
   <div class="card">
+    <h2>各供应商额度 <span class="dim" id="allowTotal"></span></h2>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn" id="btnRefreshAllowance">刷新全部额度</button>
+      <button class="btn primary" id="btnCheckinAll">全部供应商签到</button>
+    </div>
+    <div class="hint" style="margin-top:0">
+      覆盖所有接了额度接口的供应商（WorkBuddy / Trae / 小浣熊 / Loomy 等）。「读不到」不等于「已用尽」。
+    </div>
+    <div id="allowBox" style="margin-top:10px"><span class="dim">点「刷新全部额度」逐个供应商查询</span></div>
+    <div id="checkinAllBox" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
     <h2>手动执行</h2>
     <div class="hint" style="margin-top:0">
       立即跑一遍全套：活跃上报 → 签到 → 连登 → 领赠礼 → 补偿 → 补签卡 → 领养 → 出行 → 抽奖。
@@ -458,6 +471,11 @@
 <div class="card">
     <h2>账号池健康 <button class="btn sm" id="btnPool" style="margin-left:auto">刷新</button></h2>
     <div id="poolBox" class="dim">点「刷新」查看成功/失败/冷却情况</div>
+  </div>
+
+  <div class="card">
+    <h2>凭据到期预警 <button class="btn sm" id="btnExpiring" style="margin-left:auto">刷新</button></h2>
+    <div id="expiringBox" class="dim">点「刷新」查看即将过期的凭据（能自动续期的供应商不在此列）</div>
   </div>
 
   <div class="card">
@@ -625,6 +643,20 @@
       <button class="btn danger" id="btnReqReset">重置计数</button>
     </div>
     <div id="usageBox"><div class="dim" style="margin-top:8px">加载中…</div></div>
+  </div>
+
+  <div class="card">
+    <h2>用量细分 <span class="dim" id="usageSubHead"></span></h2>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn" id="btnUsageDetail">刷新细分</button>
+      <button class="btn" id="btnUsageCsv">导出 CSV</button>
+    </div>
+    <div class="hint" style="margin-top:0">
+      按供应商、按小时、最近请求三个视图，与上游 UsageLedger 的口径一致：成功率剔除失败请求，平均延迟只算成功请求。
+    </div>
+    <div id="usageProvBox" style="margin-top:10px"></div>
+    <div id="usageHourBox" style="margin-top:12px"></div>
+    <div id="usageRecentBox" style="margin-top:12px"></div>
   </div>
 </section>
 
@@ -4409,6 +4441,356 @@ on('btnProbeModels', 'click', probeModels);
 on('btnQuickAdd', 'click', quickAddPreset);
 on('btnDiagnoseCatalog', 'click', diagnoseCatalog);
 on('btnRefreshCredits', 'click', loadCredits);
+
+// ---------- 各供应商额度（通用 /api/allowance/all） ----------
+function unitLabel(u) {
+  switch (u) {
+    case 'credits': return '';
+    case 'percent': return '%';
+    case 'requests': return ' 次';
+    case 'USD': return ' USD';
+    case 'count': return '';
+    default: return u ? ' ' + u : '';
+  }
+}
+
+function allowColor(pct) {
+  if (pct === undefined || pct === null) return '#8b949e';
+  return pct > 50 ? '#3fb950' : pct > 20 ? '#d29922' : '#f85149';
+}
+
+function renderAllowanceAll(d) {
+  const box = el('allowBox');
+  const groups = (d.providers || []).filter(g => g.accountCount > 0);
+  if (!groups.length) {
+    box.innerHTML = '<span class="dim">没有配置任何供应商账号</span>';
+    el('allowTotal').textContent = '';
+    return;
+  }
+  let html = '';
+  groups.forEach(g => {
+    const rows = g.accounts || [];
+    const fail = rows.filter(r => !r.ok).length;
+    html += '<div style="margin-bottom:12px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:baseline;padding:6px 0;border-bottom:1px solid #30363d">' +
+        '<span style="font-size:13px;font-weight:600">' + esc(g.name || g.provider) + '</span>' +
+        '<span class="dim" style="font-size:11px">' + rows.length + ' 个账号' +
+          (fail ? ' · <span class="err">' + fail + ' 个查询失败</span>' : '') +
+          (g.supports ? '' : ' · 该家不支持查额度') +
+        '</span>' +
+      '</div>';
+    rows.forEach(r => {
+      const name = r.name || r.accountId || '?';
+      if (!r.ok) {
+        html += '<div style="padding:8px 0;border-bottom:1px solid #21262d">' +
+          '<div style="display:flex;justify-content:space-between;font-size:13px">' +
+            '<span>' + esc(name) + '</span><span class="err">查询失败</span></div>' +
+          '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.error || '').slice(0, 90)) + '</div></div>';
+        return;
+      }
+      const pct = (r.percentRemaining === undefined || r.percentRemaining === null) ? null : Number(r.percentRemaining);
+      const color = allowColor(pct);
+      let right = '';
+      if (r.remaining !== undefined && r.remaining !== null) {
+        right = '<b style="color:' + color + '">' + fmtCredit(r.remaining) + unitLabel(r.unit) + '</b>';
+        if (pct !== null) right += '<span class="dim"> · ' + pct.toFixed(1) + '%</span>';
+      } else if (pct !== null) {
+        right = '<b style="color:' + color + '">' + pct.toFixed(1) + '%</b>';
+      } else {
+        right = '<span class="dim">无读数</span>';
+      }
+      html += '<div style="padding:9px 0;border-bottom:1px solid #21262d">' +
+        '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">' +
+          '<span>' + esc(name) + '</span><span>' + right + '</span></div>';
+      if (pct !== null) {
+        html += '<div style="height:5px;background:#21262d;border-radius:3px;overflow:hidden">' +
+          '<div style="width:' + Math.max(0, Math.min(100, pct)) + '%;height:100%;background:' + color + '"></div></div>';
+      }
+      // 窗口明细
+      const ws = r.windows || [];
+      if (ws.length) {
+        html += '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:#8b949e">' +
+          '查看 ' + ws.length + ' 个额度窗口</summary><div style="margin-top:4px">';
+        ws.forEach(w => {
+          let v = '';
+          if (w.remaining !== undefined && w.remaining !== null) {
+            v = fmtCredit(w.remaining) + unitLabel(w.unit || r.unit);
+            if (w.total !== undefined && w.total !== null) v += ' / ' + fmtCredit(w.total);
+          } else if (w.remainingPercent !== undefined && w.remainingPercent !== null) {
+            v = fmtCredit(w.remainingPercent) + '%';
+          } else { v = '-'; }
+          html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0;opacity:.85">' +
+            '<span>' + esc(w.name || '窗口') + (w.aside ? ' <span class="dim">(附属)</span>' : '') +
+            (w.resetAt ? ' <span class="dim">重置 ' + esc(String(w.resetAt)) + '</span>' : '') + '</span>' +
+            '<span>' + v + '</span></div>';
+        });
+        html += '</div></details>';
+      }
+      // 模型池
+      const pools = r.modelPools || [];
+      if (pools.length) {
+        html += '<details style="margin-top:4px"><summary style="font-size:11px;cursor:pointer;color:#8b949e">' +
+          '查看 ' + pools.length + ' 个模型池</summary><div style="margin-top:4px">';
+        pools.forEach(p => {
+          (p.windows || []).forEach(w => {
+            let v = '-';
+            if (w.remaining !== undefined && w.remaining !== null) {
+              v = fmtCredit(w.remaining) + unitLabel(w.unit || r.unit);
+              if (w.total !== undefined && w.total !== null) v += ' / ' + fmtCredit(w.total);
+            } else if (w.remainingPercent !== undefined && w.remainingPercent !== null) {
+              v = fmtCredit(w.remainingPercent) + '%';
+            }
+            html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0;opacity:.85">' +
+              '<span>' + esc(p.name || '池') + ' · ' + esc(w.name || '') + '</span><span>' + v + '</span></div>';
+          });
+        });
+        html += '</div></details>';
+      }
+      if (r.dailyGrantRemaining) {
+        html += '<div class="dim" style="font-size:11px;margin-top:4px">每日赠送剩余 ' +
+          fmtCredit(r.dailyGrantRemaining) + unitLabel(r.unit) + '</div>';
+      }
+      if (r.note) {
+        html += '<div class="dim" style="font-size:11px;margin-top:4px">' + esc(r.note) + '</div>';
+      }
+      html += '</div>';
+    });
+    html += '</div>';
+  });
+  box.innerHTML = html;
+
+  // 顶部汇总：只统计「有绝对剩余量」的账号，同一单位才相加，避免把百分比和积分混算。
+  let creditSum = 0, creditCnt = 0, unknown = 0;
+  groups.forEach(g => (g.accounts || []).forEach(r => {
+    if (r.ok && r.remaining !== undefined && r.remaining !== null && r.unit !== 'percent') {
+      creditSum += Number(r.remaining); creditCnt++;
+    } else if (!r.ok) { unknown++; }
+  }));
+  el('allowTotal').textContent = creditCnt
+    ? '（' + creditCnt + ' 个账号可读，合计 ' + fmtCredit(creditSum) + (unknown ? '，' + unknown + ' 个失败' : '') + '）'
+    : (unknown ? '（' + unknown + ' 个账号查询失败）' : '');
+}
+
+async function loadAllowanceAll() {
+  const btn = el('btnRefreshAllowance');
+  if (btn) btn.disabled = true;
+  el('allowBox').innerHTML = '<span class="dim">正在查询各供应商额度…（18 个账号并发，最多 30 秒）</span>';
+  try {
+    const d = await api('/api/allowance/all');
+    renderAllowanceAll(d);
+  } catch (e) {
+    el('allowBox').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+async function runCheckinAll() {
+  const btn = el('btnCheckinAll');
+  const box = el('checkinAllBox');
+  if (btn) btn.disabled = true;
+  box.innerHTML = '<span class="dim">正在跑所有供应商签到…</span>';
+  try {
+    const d = await api('/api/checkin/run-all', { method: 'POST', body: {} });
+    renderCheckinAll(d);
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+function renderCheckinAll(d) {
+  const box = el('checkinAllBox');
+  const rows = d.results || [];
+  if (!rows.length) {
+    box.innerHTML = '<span class="dim">' + esc(d.note || '没有可签到的账号') + '</span>';
+    return;
+  }
+  let html = '<div class="dim" style="font-size:11px;margin-bottom:4px">签到结果</div>';
+  rows.forEach(r => {
+    const res = r.result || {};
+    const o = res.outcome || (r.ok ? 'unknown' : 'failed');
+    const color = o === 'ok' || o === 'success' ? '#3fb950' : o === 'already' ? '#8b949e' : '#f85149';
+    let extra = '';
+    if (res.message) extra = ' <span class="dim">' + esc(String(res.message).slice(0, 60)) + '</span>';
+    if (res.credit) extra += ' <span class="dim">+' + fmtCredit(res.credit) + '</span>';
+    html += '<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0">' +
+      '<span>' + esc(r.provider || '') + ' · ' + esc(r.accountId || '') + '</span>' +
+      '<span style="color:' + color + '">' + esc(o) + extra + '</span></div>';
+  });
+  box.innerHTML = html;
+}
+
+on('btnRefreshAllowance', 'click', loadAllowanceAll);
+on('btnCheckinAll', 'click', runCheckinAll);
+
+// ---------- 凭据到期预警 ----------
+function fmtDays(d) {
+  const n = Number(d);
+  if (!isFinite(n)) return '-';
+  if (n < 0) return '已过期 ' + Math.abs(n).toFixed(1) + ' 天';
+  if (n < 1) return (n * 24).toFixed(1) + ' 小时';
+  return n.toFixed(1) + ' 天';
+}
+
+function fmtTS(ms) {
+  const n = Number(ms);
+  if (!isFinite(n) || n <= 0) return '-';
+  const d = new Date(n);
+  const p = v => String(v).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+    p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+async function loadExpiring() {
+  const btn = el('btnExpiring');
+  const box = el('expiringBox');
+  if (btn) btn.disabled = true;
+  box.innerHTML = '<span class="dim">查询中…</span>';
+  try {
+    const d = await api('/api/credentials/expiring');
+    const list = d.expiring || [];
+    if (!list.length) {
+      box.innerHTML = '<span style="color:#3fb950">没有 ' + (d.warnDays || 3) + ' 天内到期的凭据</span>' +
+        '<div class="dim" style="font-size:11px;margin-top:4px">' + esc(d.note || '') + '</div>';
+      return;
+    }
+    let html = '<div class="dim" style="font-size:11px;margin-bottom:6px">共 ' + list.length + ' 个，按剩余时间排序</div>';
+    list.forEach(c => {
+      const left = Number(c.daysLeft) || 0;
+      const color = left < 0 ? '#f85149' : left < 1 ? '#f85149' : '#d29922';
+      html += '<div style="padding:8px 0;border-bottom:1px solid #21262d">' +
+        '<div style="display:flex;justify-content:space-between;font-size:13px">' +
+          '<span>' + esc(c.accountName || c.accountId || '?') +
+            ' <span class="dim">(' + esc(c.providerName || c.provider || '') + ')</span></span>' +
+          '<span style="color:' + color + '"><b>' + fmtDays(left) + '</b></span>' +
+        '</div>' +
+        '<div class="dim" style="font-size:11px;margin-top:2px">到期 ' + fmtTS(c.expiresAt) +
+          (c.action ? ' · ' + esc(String(c.action).slice(0, 70)) : '') + '</div>' +
+        '</div>';
+    });
+    box.innerHTML = html;
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+// ---------- 用量细分 ----------
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e8) return (v / 1e8).toFixed(2) + ' 亿';
+  if (v >= 1e4) return (v / 1e4).toFixed(1) + ' 万';
+  return String(v);
+}
+
+async function loadUsageDetail() {
+  const btn = el('btnUsageDetail');
+  if (btn) btn.disabled = true;
+  const pb = el('usageProvBox'), hb = el('usageHourBox'), rb = el('usageRecentBox');
+  pb.innerHTML = '<span class="dim">加载中…</span>';
+  hb.innerHTML = ''; rb.innerHTML = '';
+  try {
+    const [prov, hours, recent] = await Promise.all([
+      api('/api/usage/providers'),
+      api('/api/usage/hourly'),
+      api('/api/usage/recent?limit=30')
+    ]);
+    renderUsageProviders(prov);
+    renderUsageHours(hours);
+    renderUsageRecent(recent);
+    el('usageSubHead').textContent = '（最近 ' + (prov.days || hours.days || 7) + ' 天）';
+  } catch (e) {
+    pb.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+function renderUsageProviders(d) {
+  const box = el('usageProvBox');
+  const rows = d.providers || [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="dim">按供应商统计：暂无数据（重启后统计从零开始）</div>';
+    return;
+  }
+  let html = '<div class="dim" style="font-size:11px;margin-bottom:4px">按供应商</div>' +
+    '<div style="display:flex;font-size:11px;color:#8b949e;padding:4px 0;border-bottom:1px solid #30363d">' +
+      '<span style="flex:2">供应商</span><span style="flex:1;text-align:right">请求</span>' +
+      '<span style="flex:1;text-align:right">Token</span><span style="flex:1;text-align:right">成功率</span>' +
+      '<span style="flex:1;text-align:right">均延迟</span></div>';
+  rows.forEach(r => {
+    const sr = Number(r.successRate) || 0;
+    const color = sr >= 95 ? '#3fb950' : sr >= 80 ? '#d29922' : '#f85149';
+    html += '<div style="display:flex;font-size:12px;padding:4px 0;border-bottom:1px solid #21262d">' +
+      '<span style="flex:2">' + esc(r.providerId || '?') + '</span>' +
+      '<span style="flex:1;text-align:right">' + (r.requests || 0) + '</span>' +
+      '<span style="flex:1;text-align:right">' + fmtTokens(r.tokens) + '</span>' +
+      '<span style="flex:1;text-align:right;color:' + color + '">' + sr.toFixed(1) + '%</span>' +
+      '<span style="flex:1;text-align:right">' + (r.avgLatencyMs || 0) + 'ms</span>' +
+      '</div>';
+  });
+  box.innerHTML = html;
+}
+
+function renderUsageHours(d) {
+  const box = el('usageHourBox');
+  const hs = d.hours || [];
+  if (!hs.length) { box.innerHTML = ''; return; }
+  let max = 1;
+  hs.forEach(h => { if ((h.tokens || 0) > max) max = h.tokens; });
+  let html = '<div class="dim" style="font-size:11px;margin-bottom:6px">按小时分布（0–23 点，柱高=Token）</div>' +
+    '<div style="display:flex;align-items:flex-end;gap:2px;height:70px">';
+  hs.forEach(h => {
+    const t = h.tokens || 0;
+    const pct = Math.max(t > 0 ? 4 : 1, Math.round(t / max * 100));
+    html += '<div title="' + h.hour + ' 点：' + t + ' token / ' + (h.requests || 0) + ' 请求" ' +
+      'style="flex:1;height:' + pct + '%;background:' + (t > 0 ? '#388bfd' : '#21262d') + ';border-radius:2px 2px 0 0"></div>';
+  });
+  html += '</div><div style="display:flex;justify-content:space-between;font-size:10px;color:#8b949e;margin-top:2px">' +
+    '<span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>';
+  box.innerHTML = html;
+}
+
+function renderUsageRecent(d) {
+  const box = el('usageRecentBox');
+  const rows = d.recent || [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="dim">最近请求：暂无数据</div>';
+    return;
+  }
+  let html = '<div class="dim" style="font-size:11px;margin-bottom:4px">最近 ' + rows.length + ' 条</div>';
+  rows.forEach(r => {
+    const err = Number(r.errors) || 0;
+    html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0;border-bottom:1px solid #21262d">' +
+      '<span>' + esc(String(r.key || '').slice(0, 42)) + '</span>' +
+      '<span class="dim">' + (r.inTokens || 0) + '/' + (r.outTokens || 0) + ' tok' +
+        (err ? ' · <span class="err">' + err + ' 错</span>' : '') +
+        ' · ' + fmtTS(r.lastAt) + '</span></div>';
+  });
+  box.innerHTML = html;
+}
+
+async function exportUsageCSV() {
+  const btn = el('btnUsageCsv');
+  if (btn) btn.disabled = true;
+  try {
+    const headers = { 'Accept': 'text/csv' };
+    if (S.key) headers['Authorization'] = 'Bearer ' + S.key;
+    const res = await fetch('/api/usage/csv', { headers: headers });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'allin-usage-' + new Date().toISOString().slice(0, 10) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 8000);
+    toast('已导出 CSV', 'ok');
+  } catch (e) {
+    toast('导出失败：' + e.message, 'err');
+  } finally { if (btn) btn.disabled = false; }
+}
+
+on('btnExpiring', 'click', loadExpiring);
+on('btnUsageDetail', 'click', loadUsageDetail);
+on('btnUsageCsv', 'click', exportUsageCSV);
+
+
 on('btnCheckUpdate', 'click', checkUpdate);
 on('btnApplyUpdate', 'click', applyUpdate);
 on('btnSaveEffort', 'click', saveEffort);
