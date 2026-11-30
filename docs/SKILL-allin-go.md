@@ -1781,6 +1781,49 @@ for line in sys.stdin:
 
 完整对照表在仓库根 `UPSTREAM_DIFF.md`，改这个项目前先看它。
 
+### ⚠️ 2026-11-30 补记：这一轮 30 个版本全漏了 Release
+
+v1.77.0 → v1.106.0 共 30 个版本，我**只 push 了代码，一次 Release 都没打**。
+结果面板显示「当前 v1.106.0-go / 最新发布 v1.67.0」，看起来像版本对不上。
+
+**根因**：把「推送」当成了发版完成的标志。**推送 ≠ 发版**。
+面板的「最新发布版」读的是 GitHub Release 的 `tag_name`，不是分支 HEAD。
+
+**以后每轮收尾必须检查这 5 项**（少一项都算没做完）：
+
+```bash
+cd /workspace/allin-go
+
+# ① 代码已推
+git log origin/main..HEAD --oneline      # 必须为空
+
+# ② 三处版本一致
+strings allin | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+-go' | head -1
+unzip -p AllIn-Go.zip module.prop | grep '^version='
+grep '^version=' module/module.prop
+
+# ③ tag 已建并推
+git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z
+
+# ④ Release 已建（tag_name 必须是新版本号）
+curl -s https://api.github.com/repos/Bxdj99/allin-go/releases/latest \
+  | python3 -c "import json,sys; print(json.load(sys.stdin)['tag_name'])"
+
+# ⑤ 资产已上传（大小要对不对）
+curl -s https://api.github.com/repos/Bxdj99/allin-go/releases/latest \
+  | python3 -c "import json,sys; [print(a['name'],a['size']) for a in json.load(sys.stdin)['assets']]"
+```
+
+**验收判据**：`/api/update/check` 返回的 `current` 与 `latest` 去掉 `-go` 后缀后必须相等。
+不等就是 Release 没打。
+
+**建 Release 的坑**：
+
+- dash 不支持 `${TOKEN:0:8}` 这种子串语法，会报 `Bad substitution`
+- 用 Python + urllib 走 GitHub API，别用 curl 拼 JSON（引号地狱）
+- token 在 `~/.git-credentials`，用 `grep -oE 'gh[pousr]_[A-Za-z0-9]+'` 提取
+- 资产上传走 `uploads.github.com`，不是 `api.github.com`
+
 **每个模块的实现细节在 `references/upstream-port-2026-11-29.md`（40 章，829 行）**，
 按需查阅，不要凭印象改：
 
