@@ -615,6 +615,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	trimBudget := 0
 	// signatureRetried 记录因 thinking 签名问题而重发的次数（见下方 11159 处理）
 	signatureRetried := 0
+	// refusalRetried 记录 WorkBuddy「可修复拒答」的改写重发次数
+	// （unapproved channel / illegal api invocation，见 refusal.go）
+	refusalRetried := 0
 	// reserveBlocked 表示本次失败是「保底严格模式拦住了所有账号」
 	reserveBlocked := false
 	softRetries := 0
@@ -1128,6 +1131,32 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					log.Printf("[GROUP] %s 目标 %q 休息（status=%d）", groupID, step.Model, resp.StatusCode)
 				}
 
+				// WorkBuddy「可修复拒答」自愈（refusal.go）。
+				//
+				// 2026-11-30 补：这个文件之前完全没接线。上游对两类请求
+				// 会直接回 400「unapproved channel / illegal api invocation」：
+				//   ① system 里的身份声明 "You are an AI agent powered by X"
+				//      「powered by」前面缺逗号；
+				//   ② 某些场景不接受 system role。
+				// 这两类都是**格式问题**，改写一次就能过，不需要用户干预。
+				// 不接线的话用户看到的就是一条莫名其妙的 400。
+				//
+				// 必须放在 RetryForbidden 之前：这类拒绝同样带 retry:false，
+				// 但它属于「换个请求体就能过」，与「别重试」是两回事。
+				if kind == provider.KindWorkBuddy && refusalRetried < maxRefusalRetries &&
+					workbuddy.RefusalEligible(resp.StatusCode, string(sniff)) {
+					if fixed, why := tryFixRefusal(stepBody, resp.StatusCode, string(sniff)); fixed != nil {
+						resp.Body.Close()
+						refusalRetried++
+						stepBody = fixed
+						log.Printf("[REFUSAL] 上游拒答（%s），改写后重发第 %d 次: %s/%s",
+							why, refusalRetried, sp.ID, acct.ID)
+						// 同一账号、同一 attempt 重发，不消耗换号次数
+						attempt--
+						continue
+					}
+				}
+
 				// 上游明确要求不重试时，直接停下。
 				// 继续换号只会白耗配额，还可能被上游判为异常调用。
 				if fallback.RetryForbidden(string(sniff)) {
@@ -1319,6 +1348,13 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		w.WriteHeader(resp.StatusCode)
 		insp := &sseInspector{}
 		flushCopy(w, resp.Body, insp.feed)
+		// 工具调用完整性（upstream_failure.go 的 ToolCompletionTracker）。
+		// 流已经发完了，改不了内容，但必须让用户和统计知道 ——
+		// 否则表现是「模型说要调工具，客户端什么都没发生」，无从排查。
+		if prob := insp.toolProblem(); prob != "" {
+			log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
+			quality.RecordError("toolpair")
+		}
 		// 已经写完流：ok 只看上游状态码，token 拿不到就记 0
 		uc.record(providerID, model, resp.StatusCode < 400, insp.result())
 		return
@@ -1821,6 +1857,9 @@ const (
 	// maxSignatureRetries 是因 thinking 签名失效而重发的最大次数。
 	// 去掉 thinking 只该做一次；重发后仍失败说明问题不在这。
 	maxSignatureRetries = 1
+	// maxRefusalRetries 是可修复拒答的最大改写次数。
+	// 先补逗号、再试 system→user，两次足够；再不过说明不是这两类问题。
+	maxRefusalRetries = 2
 )
 
 // maxSoftRetries 是「上游瞬态拒绝」的原地重发次数。

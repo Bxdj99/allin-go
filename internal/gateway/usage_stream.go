@@ -17,6 +17,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	"allin/internal/provider"
 )
 
 // usageTokens 是一次响应里的 token 用量与积分消耗。
@@ -238,6 +240,16 @@ type sseInspector struct {
 	isData bool
 	data   []byte // 当前帧的 data 缓冲（单帧 JSON 很小）
 	usage  usageTokens
+
+	// 工具调用完整性跟踪（upstream_failure.go 的 ToolCompletionTracker）。
+	//
+	// 2026-11-30 补：这个跟踪器之前是死代码。上游流式返回工具调用时，
+	// name 可能整段缺失，或者只在某个分片里给一次。缺 name 的调用
+	// 客户端根本执行不了，而网关这边**原样转发、毫无提示** ——
+	// 用户看到的是「模型说要调工具但什么也没发生」。
+	tools       *provider.ToolCompletionTracker
+	finish      string
+	toolsBroken bool
 }
 
 // feed 处理一块字节。
@@ -278,6 +290,7 @@ func (s *sseInspector) settle() {
 		if u := usageFromEvent(s.data); !u.empty() { // [DONE] 之类的非 JSON 会被跳过
 			s.usage.add(u)
 		}
+		s.observeTools(s.data)
 	}
 	s.data = s.data[:0]
 	s.isData = false
@@ -401,4 +414,48 @@ func (c *usageCtx) fail(usageProviderAndModel ...string) {
 		p, m = usageProviderAndModel[0], usageProviderAndModel[1]
 	}
 	c.record(p, m, false, usageTokens{})
+}
+
+// observeTools 从一帧里收集工具调用分片与 finish_reason。
+func (s *sseInspector) observeTools(data []byte) {
+	var ch struct {
+		Choices []struct {
+			Delta struct {
+				ToolCalls []any `json:"tool_calls"`
+			} `json:"delta"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal(data, &ch) != nil {
+		return
+	}
+	for _, c := range ch.Choices {
+		if len(c.Delta.ToolCalls) > 0 {
+			if s.tools == nil {
+				s.tools = provider.NewToolCompletionTracker()
+			}
+			if !s.tools.Observe(c.Delta.ToolCalls) {
+				s.toolsBroken = true
+			}
+		}
+		if c.FinishReason != "" {
+			s.finish = c.FinishReason
+		}
+	}
+}
+
+// toolProblem 返回工具调用的问题描述（空表示没问题）。
+//
+// 只在「真的出现过工具调用」时才判断 —— 普通对话不该被这条规则误伤。
+func (s *sseInspector) toolProblem() string {
+	if s.toolsBroken {
+		return "工具调用分片形状异常（不是对象或索引过多）"
+	}
+	if s.tools == nil {
+		return ""
+	}
+	if !s.tools.Valid(s.finish) {
+		return "上游工具调用不完整（有调用缺函数名），客户端可能无法执行"
+	}
+	return ""
 }
