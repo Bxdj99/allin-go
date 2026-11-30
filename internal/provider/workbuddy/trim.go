@@ -35,6 +35,10 @@ const (
 	// 留 10% 缓冲避免因低估而被上游 400 拒。
 	// 真被拒也有兜底：server.go 里会按 2/3 逐轮收紧预算重发。
 	maxPromptTokens = 950_000
+	// hardPromptCeiling 是上游真实硬上限（1048576）。
+	// 用户把预算调得再高，也不能超过它 —— 超了上游直接 400。
+	// 留 2% 余量（约 20971 token）给估算误差。
+	hardPromptCeiling = 1_028_000
 	// maxTruncateRounds 是「丢整条」之前最多做几轮渐进截断。
 	maxTruncateRounds = 30
 	// minTruncatableChars 低于这个长度的消息不值得截断。
@@ -84,9 +88,20 @@ func TrimContext(body []byte) (*TrimResult, error) {
 //   - 图片、长文本不会被无谓地砍掉
 //   - 只有真正超限时才逐级收紧
 func TrimContextTo(body []byte, budget int) (*TrimResult, error) {
+	// limit 是本次允许的最大 prompt token。
+	//
+	// 之前只写 `if budget > 0 && budget < limit`，导致预算**只能调低不能调高** ——
+	// 面板上选 150 万完全无效，实际天花板永远是 maxPromptTokens(95 万)。
+	// 用户反馈「上下文好像只有 300k」就是这个的直接表现。
+	//
+	// 现在：预算 > 0 就以它为准，但**始终夹到上游硬上限**（1048576），
+	// 超了必被上游 400 拒，留 2% 余量给估算误差。
 	limit := maxPromptTokens
-	if budget > 0 && budget < limit {
+	if budget > 0 {
 		limit = budget
+		if limit > hardPromptCeiling {
+			limit = hardPromptCeiling
+		}
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(body, &m); err != nil {

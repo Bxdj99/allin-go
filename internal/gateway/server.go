@@ -980,6 +980,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			var attemptCtx context.Context
 			attemptCtx, attemptCancel = context.WithTimeout(r.Context(), attemptBudget)
+			// 关键：attemptCtx 必须在本轮重试结束时取消。
+			// 之前只在「下一轮开始前」取消上一轮的，中途 return（限流拒绝、
+			// 构造请求失败等）就会泄漏 ctx 直到请求超时，长会话累积可观。
+			//
+			// 用闭包捕获当前 attemptCancel，避免 defer 拿到后续被覆盖的值。
+			attemptDone := attemptCancel
+			defer func() { attemptDone() }()
 			upreq = upreq.WithContext(attemptCtx)
 
 			// 出站准入：按供应商限流，防止并发把上游打到 429。

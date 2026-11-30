@@ -860,6 +860,10 @@
 </section>
 
 <section class="page" id="page-settings">
+  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
+    <div style="font-size:15px;font-weight:600;color:var(--fg)">常用</div>
+    <div style="font-size:12px;color:var(--dim);margin-top:3px">日常最常调的两项</div>
+  </div>
   <div class="card">
     <h2>版本与更新</h2>
     <details class="fold" open>
@@ -978,6 +982,10 @@
     <div class="kv"><span>口令来源</span><span id="cfgKeyOrigin" class="dim">-</span></div>
   </div>
 
+  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
+    <div style="font-size:15px;font-weight:600;color:var(--fg)">上下文与提示词</div>
+    <div style="font-size:12px;color:var(--dim);margin-top:3px">决定模型看到多少历史、以及它被要求怎么回答</div>
+  </div>
   <div class="card">
     <h2>历史压缩</h2>
     <details class="fold">
@@ -1022,18 +1030,31 @@
       </summary>
       <div class="fold-body">
         <div class="dim" style="font-size:12px;margin-bottom:10px">
-          单次请求超过这个 token 数就砍掉较早的历史。<b>0 = 默认 95 万</b>（上游硬上限留余量，只在触顶时才裁）。
+          单次请求超过这个 token 数就砍掉较早的历史。<b>0 = 默认 95 万</b>（上游硬上限约 105 万，留余量只在触顶时才裁）。<br>
+          <span style="color:#d29922">注意：这是<b>上限</b>，不是保证装得下。</b></span>
+          实际保留量受两个因素影响：① 中文按 1 字≈1 token 计，比英文占得多；
+          ② 工具定义（tools）会先扣掉一块。<br>
+          实测你当前的长会话被裁到约 <b>52 万 token</b> —— 想留住更多历史，把预算往上调（如 150 万），
+          代价是单次请求更贵。
         </div>
         <div class="field">
           <label>裁剪预算（token，0 = 默认 95 万）</label>
+        <div id="trimPresets" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
+          <button class="btn" data-budget="200000" style="font-size:12px;padding:4px 10px">20 万（省积分）</button>
+          <button class="btn" data-budget="400000" style="font-size:12px;padding:4px 10px">40 万</button>
+          <button class="btn" data-budget="600000" style="font-size:12px;padding:4px 10px">60 万</button>
+          <button class="btn" data-budget="950000" style="font-size:12px;padding:4px 10px">95 万（默认）</button>
+          <button class="btn" data-budget="1500000" style="font-size:12px;padding:4px 10px">150 万</button>
+          <button class="btn" data-budget="0" style="font-size:12px;padding:4px 10px">跟随上游</button>
+        </div>
           <input id="fTrimBudget" type="number" min="0" max="2000000" value="0" style="width:160px">
+        <div class="dim" id="trimBudgetHint" style="font-size:11px;margin-top:6px"></div>
         </div>
         <div class="dim" style="font-size:12px;margin:8px 0">
           嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。<br>
           <b>关掉裁剪不影响正确性</b>：上游真报超限时仍会自动重裁救一次，
           但那次已经白跑了一趟上游。
         </div>
-        <div class="btnrow">
           <button class="btn primary" id="btnTrimToggle">关闭裁剪</button>
         </div>
         <div class="btnrow">
@@ -1102,6 +1123,10 @@
     <div id="privacyMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
   </div>
 
+  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
+    <div style="font-size:15px;font-weight:600;color:var(--fg)">访问与安全</div>
+    <div style="font-size:12px;color:var(--dim);margin-top:3px">客户端怎么连上来、用什么凭据</div>
+  </div>
   <div class="card">
     <h2>客户端 API Key</h2>
     <div class="dim" style="font-size:12px;margin-bottom:8px">
@@ -3562,10 +3587,53 @@ async function loadCompress() {
     const tb = el('trimBadge');
     if (tb) {
       const v = d.trimBudget || 0;
-      const budget = v ? v.toLocaleString() + ' token' : '默认 95 万';
+      const budget = v ? '上限 ' + v.toLocaleString() + ' token' : '上限 95 万（默认）';
       tb.textContent = (trimOn ? '' : '已关闭 · ') + budget;
       tb.style.color = trimOn ? 'var(--dim)' : '#d29922';
     }
+    // 上下文预算预设按钮：点一下就填进输入框，再点「保存裁剪设置」生效
+    const budgetHint = el('trimBudgetHint');
+    function refreshBudgetHint() {
+      if (!budgetHint || !el('fTrimBudget')) return;
+      const v = parseInt(el('fTrimBudget').value || '0', 10);
+      if (!v || v <= 0) {
+        budgetHint.textContent = '跟随默认 95 万 —— 只有真的快到上游硬上限（约 105 万）时才裁，平时不裁。';
+        budgetHint.style.color = 'var(--dim)';
+      } else if (v < 200000) {
+        budgetHint.textContent = '⚠ 预算很低：省积分明显，但长对话会频繁丢历史，模型容易忘掉前面说过的要求。';
+        budgetHint.style.color = '#d29922';
+      } else if (v < 500000) {
+        budgetHint.textContent = '省积分倾向：一部长篇小说级的会话会在中途丢掉较早部分。';
+        budgetHint.style.color = '#d29922';
+      } else if (v <= 1000000) {
+        budgetHint.textContent = '推荐区间：能装下绝大多数真实会话，又给上游留了余量。';
+        budgetHint.style.color = '#22c55e';
+      } else {
+        budgetHint.textContent = '⚠ 已接近或超过上游硬上限（约 105 万），上游仍可能报超限；超出部分靠自动重裁兜底。';
+        budgetHint.style.color = '#d29922';
+      }
+    }
+    document.querySelectorAll('#trimPresets [data-budget]').forEach(function (btn) {
+      btn.onclick = function () {
+        if (!el('fTrimBudget')) return;
+        el('fTrimBudget').value = btn.getAttribute('data-budget');
+        document.querySelectorAll('#trimPresets [data-budget]').forEach(function (b) {
+          b.classList.remove('primary');
+        });
+        btn.classList.add('primary');
+        refreshBudgetHint();
+      };
+    });
+    if (el('fTrimBudget')) {
+      el('fTrimBudget').oninput = refreshBudgetHint;
+      refreshBudgetHint();
+      // 按当前值高亮对应预设
+      const cur = parseInt(el('fTrimBudget').value || '0', 10);
+      document.querySelectorAll('#trimPresets [data-budget]').forEach(function (b) {
+        if (parseInt(b.getAttribute('data-budget'), 10) === cur) b.classList.add('primary');
+      });
+    }
+
     // 两个开关按钮各自的文案
     const cbtn = el('btnCompressToggle');
     if (cbtn) {
