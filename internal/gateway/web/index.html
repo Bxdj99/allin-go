@@ -1008,6 +1008,9 @@
           <button class="btn" id="btnCompressSave">保存压缩设置</button>
           <span class="dim" id="compressState" style="font-size:12px"></span>
         </div>
+        <div class="dim" style="font-size:11px;margin-top:6px">
+          这个开关只管「工具调用摘要」。防上下文超限的<b>裁剪</b>在下面那张卡片里，两者独立。
+        </div>
       </div>
     </details>
 
@@ -1026,7 +1029,12 @@
           <input id="fTrimBudget" type="number" min="0" max="2000000" value="0" style="width:160px">
         </div>
         <div class="dim" style="font-size:12px;margin:8px 0">
-          嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。
+          嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。<br>
+          <b>关掉裁剪不影响正确性</b>：上游真报超限时仍会自动重裁救一次，
+          但那次已经白跑了一趟上游。
+        </div>
+        <div class="btnrow">
+          <button class="btn primary" id="btnTrimToggle">关闭裁剪</button>
         </div>
         <div class="btnrow">
           <button class="btn primary" id="btnTrimSave">保存裁剪设置</button>
@@ -3541,25 +3549,33 @@ async function loadCompress() {
     if (el('fTrimBudget')) el('fTrimBudget').value = d.trimBudget || 0;
 
     // 压缩徽标
+    // 历史压缩徽标（读 d.enabled，不是 d.trimEnabled ——
+    // 以前这两处读混了，导致「关压缩」实际关掉的是上下文裁剪）
+    const compressOn = d.enabled !== false;
     const cb = el('compressBadge');
     if (cb) {
-      const on = d.trimEnabled !== false;
-      cb.textContent = on ? '已开启' : '已关闭';
-      cb.style.color = on ? '#22c55e' : 'var(--dim)';
+      cb.textContent = compressOn ? '已开启' : '已关闭';
+      cb.style.color = compressOn ? '#22c55e' : 'var(--dim)';
     }
-    // 裁剪徽标
+    // 裁剪徽标：开关状态 + 预算
+    const trimOn = d.trimEnabled !== false;
     const tb = el('trimBadge');
     if (tb) {
       const v = d.trimBudget || 0;
-      tb.textContent = v ? v.toLocaleString() + ' token' : '默认 95 万';
-      tb.style.color = 'var(--dim)';
+      const budget = v ? v.toLocaleString() + ' token' : '默认 95 万';
+      tb.textContent = (trimOn ? '' : '已关闭 · ') + budget;
+      tb.style.color = trimOn ? 'var(--dim)' : '#d29922';
     }
-    // 开关按钮文案
-    const btn = el('btnCompressToggle');
-    if (btn) {
-      const on = d.trimEnabled !== false;
-      btn.textContent = on ? '关闭压缩' : '开启压缩';
-      btn.className = on ? 'btn' : 'btn primary';
+    // 两个开关按钮各自的文案
+    const cbtn = el('btnCompressToggle');
+    if (cbtn) {
+      cbtn.textContent = compressOn ? '关闭压缩' : '开启压缩';
+      cbtn.className = compressOn ? 'btn' : 'btn primary';
+    }
+    const tbtn = el('btnTrimToggle');
+    if (tbtn) {
+      tbtn.textContent = trimOn ? '关闭裁剪' : '开启裁剪';
+      tbtn.className = trimOn ? 'btn' : 'btn primary';
     }
   } catch (e) {
     toast('读取压缩设置失败：' + e.message, 'err');
@@ -3652,9 +3668,25 @@ on('btnCompressToggle', 'click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
   try {
+    const on = _compressData && _compressData.enabled !== false;
+    await api('/api/compress/set', { method: 'POST', body: { enabled: !on } });
+    toast(!on ? '工具调用摘要已开启' : '工具调用摘要已关闭', 'ok');
+    await loadCompress();
+  } catch (err) {
+    toast('切换失败：' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// 裁剪开关：独立于上面的压缩开关。
+on('btnTrimToggle', 'click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
     const on = _compressData && _compressData.trimEnabled !== false;
     await api('/api/compress/set', { method: 'POST', body: { trimEnabled: !on } });
-    toast(!on ? '压缩已开启' : '压缩已关闭', 'ok');
+    toast(!on ? '上下文裁剪已开启' : '上下文裁剪已关闭（超限时仍会兜底重裁一次）', 'ok');
     await loadCompress();
   } catch (err) {
     toast('切换失败：' + err.message, 'err');

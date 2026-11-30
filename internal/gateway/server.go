@@ -1165,18 +1165,46 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					}
 					continue
 				}
-				// 其它「请求太大」类错误：才用更小预算重裁再发。
-				// 不限制图片、不无脑截断，只在真被拒时才逐级收紧。
-				if kind == provider.KindWorkBuddy && fallback.IsContextTooLarge(string(sniff)) &&
+				// 「请求太大」类错误：重裁再发。
+				//
+				// 2026-11-30 修三处：
+				//  ① 去掉 kind==WorkBuddy 的限制。实测小浣熊也超限
+				//    （ContextWindowExceededError: 1391525 tokens > 1048576），
+				//    原来它不重裁，直接 400。
+				//  ② 不再依赖「初始裁剪是否开着」。开关的语义是「不想为省积分
+				//    改写前缀」，不是「宁可请求失败」—— 上游都明说超限了，
+				//    这时候还必须救一次。
+				//  ③ 按上游给的真实 token 数反推预算，而不是盲目每轮砍 1/3。
+				//    1547976 → 1179176（砍 1/3）还是超，要三四轮才能落回上限，
+				//    每轮都是一次完整请求，白烧额度。
+				if fallback.IsContextTooLarge(string(sniff)) &&
 					trimRounds < maxTrimRounds && len(preTrimBody) > 0 {
 					resp.Body.Close()
+					requested, limit := contextLimitFromError(string(sniff))
 					next := trimBudget
 					if next == 0 {
 						next = workbuddy.DefaultPromptBudget()
 					}
-					next = next * 2 / 3 // 每轮砍掉 1/3
+					switch {
+					case trimBudget > 0 && requested > 0 && limit > 0 && requested > limit:
+						// 已经有预算了：按上游报的「实际/上限」比例继续压。
+						// 这样即使我们的 token 估算偏低（常见），也能自适应收敛，
+						// 不会卡在同一个预算上反复超限。
+						next = int(float64(trimBudget) * float64(limit) / float64(requested) * 9 / 10)
+					case limit > 0:
+						// 首次超限：直接压到上限的 85%，留出估算误差。
+						next = limit * 85 / 100
+					default:
+						// 上游没给数字：退回「每轮砍 1/3」
+						next = next * 2 / 3
+					}
 					if next < minTrimBudget {
 						next = minTrimBudget
+					}
+					// 预算没降下去就别再试了（否则同一份 body 反复打上游）
+					if next >= trimBudget && trimBudget > 0 {
+						lastErrMsg = "上游报请求过大，但预算已到下限无法再裁"
+						continue
 					}
 					trimBudget = next
 					trimRounds++
@@ -1186,8 +1214,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 						continue
 					}
 					stepBody = tr.Body
-					log.Printf("上游嫌请求过大，第 %d 轮重裁：预算 %d tokens，%d → %d tokens",
-						trimRounds, trimBudget, tr.Before, tr.Estimated)
+					log.Printf("上游嫌请求过大，第 %d 轮重裁：上游报 %d/%d tokens，预算 %d，%d → %d tokens",
+						trimRounds, requested, limit, trimBudget, tr.Before, tr.Estimated)
 					quality.RecordTrim(tr.Before, tr.Estimated)
 					// 用同一账号、同一个 attempt 重发，不消耗换号次数
 					attempt--
