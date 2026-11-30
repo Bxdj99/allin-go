@@ -20,6 +20,9 @@ fi
 VER=$(grep '^version=' module/module.prop | cut -d= -f2 | tr -d ' ')
 TAG=${1:-$(echo "$VER" | sed 's/-go$//')}
 ZIP="AllIn-Go.zip"
+# 资产名必须带版本号：面板在线更新只认 "AllIn-Go-v" 前缀 + .zip
+# （update.go 的 assetName）。历史上传成 AllIn-Go.zip 时，在线更新永远选不中资产。
+ASSET="AllIn-Go-${TAG}.zip"
 REPO="Bxdj99/allin-go"
 
 if [ ! -f "$ZIP" ]; then
@@ -60,7 +63,7 @@ if [ -n "$RID" ]; then
 import sys,json
 d=json.load(sys.stdin)
 for a in (d.get('assets') or []):
-    if a.get('name')=='$ZIP': print(a.get('id'))
+    if a.get('name') in ('$ASSET','$ZIP'): print(a.get('id'))
 " 2>/dev/null); do
     echo "    删除旧资产 $AID"
     curl -s -X DELETE -H "Authorization: token $TOKEN" \
@@ -80,7 +83,8 @@ else
   echo "    新建 release id=$RID"
 fi
 
-echo "==> 上传 $ZIP（可能较慢，失败会自动重试）"
+cp -f "$ZIP" "/tmp/$ASSET"
+echo "==> 上传 $ASSET（可能较慢，失败会自动重试）"
 for i in 1 2 3 4 5; do
   # --limit-rate 300k + --max-time 600：
   # 不限速时 3.4MB 包在移动网络下经常传到一半断掉（实测多次 HTTP 000）。
@@ -89,8 +93,8 @@ for i in 1 2 3 4 5; do
     -X POST \
     -H "Authorization: token $TOKEN" \
     -H "Content-Type: application/zip" \
-    --data-binary @"$ZIP" \
-    "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=$(basename "$ZIP")")
+    --data-binary @"/tmp/$ASSET" \
+    "https://uploads.github.com/repos/$REPO/releases/$RID/assets?name=$ASSET")
   echo "    第 $i 次：HTTP $CODE"
   [ "$CODE" = "201" ] && break
   sleep 8
