@@ -754,7 +754,12 @@
       </summary>
       <div class="fold-body">
         <div id="qualitySummary" class="dim">点「刷新」加载</div>
+        <div class="btnrow" style="margin-top:8px">
+          <button class="btn sm" id="btnQualityReset">清零统计</button>
+        </div>
         <div class="dim" style="font-size:12px;margin-top:8px">
+          <b>这是累计值</b>，从上次清零算起（重启不清零）。历史失效账号留下的错误会一直算在里面，
+          看着像「现在还在错」，其实早就换掉了。<br>
           <b>真错误</b>已剔除「额度耗尽」与「窗口限流」——那两个是账号状态，不是故障。<br>
           <b>平均尝试</b>大于 1.5 说明换号频繁。
         </div>
@@ -3693,9 +3698,12 @@ async function loadQuality() {
     const errHtml = keys.length
       ? keys.map(k => k + ' <b>' + errs[k] + '</b>').join(' · ')
       : '无';
+    const avg = d.avgAttempts ? d.avgAttempts.toFixed(2) : '0';
     el('qualitySummary').innerHTML =
-      '<div>请求 <b>' + (d.requests || 0) + '</b> 次 · 上游尝试 <b>' + (d.attempts || 0)
-      + '</b> 次 · 平均 <b>' + (d.avgAttempts ? d.avgAttempts.toFixed(2) : '0') + '</b> 次/请求</div>'
+      '<div class="dim" style="font-size:11px">累计统计（重启不清零，可点下面清零）</div>'
+      + '<div>请求 <b>' + (d.requests || 0) + '</b> 次 · 上游尝试 <b>' + (d.attempts || 0)
+      + '</b> 次 · 平均 <b>' + avg + '</b> 次/请求'
+      + (Number(avg) > 1.5 ? ' <span class="err">（换号偏多）</span>' : '') + '</div>'
       + '<div style="margin-top:6px">真错误 <b style="color:#ef4444">' + real + '</b></div>'
       + '<div style="margin-top:6px">错误分布：' + errHtml + '</div>'
       + '<div style="margin-top:6px">裁剪 <b>' + (d.trimHits || 0) + '</b> 次，省下 <b>'
@@ -4937,6 +4945,20 @@ async function exportUsageCSV() {
 
 on('btnExpiring', 'click', loadExpiring);
 on('btnUsageDetail', 'click', loadUsageDetail);
+// 清零质量统计：让「真错误」从当前这一秒重新算，
+// 否则历史失效账号留下的数字会一直挂着，看着像现在还在错。
+async function resetQuality() {
+  if (!confirm('清零质量统计？\n\n只影响这张卡片的计数，不影响账号、配置和额度。')) return;
+  try {
+    await api('/api/quality', { method: 'POST', body: {} });
+    toast('已清零', 'ok');
+    await loadQuality();
+  } catch (e) {
+    toast('清零失败：' + e.message, 'err');
+  }
+}
+on('btnQualityReset', 'click', resetQuality);
+
 on('btnUsageCsv', 'click', exportUsageCSV);
 
 // ---------- 网关中间件 ----------
