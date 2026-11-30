@@ -287,3 +287,50 @@ func parseDaysParam(r *http.Request, def int) int {
 	}
 	return n
 }
+
+// UsageTotals 是一次窗口聚合的总量。
+type UsageTotals struct {
+	Requests int64 `json:"requests"`
+	Tokens   int64 `json:"tokens"`
+	Failures int64 `json:"failures"`
+}
+
+// totalsSinceLocked 聚合某个时间点之后的总量。调用方必须持 usageMu。
+func (s *Server) totalsSinceLocked(days int) UsageTotals {
+	var out UsageTotals
+	var from string
+	if days > 0 {
+		from = time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	}
+	for day, table := range usageDaily {
+		if from != "" && day < from {
+			continue
+		}
+		for _, st := range table {
+			out.Requests += st.Requests.Load()
+			out.Failures += st.Errors.Load()
+			out.Tokens += st.InTokens.Load() + st.OutTokens.Load()
+		}
+	}
+	return out
+}
+
+// AllTimeTotals 返回全部历史的总量。
+func (s *Server) AllTimeTotals() UsageTotals {
+	usageMu.RLock()
+	defer usageMu.RUnlock()
+	return s.totalsSinceLocked(0)
+}
+
+// WindowTotals 返回最近 days 天的总量。
+//
+// 口径（照抄上游）：[请求数, token, 失败数]。
+// 注意这是**进程内计数器**，网关重启会归零。
+func (s *Server) WindowTotals(days int) UsageTotals {
+	if days <= 0 {
+		days = 1
+	}
+	usageMu.RLock()
+	defer usageMu.RUnlock()
+	return s.totalsSinceLocked(days)
+}
