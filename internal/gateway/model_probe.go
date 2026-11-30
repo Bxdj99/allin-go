@@ -101,6 +101,20 @@ func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "没有可用账号"})
 			return
 		}
+		// 按「余额从高到低」排序候选账号。
+		//
+		// 2026-11-30 补：原来是按配置里的顺序取前 5 个。实测这台机器
+		// 14 个号里前几个正好都是额度用尽（上游回 error.data.code=14018），
+		// 于是 65 个模型全被标成失败，而实际上后面有额度充足的号。
+		// 排序后「有额度的号」优先，探测结论才和真实转发一致。
+		sort.SliceStable(cands, func(i, j int) bool {
+			ci, iok := s.pool.CreditsOf(p.ID, cands[i].ID)
+			cj, jok := s.pool.CreditsOf(p.ID, cands[j].ID)
+			if iok != jok {
+				return iok // 有余额快照的排前面
+			}
+			return ci > cj
+		})
 		// 用「先挑一个健康的当基准」的方式构造探测函数
 		probeFn = func(model string) ModelProbe {
 			return probeWorkBuddyWithFallback(ctx, p.ID, cands, model)
@@ -180,18 +194,17 @@ func probeWorkBuddyModel(ctx context.Context, c workbuddy.Customer, model string
 		mp.Msg = truncateStr(err.Error(), 120)
 		return mp
 	}
-	var env struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if json.Unmarshal(raw, &env) == nil && env.Code != 0 {
-		mp.Code = env.Code
-		mp.Msg = truncateStr(env.Msg, 120)
-		switch env.Code {
+	if code, msg := probeBusinessCode(raw); code != 0 {
+		mp.Code = code
+		mp.Msg = truncateStr(msg, 160)
+		switch code {
 		case 11158:
 			mp.Status = "not_allowed"
 		case 11102:
 			mp.Status = "not_found"
+		case 14018:
+			// 账号额度用尽：不是模型不可用，换有额度的号再测才有意义。
+			mp.Status = "quota"
 		case 6004, 4011:
 			mp.Status = "rate_limited"
 		default:
@@ -299,7 +312,22 @@ func (s *Server) probeViaGateway(ctx context.Context, providerID, model string) 
 }
 
 // streamHasContent 判断 SSE 流里是否有真实的正文/推理增量。
+// streamHasContent 判断一段 SSE 是不是「模型真的被接受了」。
+//
+// 2026-11-30 修（原来只认「delta 里有非空 content」）：
+// 流式响应的前几帧是 {"delta":{"role":"assistant","content":""}} 和心跳，
+// 真正的正文在后面。原来只要读到的这段恰好全是空帧，就判成「空响应」，
+// 面板把整片模型标成「错误」—— 实测 glm-5.3-flash 明明能正常回答。
+//
+// 现在的口径（按可信度从高到低）：
+//  1. 有非空 content / reasoning / tool_calls → 可用
+//  2. 有 finish_reason（上游正常收尾）→ 可用
+//  3. 有 role 帧（说明模型已接受请求）→ 可用
+//  4. 出现业务错误码 → 不可用（由调用方按 code 分类）
+//  5. 一条 data 帧都没有 → 不可用（真的空响应）
 func streamHasContent(raw []byte) bool {
+	sawFrame := false
+	sawSignal := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "data:") {
@@ -312,16 +340,19 @@ func streamHasContent(raw []byte) bool {
 		var ch struct {
 			Choices []struct {
 				Delta struct {
+					Role      string `json:"role"`
 					Content   string `json:"content"`
 					Reasoning string `json:"reasoning_content"`
 					ToolCalls []any  `json:"tool_calls"`
 				} `json:"delta"`
+				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Code int `json:"code"`
 		}
 		if json.Unmarshal([]byte(payload), &ch) != nil {
 			continue
 		}
+		sawFrame = true
 		if ch.Code != 0 {
 			return false
 		}
@@ -329,9 +360,13 @@ func streamHasContent(raw []byte) bool {
 			if c.Delta.Content != "" || c.Delta.Reasoning != "" || len(c.Delta.ToolCalls) > 0 {
 				return true
 			}
+			if c.Delta.Role != "" || c.FinishReason != "" {
+				sawSignal = true
+			}
 		}
 	}
-	return false
+	// 有帧且有 role/finish_reason 信号 = 模型被接受，只是这段没正文
+	return sawFrame && sawSignal
 }
 
 func truncateStr(s string, n int) string {
@@ -380,8 +415,13 @@ func isCredError(mp ModelProbe) bool {
 	if mp.OK {
 		return false
 	}
+	// 模型层面的结论（不存在 / 不允许 / 限流 / 空响应）直接采信，不换号。
+	// 但「额度用尽 14018」是账号状态，换一个有额度的号可能就正常。
 	if mp.Code == 11158 || mp.Code == 11102 || mp.Code == 6004 || mp.Code == 4011 {
 		return false
+	}
+	if mp.Status == "quota" {
+		return true
 	}
 	m := strings.ToLower(mp.Msg)
 	return strings.Contains(m, "401") ||
@@ -405,10 +445,11 @@ func probeWorkBuddyWithFallback(ctx context.Context, providerID string, cands []
 	if len(cands) == 0 {
 		return ModelProbe{Model: model, Status: "error", Msg: "没有可用账号"}
 	}
-	// 最多试 5 个号：够覆盖零星的坏 token，又不至于把探测拖成几分钟
+	// 最多试 8 个号：够覆盖坏 token 与额度用尽的号，
+	// 又不至于把 65 个模型的探测拖成十几分钟。
 	tryN := len(cands)
-	if tryN > 5 {
-		tryN = 5
+	if tryN > 8 {
+		tryN = 8
 	}
 
 	var last ModelProbe
@@ -425,6 +466,64 @@ func probeWorkBuddyWithFallback(ctx context.Context, providerID string, cands []
 		last = mp
 		// 这个号凭据坏了，换下一个
 	}
-	last.Msg = truncateStr("试了 "+itoaSmall(tryN)+" 个账号都是凭据失效，请重新登录："+last.Msg, 140)
+	// 结论要分清是「凭据坏了」还是「号都没额度」——
+	// 前者要重新登录，后者只要换有额度的号再测，处理方式完全不同。
+	switch last.Status {
+	case "quota":
+		last.Msg = truncateStr("试了 "+itoaSmall(tryN)+" 个账号都是额度用尽，换有额度的账号再测："+last.Msg, 160)
+	default:
+		last.Msg = truncateStr("试了 "+itoaSmall(tryN)+" 个账号都是凭据失效，请重新登录："+last.Msg, 160)
+	}
 	return last
+}
+
+// probeBusinessCode 从上游响应里取业务错误码。
+//
+// 上游的包裹层次不止一种，实测见过：
+//
+//	{"code":11158,"msg":"..."}
+//	{"error":{"code":11102}}
+//	{"error":{"data":{"code":14018,"msg":"额度已用尽..."}}}   ← 最常踩
+//	{"data":{"code":6004}}
+//
+// 之前只解最外层 {code,msg}，14018 这类嵌在 error.data 里的完全读不到，
+// 于是所有模型都被兜底成「空响应 → 错误」，面板上就是一片红。
+func probeBusinessCode(raw []byte) (int, string) {
+	var root map[string]json.RawMessage
+	if json.Unmarshal(raw, &root) != nil {
+		return 0, ""
+	}
+	// 依次下钻到候选节点
+	nodes := []map[string]json.RawMessage{root}
+	for _, k := range []string{"error", "data"} {
+		next := make([]map[string]json.RawMessage, 0, len(nodes))
+		for _, n := range nodes {
+			if sub, ok := n[k]; ok {
+				var m map[string]json.RawMessage
+				if json.Unmarshal(sub, &m) == nil && m != nil {
+					next = append(next, m)
+				}
+			}
+		}
+		nodes = append(nodes, next...)
+	}
+	for _, n := range nodes {
+		var code int
+		if rawCode, ok := n["code"]; ok {
+			if json.Unmarshal(rawCode, &code) == nil && code != 0 {
+				msg := ""
+				for _, mk := range []string{"msg", "message", "details"} {
+					if mv, ok := n[mk]; ok {
+						var s string
+						if json.Unmarshal(mv, &s) == nil && s != "" {
+							msg = s
+							break
+						}
+					}
+				}
+				return code, msg
+			}
+		}
+	}
+	return 0, ""
 }

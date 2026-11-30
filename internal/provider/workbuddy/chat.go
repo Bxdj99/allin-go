@@ -44,8 +44,13 @@ func (c Customer) Chat(ctx context.Context, body map[string]any) ([]byte, error)
 	}
 	defer resp.Body.Close()
 
-	// 只读前 4KB：探测只需要看开头有没有 code 字段
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	// 读前 64KB：探测要判断「有没有真的产出内容」。
+	//
+	// 2026-11-30 修：原来是 4KB，而流式响应的前几帧通常只有
+	// {"delta":{"role":"assistant","content":""}} 和心跳 —— 真正的
+	// content 在更后面。4KB 读满时一行内容都没有，探测就判成
+	// 「空响应」，面板上整片模型都标「错误」，实际模型是好的。
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode == 401 || resp.StatusCode == 403 {
 		return nil, &chatAuthError{status: resp.StatusCode}
 	}

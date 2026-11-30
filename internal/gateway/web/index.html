@@ -380,6 +380,11 @@
       <button class="btn" id="btnOvNone">全不选</button>
       <button class="btn primary" id="btnOvSave">保存筛选</button>
     </div>
+    <div class="hint" style="margin:6px 0 10px;font-size:11px">
+      点「检测」会<b>真实消耗额度</b>（每个模型发一次最小请求）。只勾可用的结论可能显示：
+      不允许（账号类型不支持）、本站无（该站没这模型）、账号无额度（换有额度的号再测）、无产出（上游接了但没内容）。
+    </div>
+
     <div id="models" style="margin-top:10px"><span class="dim">加载中…</span></div>
     <div class="hint">勾中的模型才会出现在 <code>/v1/models</code>；未勾中的模型名调用会被拒。调用时写 <code>供应商id/模型名</code>，例如 <code>workbuddy/glm-5.3</code>。</div>
   </div>
@@ -1927,6 +1932,24 @@ async function switchPort() {
 }
 
 // ---------- 总览页：可勾选的模型列表 ----------
+// statusLabel 把探测状态翻译成面板上能看懂的两个字。
+//
+// 之前没有 empty 这一档，凡是空响应都落到兜底的「错误」，
+// 结果一整片模型写着「错误」，用户以为全都不能用。
+function statusLabel(st) {
+  switch (st) {
+    case 'ok': return '可用';
+    case 'not_allowed': return '不允许';
+    case 'not_found': return '本站无';
+    case 'rate_limited': return '额度尽';
+    case 'quota': return '账号无额度';
+    case 'empty': return '无产出';
+    case 'error': return '请求失败';
+    case 'timeout': return '超时';
+    default: return st ? String(st) : '未知';
+  }
+}
+
 // 把 provider/model 拆开分组，每组一个卡片：复选框 + 检测标记
 function renderOverviewModels(exposedList) {
   const box = el('models');
@@ -1950,9 +1973,7 @@ function renderOverviewModels(exposedList) {
       if (pr) {
         if (pr.ok) { badge = ' <span class="ok" style="font-size:10px">✓</span>'; cls += ' probed-ok'; }
         else {
-          const lb = pr.status === 'not_allowed' ? '不允许'
-            : pr.status === 'not_found' ? '本站无'
-            : pr.status === 'rate_limited' ? '额度尽' : '错误';
+          const lb = statusLabel(pr.status);
           badge = ' <span class="err" style="font-size:10px">' + lb + '</span>';
           cls += ' probed-bad';
         }
