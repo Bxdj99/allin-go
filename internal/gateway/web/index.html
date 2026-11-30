@@ -403,6 +403,22 @@
     <div id="providerList"><div class="dim">加载中…</div></div>
   </div>
 
+  <div class="card">
+    <h2>端点探测（登录前测网络）</h2>
+    <div class="hint" style="margin-top:0">
+      只探官方固定入口，不发认证头、不带凭据。用来区分「这台机器连不上」和「账号本身有问题」——
+      代理、DNS 污染、地域限制的表现都是登录失败，根因完全不同。
+    </div>
+    <div class="field">
+      <label>供应商</label>
+      <select id="probeProvider"><option value="">加载中…</option></select>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnProbeEp">开始探测</button>
+    </div>
+    <div id="probeBox" style="margin-top:8px"></div>
+  </div>
+
   <div class="card" id="provFormCard">
     <h2 id="provFormTitle">添加供应商</h2>
     <div class="field">
@@ -976,8 +992,6 @@
 
 <div class="card">
     <h2>系统提示词注入</h2>
-<div class="card">
-    <h2>系统提示词注入</h2>
     <div class="dim" style="font-size:12px;margin-bottom:8px">
       在这里设置的提示词会在网关层强制注入到每个请求，客户端自己带什么 system 都压得住。
     </div>
@@ -998,6 +1012,25 @@
       <button class="btn" id="btnReloadPrompt">重新加载</button>
     </div>
     <div id="promptMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
+  <div class="card">
+    <h2>网关中间件 <span class="dim" id="mwHead"></span></h2>
+    <div class="hint" style="margin-top:0">
+      五类钩子：模型映射 / 参数覆盖 / system 注入 / 思维链标签 / 敏感词。配置整体以 JSON 保存，钩子出错一律原样放行，不会因此让请求失败。<br>
+      <b>注意</b>：总开关是配置里的 <code>"enabled": true</code>；这里的 system 注入与上面「系统提示词注入」是<b>两套独立机制</b>，同时开启会叠加。
+    </div>
+    <div id="mwFeatures" style="margin:8px 0"></div>
+    <div class="field">
+      <label>中间件配置（JSON，保存时整体替换）</label>
+      <textarea id="mwJson" rows="12" placeholder='{"enabled":true,"modelMap":{"gpt-4":"deepseek-v4.1-flash"}}' style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px;line-height:1.5"></textarea>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnMwSave">保存中间件</button>
+      <button class="btn" id="btnMwReload">重新加载</button>
+      <button class="btn" id="btnMwFormat">格式化</button>
+    </div>
+    <div id="mwMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
   </div>
 
   <div class="card">
@@ -1268,7 +1301,7 @@ on('keyTop', 'keydown', (e) => {
 /* ===================== 标签页切换 ===================== */
 const LOADERS = {
   overview: async () => { await loadOverview(); await loadEffort(); await loadHealth(); await loadSchedule(); await loadPortNotice(); },
-  providers: loadProviders,
+  providers: async () => { await loadProviders(); await loadProbeProviders(); },
   accounts: loadAccountsTab,
   // 注意：同一个键只能定义一次。之前 usage 写了两次，
   // 后一个 loadUsage 覆盖了前面，导致保底开关与积分统计的状态从不加载，
@@ -1280,7 +1313,7 @@ const LOADERS = {
   },
   groups: loadGroups,
   logs: loadLogs,
-  settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
+  settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
 
 function switchTab(name) {
@@ -4510,6 +4543,9 @@ function renderAllowanceAll(d) {
       html += '<div style="padding:9px 0;border-bottom:1px solid #21262d">' +
         '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">' +
           '<span>' + esc(name) + '</span><span>' + right + '</span></div>';
+      html += '<div style="margin-top:6px">' +
+        '<button class="btn sm ck-btn" data-ckp="' + esc(r.provider) + '" data-cka="' + esc(r.accountId) + '">签到状态</button>' +
+        '<span class="dim" style="font-size:11px;margin-left:8px"></span></div>';
       if (pct !== null) {
         html += '<div style="height:5px;background:#21262d;border-radius:3px;overflow:hidden">' +
           '<div style="width:' + Math.max(0, Math.min(100, pct)) + '%;height:100%;background:' + color + '"></div></div>';
@@ -4797,6 +4833,161 @@ async function exportUsageCSV() {
 on('btnExpiring', 'click', loadExpiring);
 on('btnUsageDetail', 'click', loadUsageDetail);
 on('btnUsageCsv', 'click', exportUsageCSV);
+
+// ---------- 网关中间件 ----------
+function renderMwFeatures(list) {
+  const box = el('mwFeatures');
+  if (!box) return;
+  if (!list || !list.length) { box.innerHTML = ''; return; }
+  let html = '<div style="display:flex;flex-wrap:wrap;gap:6px">';
+  list.forEach(f => {
+    const on = f.state === '开';
+    html += '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:' +
+      (on ? 'rgba(63,185,80,.18)' : 'rgba(139,148,158,.15)') + ';color:' + (on ? '#3fb950' : '#8b949e') + '">' +
+      esc(f.name || f.key) + ' · ' + esc(f.state || '') +
+      (f.detail ? '<span style="opacity:.7"> ' + esc(f.detail) + '</span>' : '') + '</span>';
+  });
+  html += '</div>';
+  box.innerHTML = html;
+}
+
+async function loadMiddleware() {
+  const ta = el('mwJson');
+  if (!ta) return;
+  try {
+    const d = await api('/api/middleware');
+    const mw = d.middleware || {};
+    ta.value = JSON.stringify(mw, null, 2);
+    renderMwFeatures(d.features);
+    const enabled = mw && mw.enabled === true;
+    el('mwHead').textContent = enabled ? '（总开关：开）' : '（总开关：关）';
+    el('mwMsg').innerHTML = '<span class="dim">' + esc(d.note || '') + '</span>';
+  } catch (e) {
+    el('mwMsg').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+async function saveMiddleware() {
+  const ta = el('mwJson'), msg = el('mwMsg');
+  let obj;
+  try {
+    const txt = ta.value.trim();
+    obj = txt ? JSON.parse(txt) : {};
+    if (typeof obj !== 'object' || Array.isArray(obj)) throw new Error('顶层必须是对象');
+  } catch (e) {
+    msg.innerHTML = '<span class="err">JSON 解析失败：' + esc(e.message) + '</span>';
+    return;
+  }
+  const btn = el('btnMwSave');
+  if (btn) btn.disabled = true;
+  msg.innerHTML = '<span class="dim">保存中…</span>';
+  try {
+    await api('/api/middleware', { method: 'POST', body: obj });
+    msg.innerHTML = '<span style="color:#3fb950">已保存并生效</span>';
+    await loadMiddleware();
+  } catch (e) {
+    msg.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+function formatMiddleware() {
+  const ta = el('mwJson'), msg = el('mwMsg');
+  try {
+    const txt = ta.value.trim();
+    ta.value = JSON.stringify(txt ? JSON.parse(txt) : {}, null, 2);
+    msg.innerHTML = '<span class="dim">已格式化</span>';
+  } catch (e) {
+    msg.innerHTML = '<span class="err">JSON 解析失败：' + esc(e.message) + '</span>';
+  }
+}
+
+// ---------- 端点探测 ----------
+async function loadProbeProviders() {
+  const sel = el('probeProvider');
+  if (!sel) return;
+  try {
+    const d = await api('/api/providers/endpoint-probe');
+    const list = d.supported || [];
+    if (!list.length) {
+      sel.innerHTML = '<option value="">（没有可探测的供应商）</option>';
+      return;
+    }
+    const cur = sel.value;
+    let html = '';
+    list.forEach(p => { html += '<option value="' + esc(p) + '">' + esc(p) + '</option>'; });
+    sel.innerHTML = html;
+    if (cur && list.indexOf(cur) >= 0) sel.value = cur;
+  } catch (e) {
+    sel.innerHTML = '<option value="">加载失败：' + esc(e.message) + '</option>';
+  }
+}
+
+async function runEndpointProbe() {
+  const pid = el('probeProvider').value;
+  const box = el('probeBox');
+  if (!pid) { box.innerHTML = '<span class="dim">先选一个供应商</span>'; return; }
+  box.innerHTML = '<span class="dim">探测中…（最多 10 秒）</span>';
+  try {
+    const d = await api('/api/providers/endpoint-probe?provider=' + encodeURIComponent(pid));
+    renderProbe(d);
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+function renderProbe(d) {
+  const box = el('probeBox');
+  const rows = d.results || [];
+  const verdictColor = (d.verdict === 'ok' || d.verdict === 'reachable') ? '#3fb950'
+    : d.verdict === 'timeout' ? '#f85149' : '#d29922';
+  let html = '<div style="font-size:12px;margin-bottom:6px;color:' + verdictColor + '"><b>' +
+    esc(d.verdict || '') + '</b> · ' + esc(d.summary || '') + '</div>' +
+    '<div class="dim" style="font-size:11px;margin-bottom:6px">' + esc(d.scopeNote || '') + '</div>';
+  rows.forEach(r => {
+    const ok = r.reachable;
+    html += '<div style="padding:6px 0;border-bottom:1px solid #21262d">' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px">' +
+        '<span>' + esc(r.label || r.role || '') + ' <span class="dim">' + esc(r.method || '') + ' ' + esc(r.url || '') + '</span></span>' +
+        '<span style="color:' + (ok ? '#3fb950' : '#f85149') + '">' +
+          (ok ? ('可达 ' + (r.status || '')) : ('不可达 ' + (r.errorKind || ''))) +
+          ' · ' + (r.elapsedMs || 0) + 'ms</span>' +
+      '</div>' +
+      (r.message ? '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.message).slice(0, 120)) + '</div>' : '') +
+      '</div>';
+  });
+  box.innerHTML = html;
+}
+
+// ---------- 单账号签到状态（额度卡片里每行的按钮，事件委托） ----------
+(function bindCheckinStatus() {
+  const box = el('allowBox');
+  if (!box) return;
+  box.addEventListener('click', async (ev) => {
+    const b = ev.target.closest ? ev.target.closest('.ck-btn') : null;
+    if (!b) return;
+    const span = b.nextElementSibling;
+    b.disabled = true;
+    if (span) span.textContent = '查询中…';
+    try {
+      const d = await api('/api/checkin?provider=' + encodeURIComponent(b.dataset.ckp) +
+        '&accountId=' + encodeURIComponent(b.dataset.cka));
+      const r = d.result || {};
+      if (span) {
+        span.textContent = (r.outcome || 'unknown') +
+          (r.message ? ' · ' + r.message : '') +
+          (r.credit ? ' · +' + r.credit : '');
+      }
+    } catch (e) {
+      if (span) span.textContent = '查询失败：' + e.message;
+    } finally { b.disabled = false; }
+  });
+})();
+
+on('btnMwSave', 'click', saveMiddleware);
+on('btnMwReload', 'click', loadMiddleware);
+on('btnMwFormat', 'click', formatMiddleware);
+on('btnProbeEp', 'click', runEndpointProbe);
+
 
 
 on('btnCheckUpdate', 'click', checkUpdate);
