@@ -293,3 +293,103 @@ func NeedsNativeImage(block map[string]any) bool {
 	}
 	return true
 }
+
+// RequiresNativeRequest 判断一个 Anthropic 请求是否**不能**安全投影成 Chat 格式。
+//
+// 移植自上游 NativeAnthropicPolicy.requiresNative。
+//
+// 什么情况不能投影：
+//   - content 里出现不认识的块类型（可能是新版协议，投影会丢信息）
+//   - 图片块含无法投影的元数据（ImageContent.NeedsNativeImage）
+//   - tool_result 里含图片（Chat 格式的 tool 消息不能带图）
+//   - tool_result 的 content 里又有保护性内容（递归判断）
+//   - assistant 消息里含图片（Anthropic 允许，Chat 不允许）
+//
+// 返回 true 表示只能走原生通道，不能走 Chat 投影。
+// 这个判断宁可保守：误判成「需要原生」只是多走一条通道，
+// 误判成「可以投影」会丢内容。
+func RequiresNativeRequest(request map[string]any) bool {
+	if request == nil {
+		return false
+	}
+	messages, ok := request["messages"].([]any)
+	if !ok {
+		return false
+	}
+	for _, mit := range messages {
+		message, ok := mit.(map[string]any)
+		if !ok {
+			continue
+		}
+		content := message["content"]
+		if hasProtectedContent(content) {
+			return true
+		}
+		// assistant 消息里不能有图片
+		if role, _ := message["role"].(string); role == "assistant" && hasImageBlock(content) {
+			return true
+		}
+	}
+	return false
+}
+
+// knownAnthropicBlockType 判断是否是已知的块类型。
+func knownAnthropicBlockType(t string) bool {
+	return t == "text" || t == "tool_use" || t == "tool_result" || t == "image"
+}
+
+// hasProtectedContent 判断 content 里有没有不能投影的内容。
+func hasProtectedContent(content any) bool {
+	blocks, ok := content.([]any)
+	if !ok {
+		return false
+	}
+	for _, bit := range blocks {
+		b, ok := bit.(map[string]any)
+		if !ok {
+			// 不是对象 —— 形状异常，保守判保护
+			return true
+		}
+		typ, _ := b["type"].(string)
+		if !knownAnthropicBlockType(typ) {
+			return true
+		}
+		if typ == "image" && NeedsNativeImage(b) {
+			return true
+		}
+		if typ == "tool_result" {
+			inner := b["content"]
+			if hasImageBlock(inner) {
+				// tool_result 带图：Chat 的 tool 消息不能带图
+				return true
+			}
+			// tool_result 的内容里还有保护性块
+			if hasProtectedContent(inner) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasImageBlock 判断 content 里有没有图片块（递归看 tool_result）。
+func hasImageBlock(content any) bool {
+	blocks, ok := content.([]any)
+	if !ok {
+		return false
+	}
+	for _, bit := range blocks {
+		b, ok := bit.(map[string]any)
+		if !ok {
+			continue
+		}
+		typ, _ := b["type"].(string)
+		if typ == "image" {
+			return true
+		}
+		if typ == "tool_result" && hasImageBlock(b["content"]) {
+			return true
+		}
+	}
+	return false
+}

@@ -279,3 +279,129 @@ func TestImageMimeChars(t *testing.T) {
 }
 
 var _ = strings.TrimSpace
+
+// 纯文本请求可以投影。
+func TestRequiresNativePlainText(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "hi"},
+			}},
+		},
+	}
+	if RequiresNativeRequest(req) {
+		t.Error("纯文本不该需要原生")
+	}
+}
+
+// 不认识的块类型要保护。
+func TestRequiresNativeUnknownBlock(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "future_block_v9", "data": "x"},
+			}},
+		},
+	}
+	if !RequiresNativeRequest(req) {
+		t.Error("未知块应当需要原生")
+	}
+}
+
+// 图片块含额外元数据要保护。
+func TestRequiresNativeOpaqueImage(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type": "base64", "media_type": "image/png", "data": "AAAA",
+						"extra": "x",
+					},
+				},
+			}},
+		},
+	}
+	if !RequiresNativeRequest(req) {
+		t.Error("含额外元数据的图片应当需要原生")
+	}
+}
+
+// 干净的图片块可以投影。
+func TestRequiresNativeCleanImage(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type": "base64", "media_type": "image/png", "data": "AAAA",
+					},
+				},
+			}},
+		},
+	}
+	if RequiresNativeRequest(req) {
+		t.Error("干净图片不该需要原生")
+	}
+}
+
+// tool_result 带图要保护（Chat 的 tool 消息不能带图）。
+func TestRequiresNativeToolResultImage(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{
+				map[string]any{
+					"type": "tool_result", "tool_use_id": "c1",
+					"content": []any{
+						map[string]any{"type": "image", "source": map[string]any{
+							"type": "base64", "media_type": "image/png", "data": "AAAA",
+						}},
+					},
+				},
+			}},
+		},
+	}
+	if !RequiresNativeRequest(req) {
+		t.Error("tool_result 带图应当需要原生")
+	}
+}
+
+// assistant 带图要保护。
+func TestRequiresNativeAssistantImage(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "assistant", "content": []any{
+				map[string]any{"type": "image", "source": map[string]any{
+					"type": "url", "url": "https://example.com/a.png",
+				}},
+			}},
+		},
+	}
+	if !RequiresNativeRequest(req) {
+		t.Error("assistant 带图应当需要原生")
+	}
+}
+
+// 非对象的块要保护（形状异常）。
+func TestRequiresNativeNonObjectBlock(t *testing.T) {
+	req := map[string]any{
+		"messages": []any{
+			map[string]any{"role": "user", "content": []any{"plain string"}},
+		},
+	}
+	if !RequiresNativeRequest(req) {
+		t.Error("非对象块应当需要原生")
+	}
+}
+
+// nil / 无 messages 返回 false。
+func TestRequiresNativeEmpty(t *testing.T) {
+	if RequiresNativeRequest(nil) {
+		t.Error("nil 不该需要原生")
+	}
+	if RequiresNativeRequest(map[string]any{}) {
+		t.Error("缺 messages 不该需要原生")
+	}
+}
