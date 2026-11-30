@@ -217,3 +217,40 @@ func applyEffortToBody(body []byte, effort string, upstreamIsAnthropic bool) ([]
 
 // ensure prompt 包被引用（handlePrompt 在另一个文件里用）
 var _ = prompt.ModeInject
+
+
+// stripEffort 从请求体里删掉思考档位（reasoning_effort 与 reasoning.effort）。
+//
+// 用于「降级换模型」：原模型的档位不一定被新模型支持，上游会直接报
+// 11150 the reasoning effort value is not supported by the current model。
+// 换模型时清掉，让上游按新模型的默认档位走；换号不换模型时不动它。
+func stripEffort(body []byte) ([]byte, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		return body, err
+	}
+	changed := false
+	if _, ok := m["reasoning_effort"]; ok {
+		delete(m, "reasoning_effort")
+		changed = true
+	}
+	if raw, ok := m["reasoning"]; ok {
+		var r map[string]json.RawMessage
+		if json.Unmarshal(raw, &r) == nil {
+			if _, has := r["effort"]; has {
+				delete(r, "effort")
+				if len(r) == 0 {
+					delete(m, "reasoning")
+				} else {
+					buf, _ := json.Marshal(r)
+					m["reasoning"] = buf
+				}
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return body, nil
+	}
+	return json.Marshal(m)
+}

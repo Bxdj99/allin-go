@@ -843,8 +843,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					if nb3, e3 := workbuddy.ForceStream(stepBody); e3 == nil {
 						stepBody = nb3
 					}
-				}
-				if nb4, e4 := applyEffortToBody(stepBody, resolveEffort(cfg, effortSuffix, reqFields), upstreamProto == protocolAnthropic); e4 == nil {
+					// 降级换了模型：原模型的思考档位不一定被新模型支持（上游 11150），
+					// 清掉让新模型按自己的默认档位走。只在换模型时做，换号不换模型不动。
+					if nbEffort, eEffort := stripEffort(stepBody); eEffort == nil {
+						stepBody = nbEffort
+					}
+				} else if nb4, e4 := applyEffortToBody(stepBody, resolveEffort(cfg, effortSuffix, reqFields), upstreamProto == protocolAnthropic); e4 == nil {
 					stepBody = nb4
 				}
 				if upstreamProto == protocolOpenAI {
