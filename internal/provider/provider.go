@@ -70,6 +70,8 @@ func NormalizeKind(kind string) string {
 }
 
 // HTTPClient 是所有上游请求共用的客户端。
+// 注意：gateway 实际用的是这个 client（server.go 里 provider.HTTPClient.Do），
+// 不是各 provider 包自己的 HTTPClient。首字节超时必须设在这里才生效。
 var HTTPClient = &http.Client{
 	Timeout: 0, // 流式响应不能设总超时，靠 Transport 的连接级超时兜底
 	Transport: &http.Transport{
@@ -79,6 +81,9 @@ var HTTPClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
+		// 首字节（响应头）硬上限：6 秒不吐首字节就判渠道已坏，
+		// 立刻失败换下一个目标。要「马上反应」就靠这一行。
+		ResponseHeaderTimeout: 6 * time.Second,
 		ForceAttemptHTTP2:     true,
 	},
 }
@@ -123,9 +128,11 @@ func init() {
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
-		// 聊天 SSE 首字节前的硬上限。观测到慢模型冷启动最坏 16s，取 60s 留余量；
-		// 同时把「半死连接卡死」从 2 分钟压到 1 分钟，配合 3 次换号最坏 3 分钟。
-		ResponseHeaderTimeout: 60 * time.Second,
+		// 聊天 SSE 首字节前的硬上限，取 6s：要求「马上反应」——
+		// 6 秒还没吐首字节，就判该渠道已坏，立刻换下一个目标。
+		// 代价是极慢冷启动（实测最坏 16s）会被误杀，但走主备链换个快的渠道
+		// 总体比干等 16~60 秒划算。要放宽只改这一行。
+		ResponseHeaderTimeout: 6 * time.Second,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   8,
 		ForceAttemptHTTP2:     true,

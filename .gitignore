@@ -27,3 +27,6 @@
 # 只通过 GitHub Release 资产分发，不进仓库。
 /module/bin/allin
 /AllIn-Go.zip
+
+# 运行时统计（每个请求都会变，不入库）
+/internal/gateway/quality-stats.json

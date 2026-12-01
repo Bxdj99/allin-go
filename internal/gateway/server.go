@@ -809,10 +809,39 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 否则正文里文本形式的工具调用会被当成普通文字。工具表从送给上游的那份请求体里取。
 	// （工具表在下面每个降级步骤里按 stepBody 现算，见 relayTrae 调用处）
 
-	// 三层降级：同模型换号 → 同供应商换模型 → 放弃
-	chain := fallback.Chain(cfg, p, realModel)
+	// 三层降级：同模型换号 → 同供应商换模型 → 下一个供应商（group）
+	//
+	// 2026-12-01 修：group 的主备链之前根本没生效。原实现只取
+	// groupTargets[0] 解析出 p，然后 fallback.Chain(cfg, p, realModel)
+	// 只展开了「这一个供应商」的模型列表 —— group 里后面的候选
+	// （raccoon / workbuddy）永远不会被尝试，主备只是摆设。
+	// 现在 group 场景直接按 groupTargets 的顺序展开成跨供应商链，
+	// 某个渠道失败 continue 到下一个元素，就是换到下一个渠道。
+	var chain []fallback.Step
+	if groupID != "" && len(groupTargets) > 1 {
+		seenStep := map[string]bool{}
+		for _, t := range groupTargets {
+			sp2, _, m2, e2 := provider.Resolve(cfg, t)
+			if e2 != nil || sp2 == nil || m2 == "" {
+				continue
+			}
+			k2 := sp2.ID + "\x00" + m2
+			if seenStep[k2] {
+				continue
+			}
+			seenStep[k2] = true
+			chain = append(chain, fallback.Step{ProviderID: sp2.ID, Provider: sp2, Model: m2})
+		}
+	}
+	if len(chain) == 0 {
+		chain = fallback.Chain(cfg, p, realModel)
+	}
 	modelFallback := true
 	var lastErrMsg string
+	// 同一供应商在网络层已经失败（首字节超时/连不上）时，不再浪费预算试它的
+	// 其它模型：loomy 这种整条渠道挂掉的情况，9 个模型各等 6 秒就是 54 秒，
+	// 用户要的是「马上反应」，所以直接跳到下一个供应商。
+	skipProvider := map[string]bool{}
 
 	for _, step := range chain {
 		if !modelFallback {
@@ -822,9 +851,22 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		if sp == nil {
 			continue
 		}
+		if skipProvider[sp.ID] {
+			continue
+		}
+		// 跨渠道降级时，每个 step 的协议类型可能不同（loomy→raccoon→workbuddy）。
+		// 之前这里统一用外层初始渠道的 kind，导致：
+		//   - baseUrl 为空的 raccoon 被套上 loomy 的默认域名；
+		//   - workbuddy 被按 OpenAI 的 /chat/completions 拼路径 → 404 Route Not Found。
+		// 所以每个 step 必须用「它自己的」kind。
+		stepKind := sp.Kind
+		if stepKind == "" {
+			stepKind = kind
+		}
+		stepKind = provider.NormalizeKind(stepKind)
 		stepBase := sp.BaseURL
 		if stepBase == "" {
-			stepBase = provider.DefaultBaseURL(kind)
+			stepBase = provider.DefaultBaseURL(stepKind)
 		}
 
 		// 换模型时要重新改写请求体（model 名不同）
@@ -839,7 +881,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				stepBody = nb
 				// Prepare 已在上面做过（工具名规范化等），这里只补与模型相关的那步。
 				// 重复 Prepare 会让工具名二次映射，破坏 tool_calls 与 tool 结果的对应。
-				if kind == provider.KindWorkBuddy {
+				if stepKind == provider.KindWorkBuddy {
 					if nb3, e3 := workbuddy.ForceStream(stepBody); e3 == nil {
 						stepBody = nb3
 					}
@@ -938,7 +980,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 注入 prompt_cache_key —— 省积分的关键一步。
 			// 实测不带它时上游无法复用前缀缓存，credit 约是带它的 17 倍。
 			// 用账号 uid 做隔离段，保证不会命中别的账号的缓存。
-			if kind == provider.KindWorkBuddy {
+			if stepKind == provider.KindWorkBuddy {
 				stepBody = workbuddy.InjectPromptCacheKey(stepBody, acct.UID, sessKey)
 			}
 
@@ -946,7 +988,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 变体规则实测：个人免费账号走 __dev，内部目录里也有 __max 的超大档。
 			// 这里按模型名推导，用户不用手工配。
 			extraHeaders := sp.Headers
-			if kind == provider.KindTrae {
+			if stepKind == provider.KindTrae {
 				mn := "qwen3.8-flash__dev"
 				if strings.Contains(step.Model, "claude") {
 					mn = step.Model + "__max"
@@ -965,12 +1007,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				extraHeaders["X-Allin-Model-Name"] = mn
 				_ = mn
 			}
-			upreq, err := provider.BuildRequest(kind, stepBase, apiPath, acct.Key(), acct, stepBody, extraHeaders)
+			upreq, err := provider.BuildRequest(stepKind, stepBase, apiPath, acct.Key(), acct, stepBody, extraHeaders)
 			if err != nil {
 				s.fail(w, http.StatusInternalServerError, "构造上游请求失败: "+err.Error())
 				return
 			}
-			if (head.Stream || kind == provider.KindWorkBuddy || kind == provider.KindTrae || kind == provider.KindOpenAI) && !needBridge {
+			if (head.Stream || stepKind == provider.KindWorkBuddy || stepKind == provider.KindTrae || stepKind == provider.KindOpenAI) && !needBridge {
 				upreq.Header.Set("Accept", "text/event-stream")
 			}
 			// 单次尝试窗口：取「单次预算」与「剩余总预算」里更小的那个。
@@ -1031,7 +1073,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 同 token、同请求头、同 IP，换成 Chrome/Android 指纹立刻 200。
 			// 详见 internal/provider/trae/fingerprint.go 的实测记录。
 			var resp *http.Response
-			if kind == provider.KindTrae {
+			if stepKind == provider.KindTrae {
 				resp, err = trae.DoFingerprinted(upreq, stepBody)
 			} else {
 				resp, err = provider.HTTPClient.Do(upreq)
@@ -1046,19 +1088,45 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				//   结果未知：请求可能已经执行，重放会重复扣费。
 				// 现在按「是不是超时」判定 sent：超时说明请求已经发出去
 				// 只是没等到响应，属于结果未知；连接被拒/解析失败则是没发出去。
-				sent := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+				// 首字节超时（ResponseHeaderTimeout）与「流到一半断了」是两回事：
+				//   - resp == nil：一个字节都没收到，上游根本没开始处理，换号是安全的；
+				//   - 此处只可能是「拿到响应头之前」失败，所以真正的结果未知是
+				//     「已经写了请求体、且连接被上游接受后长时间无响应」。
+				// Go 在这一层只给 context.DeadlineExceeded，无法区分两者，但
+				// ResponseHeaderTimeout 触发时连接确实被对端接受过，保守起见仍按
+				// 「结果未知」处理；区别在于——本轮不重放，但换下一个目标是被允许的，
+				// 因为换的目标是完全不同的上游，不会造成同一笔请求重复扣费。
+				hbTimeout := errors.Is(err, context.DeadlineExceeded)
+				sent := hbTimeout || errors.Is(err, context.Canceled)
 				failInfo := provider.ClassifyUpstreamFailure(sp.ID, 0, err.Error(), sent, false)
-				log.Printf("[FAIL] %s/%s kind=%s fallback=%v replay=%v err=%v",
+				log.Printf("[FAIL] %s/%s kind=%s fallback=%v replay=%v hb_timeout=%v err=%v",
 					sp.ID, acct.ID, failInfo.Kind, failInfo.Fallback,
-					failInfo.SameCredentialReplay, err)
+					failInfo.SameCredentialReplay, hbTimeout, err)
 
 				s.pool.Fail(sp.ID, acct.ID, 0, err.Error())
 				// 绑定的账号不可用了，解绑让下一轮重新选
 				s.pool.UnbindSession(sessKey)
 				lastErrMsg = err.Error()
 
-				// 结果未知时不换号重发：宁可让用户看到明确错误，
-				// 也不要重复扣一次费（上游注释原话：「结果未知一律不许重发」）。
+				// 路由组：网络层失败（尤其首字节超时）也要让这个目标休息，
+				// 否则每个请求都要重新撞一遍「一定超时」的渠道，白白吃掉整轮预算。
+				// 超时按 30 秒休息（与 5xx 一致），足够让上游抖过去又不至于永久拉黑。
+				if groupID != "" {
+					groupRestPut(groupID, step.ProviderID+"/"+step.Model, groupRestCooldown(0))
+					log.Printf("[GROUP] %s 目标 %q 休息（网络失败：%v）", groupID, step.Model, err)
+				}
+
+				// 首字节超时/网络层失败：这个供应商当前就是坏的，本轮不再试它的其它模型。
+				// 注意只在本轮请求内跳过（不写休息表长期生效），下一轮请求仍会重试它。
+				skipProvider[sp.ID] = true
+
+				// 首字节超时：上游一个字节都没给，换下一个目标（不同上游）不会重复扣费。
+				// 所以这里直接 continue，让主备链继续往下走，不再返回 504 干等。
+				if hbTimeout {
+					continue
+				}
+
+				// 其余「结果未知」仍按铁律处理：不换号重发，宁可报错也不重复扣费。
 				if !provider.ShouldFallback(failInfo) && sent {
 					s.fail(w, http.StatusGatewayTimeout,
 						"上游已接收请求但未在时限内返回（结果未知，为避免重复扣费不再自动重试）："+err.Error())
@@ -1113,7 +1181,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				//   - 只认 HTTP 400（其它 4xx 改请求体也不会过，重发是白烧额度）
 				//   - 命中 signature / redacted_thinking 这类保护性历史就放弃
 				//   - 只删「空且无签名」的 thinking 块，不再无差别清空思考内容
-				if kind == provider.KindWorkBuddy && signatureRetried < maxSignatureRetries {
+				if stepKind == provider.KindWorkBuddy && signatureRetried < maxSignatureRetries {
 					d := workbuddy.DecideSignatureRetry(resp.StatusCode, string(sniff), stepBody,
 						workbuddy.IsEnterpriseAccount(acct))
 					if d.Retry {
@@ -1138,7 +1206,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// 下个请求 groupOrder 会把它排到队尾，避免一直撞同一堵墙。
 				// 只登记「真拒绝」，网络层失败在上面已 continue，不进这里。
 				if groupID != "" && (resp.StatusCode >= 500 || resp.StatusCode == 429 || resp.StatusCode == 401) {
-					groupRestPut(groupID, step.Model, groupRestCooldown(resp.StatusCode))
+					// 键必须是完整的「供应商/模型」target（与 groupOrder 里
+					// groupResting(g.ID, t) 的 t 一致）。原来这里只存 step.Model，
+					// 而不带供应商前缀，于是休息表永远查不中，坏渠道每个请求都要重撞。
+					groupRestPut(groupID, step.ProviderID+"/"+step.Model, groupRestCooldown(resp.StatusCode))
 					log.Printf("[GROUP] %s 目标 %q 休息（status=%d）", groupID, step.Model, resp.StatusCode)
 				}
 
@@ -1154,7 +1225,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				//
 				// 必须放在 RetryForbidden 之前：这类拒绝同样带 retry:false，
 				// 但它属于「换个请求体就能过」，与「别重试」是两回事。
-				if kind == provider.KindWorkBuddy && refusalRetried < maxRefusalRetries &&
+				if stepKind == provider.KindWorkBuddy && refusalRetried < maxRefusalRetries &&
 					workbuddy.RefusalEligible(resp.StatusCode, string(sniff)) {
 					if fixed, why := tryFixRefusal(stepBody, resp.StatusCode, string(sniff)); fixed != nil {
 						resp.Body.Close()
@@ -1190,7 +1261,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// tool 配对结构都无关（配对 743 对零缺失，5 张图连发 5 次全过）。
 				// 这是上游的瞬态拒绝，所以正确做法是「原样重发」，
 				// 而不是改动请求 —— 改请求反而会引入新问题。
-				if kind == provider.KindWorkBuddy && fallback.IsTransientToolReject(string(sniff)) &&
+				if stepKind == provider.KindWorkBuddy && fallback.IsTransientToolReject(string(sniff)) &&
 					softRetries < maxSoftRetries {
 					resp.Body.Close()
 					softRetries++

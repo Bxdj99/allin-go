@@ -371,8 +371,13 @@ func groupRestCooldown(status int) time.Duration {
 	case status == 401:
 		return 10 * time.Minute
 	case status == 429:
-		return 60 * time.Second
+		// 429 是「暂时不给用」，但用户要的是马上反应：
+		// 休息 20 秒即可——足够让本轮请求走完，又不至于把它长期排除在候选外。
+		return 20 * time.Second
 	default:
-		return 30 * time.Second
+		// 网络失败（首字节超时等）：休息 8 秒就够。
+		// 目的是「让当前这一轮别再撞它」，而不是长期拉黑——
+		// 上游抽一下，8 秒后应该恢复正常竞争。
+		return 8 * time.Second
 	}
 }
