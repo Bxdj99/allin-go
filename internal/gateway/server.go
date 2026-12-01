@@ -169,6 +169,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/usage/providers", s.withAuth(s.handleUsageProviderStats))
 	s.mux.HandleFunc("/api/usage/hourly", s.withAuth(s.handleUsageHourly))
 	s.mux.HandleFunc("/api/usage/recent", s.withAuth(s.handleUsageRecent))
+	// 逐请求明细：每次请求一行，含估算积分消耗，用于对账。
+	s.mux.HandleFunc("/api/usage/requests", s.withAuth(s.handleRequestLog))
 	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
 	s.mux.HandleFunc("/api/auth/workbuddy/start", s.withAuth(s.handleWorkBuddyStart))
 	s.mux.HandleFunc("/api/auth/workbuddy/poll", s.withAuth(s.handleWorkBuddyPoll))
@@ -1168,6 +1170,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 同时写进环形缓冲，供面板「日志」页展示（受开关控制）。
 			upMs := time.Since(tTry).Milliseconds()
 			totalMs := time.Since(tReq).Milliseconds()
+			// 写进逐请求明细，面板上能看到「这次请求上游用了多久」。
+			uc.latencyMS = upMs
 			log.Printf("[TTFT] upstream=%dms attempt=%d acct=%s status=%d total=%dms",
 				upMs, attempt+1, acct.ID, resp.StatusCode, totalMs)
 			if cfg.Server.LogCaptureEnabled() {

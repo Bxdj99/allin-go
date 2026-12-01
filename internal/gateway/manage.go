@@ -218,6 +218,9 @@ func (s *Server) handleUsageReset(w http.ResponseWriter, r *http.Request) {
 	usageTable = map[string]*usageStat{}
 	usageDaily = map[string]map[string]*usageStat{}
 	usageMu.Unlock()
+	// 逐请求明细一起清掉：否则用户点了「清零」，
+	// 聚合数字归零但明细还挂着旧记录，看着像没清干净。
+	resetRequestLog()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

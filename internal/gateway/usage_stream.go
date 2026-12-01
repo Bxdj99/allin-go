@@ -338,6 +338,9 @@ type usageCtx struct {
 	// onCacheRate 把本次命中情况喂给账号池，供保底判断参考。
 	onCacheRate func(cacheRead, prompt int64, known bool)
 
+	// latencyMS 记录本次上游耗时，写进逐请求明细。
+	latencyMS int64
+
 	// onSpent 把本次估算的积分消耗喂给账号池，用于在两次余额轮询之间
 	// 维护一个「已花掉多少」的估计值。
 	//
@@ -348,21 +351,39 @@ type usageCtx struct {
 	onSpent func(credit float64)
 }
 
+// spentCredit 返回一次请求消耗的积分。
+//
+// 优先用上游返回的真实 credit；上游不给才按 token 估算。
+//
+// 2026-12-02 实测修正：此前源码注释写着「上游不返回 credit」，
+// 但抓到的真实 WorkBuddy 流里 usage.credit 一直是 0.02，
+// 连着 7 次请求全部稳定返回。所以真实值是可用的，估算只是兜底。
+//
+// 实测对照（同模型同长度，7 次请求）：
+//
+//	in=945~949 out=6~40  credit=0.0200 恒定
+//	按 token 反推：每千 token 约 0.0203 分
+//
+// 注意 credit 是「按次取整」的：in 从 945 涨到 949、out 从 6 涨到 40，
+// credit 都还是 0.02 —— 说明上游对短请求按最低档计费，
+// 此时用 token 估算反而会高估。这就是必须优先用真实值的原因。
+func spentCredit(u usageTokens) float64 {
+	if u.Credit > 0 {
+		return u.Credit
+	}
+	return estimateCreditSpent(u)
+}
+
 // estimateCreditSpent 把一次请求的 token 用量折算成积分消耗。
 //
-// 为什么需要估算：上游聊天响应不返回 credit 字段（源码里实测确认），
-// 余额只能靠后台轮询。而轮询在网络抖动时会整轮失败并进入退避，
-// 实测出现过 10:47 到 13:41（近 3 小时）没有任何新鲜余额。
-// 那段空窗里保底判断读的是冻住的旧值，门槛形同虚设。
+// 只在上游没给 credit 时用作兜底。系数来源：
 //
-// 系数来源（2026-12-02 用 account-usage.json 反推 11 个账号）：
+//	① 2026-12-02 抓到的真实 credit 反推：每千 token 约 0.0203 分
+//	② account-usage.json 反推 11 个账号：min 0.0114 / 中位 0.0276 / max 0.0583
 //
-//	每千 token 消耗积分：min 0.0114 / 中位 0.0276 / max 0.0583
-//
-// 差异达 5 倍，原因是 inTokens 含缓存命中部分，而命中部分几乎不计费。
-// 上游不报缓存字段，无法逐次区分，所以这里取偏保守的 0.03：
-// 宁可高估消耗、让保底提前生效，也不要低估导致余额被烧穿 ——
-// 前者最坏是多换一次号，后者是用户实际损失额度。
+// ① 是同一批请求的直接对照，更可信，所以取 0.02。
+// ② 的离散度大，是因为 inTokens 含缓存命中部分，而命中部分几乎不计费；
+// 上游不逐次报缓存量时无法区分，所以给一个居中的值即可。
 func estimateCreditSpent(u usageTokens) float64 {
 	total := u.In + u.Out
 	if total <= 0 {
@@ -371,9 +392,9 @@ func estimateCreditSpent(u usageTokens) float64 {
 	return float64(total) / 1000.0 * creditPerKToken
 }
 
-// creditPerKToken 是「每千 token 折算多少积分」的估算系数。
-// 见 estimateCreditSpent 的取值依据。
-const creditPerKToken = 0.03
+// creditPerKToken 是「每千 token 折算多少积分」的估算系数（仅兜底用）。
+// 取值依据见 estimateCreditSpent 的注释。
+const creditPerKToken = 0.02
 
 // usageFromSSEBytes 从一整段 SSE 文本里抽出 usage。
 //
@@ -461,15 +482,40 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 		}
 	}
 
+	// 本次消耗：优先上游真实 credit，没有才按 token 估算。
+	est := spentCredit(u)
+
 	// 把本次消耗折算成积分记进余额估算。
 	// 只在成功且真的产生了 token 时记：失败请求不扣额度。
-	if ok && c.onSpent != nil {
-		if credit := estimateCreditSpent(u); credit > 0 {
-			c.onSpent(credit)
-			// 常规观测：每请求一行，用于核对「估算消耗」与「余额下降」是否吻合。
-			log.Printf("[SPENT] acct=%s in=%d out=%d est=%.4f 分", c.accountID, u.In, u.Out, credit)
+	if ok && c.onSpent != nil && est > 0 {
+		c.onSpent(est)
+		// 常规观测：每请求一行，用于核对「估算消耗」与「余额下降」是否吻合。
+		log.Printf("[SPENT] acct=%s in=%d out=%d credit=%.4f 分%s", c.accountID, u.In, u.Out, est, creditSource(u))
+	}
+
+	// 逐请求明细：每次请求都记一行（含失败），方便一条条对账。
+	// 与上面的累计统计并存，两者用途不同：
+	//   累计 → 「这个号总共花了多少」
+	//   明细 → 「刚才那一次花了多少」
+	row := RequestLogRow{
+		Provider:  usageProvider,
+		Account:   c.accountID,
+		Model:     usageModel,
+		OK:        ok,
+		In:        u.In,
+		Out:       u.Out,
+		CacheRead: u.CacheRead,
+		Credit:    u.Credit,
+		EstCredit: round4(est),
+		LatencyMS: c.latencyMS,
+	}
+	if u.HasCacheInfo() {
+		row.CacheKnown = true
+		if rate, known := u.CacheHitRate(); known {
+			row.HitRate = round4(rate)
 		}
 	}
+	recordRequestLog(row)
 }
 
 // fail 记一次失败（没有 token）。providerID/model 传空则用默认值；传一个参数时两者都取默认。
@@ -523,4 +569,12 @@ func (s *sseInspector) toolProblem() string {
 		return "上游工具调用不完整（有调用缺函数名），客户端可能无法执行"
 	}
 	return ""
+}
+
+// creditSource 返回这次消耗数字的来源，供日志区分「真实」与「估算」。
+func creditSource(u usageTokens) string {
+	if u.Credit > 0 {
+		return ""
+	}
+	return "（估算）"
 }
