@@ -14,11 +14,23 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	// 内嵌 IANA 时区库。
+	//
+	// Android 上 Go 读不到系统时区：时区数据被打包在
+	// /apex/com.android.tzdata/etc/tz/tzdata（单一 tzdata 文件，Go 不认），
+	// /system/usr/share/zoneinfo 根本不存在，环境变量里也没有 TZ。
+	// 不内嵌的话 time.LoadLocation("Asia/Shanghai") 会失败，
+	// time.Now() 一律返回 UTC —— 实测导致 keepaliveHours=[22]
+	// 在本地 06:00 才触发，看起来像「Token 保活从未执行」。
+	_ "time/tzdata"
 
 	"allin/internal/config"
 	"allin/internal/gateway"
@@ -28,6 +40,11 @@ import (
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[allin] ")
+
+	// 时区必须在任何「按小时判断」的逻辑之前定好。
+	// 网关进程是 setuidgid 2000 起的，读不到 Android 的属性服务，
+	// 所以这里既读 TZ 环境变量，也自己从 getprop 兜底。
+	resolveLocalTimeZone()
 
 	defCfg := defaultConfigPath()
 	cfgPath := flag.String("config", defCfg, "配置文件路径")
@@ -104,6 +121,60 @@ func main() {
 		log.Printf("关闭时出错: %v", err)
 	}
 	log.Printf("已退出")
+}
+
+// resolveLocalTimeZone 把进程的本地时区对齐到手机系统时区。
+//
+// 背景（2026-12-02 实测）：
+//
+//	gateway.log 末行时间戳 2026/12/01 17:39:43，同一文件 mtime 是
+//	2026-12-02 01:39:43 +0800 —— 差整 8 小时。进程里 time.Now() 返回 UTC。
+//
+// 后果不是「日志时间不好看」这么轻：keepaliveHours=[22] 是按 time.Now().Hour()
+// 比的，UTC 22 点 = 本地 06:00，于是「每日 Token 保活」永远在凌晨跑，
+// 白天看日志一条都没有，现象就是「保活从未生效」。
+//
+// 三段兜底，任意一段成功就够：
+//  1. 环境变量 TZ（service.sh / guard.sh 里设了就用）
+//  2. 读 Android 属性 persist.sys.timezone（setprop 是全局的，2000 也能读）
+//  3. 都失败就用内置的 Asia/Shanghai
+//
+// 注意：这里改的是 time.Local，只在 main 启动最早期调用一次，
+// 之后所有 time.Now() 都带上正确时区。
+func resolveLocalTimeZone() {
+	cands := []string{}
+
+	if v := strings.TrimSpace(os.Getenv("TZ")); v != "" {
+		cands = append(cands, v)
+	}
+	// getprop 在 Android 上是 toybox 内置命令，任何 uid 都能读持久属性。
+	for _, cmd := range [][]string{
+		{"/system/bin/getprop", "persist.sys.timezone"},
+		{"getprop", "persist.sys.timezone"},
+	} {
+		out, err := exec.Command(cmd[0], cmd[1:]...).Output()
+		if err != nil {
+			continue
+		}
+		if v := strings.TrimSpace(string(out)); v != "" {
+			cands = append(cands, v)
+		}
+	}
+	cands = append(cands, "Asia/Shanghai")
+
+	var tried []string
+	for _, name := range cands {
+		loc, err := time.LoadLocation(name)
+		if err != nil || loc == nil {
+			tried = append(tried, name+"(不可用)")
+			continue
+		}
+		time.Local = loc
+		log.Printf("时区: %s（当前 %s）", name, time.Now().Format("2006-01-02 15:04:05 -0700"))
+		return
+	}
+	// 连内嵌 tzdata 都失败说明二进制没带 time/tzdata，只能留在 UTC。
+	log.Printf("警告: 时区解析全部失败（%v），保持 UTC；按小时触发的任务会偏移", tried)
 }
 
 // defaultConfigPath 优先用 KSU 模块目录，其次工作目录。

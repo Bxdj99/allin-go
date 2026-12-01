@@ -36,6 +36,11 @@ var (
 )
 
 // 退避阶梯：90s（正常）→ 3min → 6min → 12min → 24min（封顶）
+//
+// 2026-12-02 复核：封顶维持 24min 不动。
+// 退避期间余额虽然不可见，但 spentSinceSnap 已经按真实 token 补上了
+// 估算消耗，保底判断不再依赖新鲜快照。此时再缩短退避只会增加
+// 断网时的无效请求与耗电（历史实测：断网 8 小时产生 1189 条失败日志）。
 const creditsBackoffMax = 24 * time.Minute
 
 // nextRefreshDelay 根据连续失败次数算下一轮该等多久。
@@ -57,7 +62,14 @@ func nextRefreshDelay() time.Duration {
 }
 
 // creditsRefreshTimeout 是一次全量刷新的总超时。
-const creditsRefreshTimeout = 60 * time.Second
+//
+// 2026-12-02 从 60s 放宽到 180s：
+// 单次额度请求在网络差时是「http2: timeout awaiting response headers」，
+// 实测 10:47 那一轮 11 个账号全部超时。60s 的总超时会让后面几个账号
+// 连发都没发出去就整轮结束，于是「一个都没成功」→ 触发退避 →
+// 下一次成功刷新拖到 13:41，中间近 3 小时余额是冻住的。
+// 期间保底判断读旧值，门槛形同虚设，这才是「严格保底照样烧穿」的根因。
+const creditsRefreshTimeout = 180 * time.Second
 
 // startCreditsRefresher 定期拉取 WorkBuddy 账号积分并写入账号池。
 //

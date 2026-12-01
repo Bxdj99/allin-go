@@ -113,9 +113,18 @@ func cacheReadFrom(u map[string]json.RawMessage) (int64, bool) {
 	}
 	pd := cacheSub(u, "prompt_tokens_details")
 	id := cacheSub(u, "input_tokens_details")
+	// 2026-12-02 实测补：WorkBuddy 把 cached_tokens 放在
+	// completion_tokens_details 里（不是 prompt_tokens_details）。
+	// 抓到的真实帧：
+	//   "completion_tokens_details":{"cached_tokens":0,...}
+	// 之前没认这个位置，导致 WorkBuddy 的缓存命中**永远是「未知」**，
+	// [CACHE] 日志一条都不打，面板上命中率一直是「—」，
+	// 连带「缓存保护」对 WorkBuddy 完全失效。
+	cd := cacheSub(u, "completion_tokens_details")
 	return cachePrefer(
 		cc(pd, "cached_tokens"),
 		cc(id, "cached_tokens"),
+		cc(cd, "cached_tokens"),
 		cc(u, "prompt_cache_hit_tokens"),
 		cc(u, "cached_tokens"),
 		cc(u, "num_cached_tokens"),

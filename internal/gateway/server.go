@@ -975,6 +975,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			uc.onCacheRate = func(cacheRead, prompt int64, known bool) {
 				s.pool.RecordCacheRate(provID, acctID, cacheRead, prompt, known)
 			}
+			// 消耗回写：在两次余额轮询之间维护「已花掉多少」的估计值，
+			// 让保底判断不至于拿着几小时前的旧余额做决定。
+			uc.onSpent = func(credit float64) {
+				s.pool.AddSpent(provID, acctID, credit)
+			}
 			prevRelease = func(float64) { loadOnce.Do(func() { releaseLoad(0) }) }
 
 			// 注入 prompt_cache_key —— 省积分的关键一步。
@@ -1511,7 +1516,19 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		s.fail(w, http.StatusBadGateway, "读取上游响应失败: "+err.Error())
 		return
 	}
-	u := usageFromJSON(raw)
+	// 非流式客户端 + 上游却回了 SSE 的情况：WorkBuddy 只接受流式，
+	// 网关把客户端的 stream:false 转成上游 stream:true（ForceStream）。
+	// 此时 raw 是一整段 SSE 文本，拿它喂 usageFromJSON 必然解析失败，
+	// 结果就是「请求成功但 token 记 0」——
+	// 表现为 [CACHE]/[SPENT] 一条日志都不打、账号用量里 inTokens 不涨、
+	// 保底估算完全失效。2026-12-02 实测确认。
+	//
+	// 所以先按 SSE 扫一遍，抽到 usage 就用它；扫不到再退回 JSON 解析
+	// （真正的非流式上游走后者）。
+	u := usageFromSSEBytes(raw)
+	if u.empty() {
+		u = usageFromJSON(raw)
+	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if !needBridge {
 		uc.record(providerID, model, ok, u)

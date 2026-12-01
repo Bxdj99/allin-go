@@ -337,6 +337,61 @@ type usageCtx struct {
 
 	// onCacheRate 把本次命中情况喂给账号池，供保底判断参考。
 	onCacheRate func(cacheRead, prompt int64, known bool)
+
+	// onSpent 把本次估算的积分消耗喂给账号池，用于在两次余额轮询之间
+	// 维护一个「已花掉多少」的估计值。
+	//
+	// 为什么需要：上游聊天响应不返回 credit 字段（实测确认），
+	// 余额只能靠后台轮询拿，而轮询串行且会超时，实测出现过 3 小时
+	// 没有新余额的空窗。那段时间保底判断读的是冻住的旧值，
+	// 于是「门槛 50」在十几次请求内就被烧穿。
+	onSpent func(credit float64)
+}
+
+// estimateCreditSpent 把一次请求的 token 用量折算成积分消耗。
+//
+// 为什么需要估算：上游聊天响应不返回 credit 字段（源码里实测确认），
+// 余额只能靠后台轮询。而轮询在网络抖动时会整轮失败并进入退避，
+// 实测出现过 10:47 到 13:41（近 3 小时）没有任何新鲜余额。
+// 那段空窗里保底判断读的是冻住的旧值，门槛形同虚设。
+//
+// 系数来源（2026-12-02 用 account-usage.json 反推 11 个账号）：
+//
+//	每千 token 消耗积分：min 0.0114 / 中位 0.0276 / max 0.0583
+//
+// 差异达 5 倍，原因是 inTokens 含缓存命中部分，而命中部分几乎不计费。
+// 上游不报缓存字段，无法逐次区分，所以这里取偏保守的 0.03：
+// 宁可高估消耗、让保底提前生效，也不要低估导致余额被烧穿 ——
+// 前者最坏是多换一次号，后者是用户实际损失额度。
+func estimateCreditSpent(u usageTokens) float64 {
+	total := u.In + u.Out
+	if total <= 0 {
+		return 0
+	}
+	return float64(total) / 1000.0 * creditPerKToken
+}
+
+// creditPerKToken 是「每千 token 折算多少积分」的估算系数。
+// 见 estimateCreditSpent 的取值依据。
+const creditPerKToken = 0.03
+
+// usageFromSSEBytes 从一整段 SSE 文本里抽出 usage。
+//
+// 用在「非流式客户端、上游却回 SSE」的路径上（WorkBuddy 强制流式）。
+// 直接对整段字节跑一遍 sseInspector，与流式路径共用同一套帧切分逻辑，
+// 避免两处各写一份解析、日后改一处漏一处。
+func usageFromSSEBytes(raw []byte) usageTokens {
+	if len(raw) == 0 {
+		return usageTokens{}
+	}
+	// 快速排除：真正的 JSON 响应体开头就是 '{'，没有 "data:" 前缀，
+	// 这类交给 usageFromJSON，不必扫帧。
+	if raw[0] == '{' {
+		return usageTokens{}
+	}
+	insp := &sseInspector{}
+	insp.feed(raw)
+	return insp.result()
 }
 
 // newUsageCtx 为一条客户端请求建记账上下文。
@@ -403,6 +458,16 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 			c.onLoad(float64(u.In + u.Out))
 		} else {
 			c.onLoad(0)
+		}
+	}
+
+	// 把本次消耗折算成积分记进余额估算。
+	// 只在成功且真的产生了 token 时记：失败请求不扣额度。
+	if ok && c.onSpent != nil {
+		if credit := estimateCreditSpent(u); credit > 0 {
+			c.onSpent(credit)
+			// 常规观测：每请求一行，用于核对「估算消耗」与「余额下降」是否吻合。
+			log.Printf("[SPENT] acct=%s in=%d out=%d est=%.4f 分", c.accountID, u.In, u.Out, credit)
 		}
 	}
 }

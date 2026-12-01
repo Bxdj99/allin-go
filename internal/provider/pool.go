@@ -59,6 +59,22 @@ type acctState struct {
 	remaining   float64   // 当前可用余额
 	creditTotal float64   // 当前周期总额度，用于算余额比例
 	resetAt     time.Time // 最近一次额度重置/到期时间，零值表示未知
+
+	// spentSinceSnap 是「快照之后又花掉多少」的估算值（单位与 remaining 一致）。
+	//
+	// 为什么必须有它（2026-12-02 实测）：
+	// 余额只能靠后台轮询拿，而轮询是串行的 —— 10 个账号逐个查，
+	// 单次 http2 超时就是 10 秒，一轮下来 100 秒以上。实测 10:47 之后
+	// 下一次成功刷新到了 13:41，中间 3 小时没有任何新鲜余额。
+	//
+	// 这段时间里 remaining 是个冻住的旧数，保底判断等于拿过期地图导航：
+	// 用户看到「余额 105，门槛 50」以为还能跑，实际十几次请求
+	// （实测单次 10~20 分）就把 105 烧穿，然后一口气撞到 0。
+	// 这就是「严格保底照样用完积分」的真相 —— 门槛是对的，账是旧的。
+	//
+	// 所以每次请求结束按 token 估算消耗累加到这里，判断时用
+	// remaining - spentSinceSnap。新快照一到就清零（快照已含这段消耗）。
+	spentSinceSnap float64
 }
 
 // CreditsFloor 是「余额还够用」的下限。低于它的账号不会被优先派活，
@@ -180,8 +196,9 @@ func (p *Pool) accountBelowReserve(st *acctState, now time.Time) bool {
 		}
 		return p.reserveIsStrict()
 	}
-	// 与 shouldSwitchAway 保持一致：<= 门槛就算不足。
-	return st.remaining <= p.creditFloor()
+	// 与 shouldSwitchAway 保持一致：<= 门槛就算不足，
+	// 且同样用扣减估算消耗后的余额。
+	return p.effRemainingLocked(st) <= p.creditFloor()
 }
 
 // creditUnknown 判断余额快照是否「过期或不存在」。
@@ -217,7 +234,10 @@ func (p *Pool) shouldSwitchAway(st *acctState, now time.Time) bool {
 	// 用 <= 而不是 <：用户明确要求「到 5 及以下就换号，别烧到 0」。
 	// 门槛 5 时，余额正好 5 也视为该换 —— 留一次请求的余量，
 	// 避免「这次刚好用完最后一次额度」再报错。
-	return st.remaining <= p.creditFloor()
+	//
+	// 比的是「扣掉本快照之后估算消耗」的余额，不是冻住的旧快照值：
+	// 轮询最长几小时才更新一次，用旧值判断等于拿过期地图导航。
+	return p.effRemainingLocked(st) <= p.creditFloor()
 }
 
 // creditFloor 返回当前生效的余额下限：
@@ -375,7 +395,7 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 			rate, known := p.CacheHealth(prov.ID, aid)
 			if !strictNow && p.cacheProtectOn() && known && rate >= p.cacheKeepRateValue() {
 				log.Printf("[RESERVE] %s 余额 %.0f 低于门槛 %.0f，但缓存命中 %.0f%%，继续用（换号会丢缓存）",
-					aid, st.remaining, p.creditFloor(), rate*100)
+					aid, p.effRemainingLocked(st), p.creditFloor(), rate*100)
 				// 保持可用：不换号，继续沿用。下面走和正常路径一样的收尾。
 				if st == nil {
 					st = &acctState{}
@@ -392,12 +412,12 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 					log.Printf("[RESERVE] %s 余额未知，严格模式强制换号（忽略缓存保护）", aid)
 				} else {
 					log.Printf("[RESERVE] %s 余额 %.0f 低于门槛 %.0f，严格模式强制换号（忽略缓存保护）",
-						aid, st.remaining, p.creditFloor())
+						aid, p.effRemainingLocked(st), p.creditFloor())
 				}
 			} else if p.creditUnknown(st, now) {
 				log.Printf("[RESERVE] %s 余额快照过期，解绑换号", aid)
 			} else {
-				log.Printf("[RESERVE] %s 余额 %.0f 低于门槛 %.0f，解绑换号", aid, st.remaining, p.creditFloor())
+				log.Printf("[RESERVE] %s 余额 %.0f 低于门槛 %.0f，解绑换号", aid, p.effRemainingLocked(st), p.creditFloor())
 			}
 			return nil, false
 		}
@@ -606,7 +626,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		//
 		// 只在这个账号**确实有读数且低于门槛**时剔除；
 		// 余额未知交给严格模式决定（非严格视为可用，避免「全部不可用」）。
-		if st != nil && !p.creditUnknown(st, now) && st.remaining <= p.creditFloor() {
+		if st != nil && !p.creditUnknown(st, now) && p.effRemainingLocked(st) <= p.creditFloor() {
 			if lowFallback == nil {
 				lowFallback, lowFallbackState = a, st
 			}
@@ -675,7 +695,8 @@ func creditsReady(st *acctState, now time.Time, floor float64) bool {
 	if now.Sub(st.creditsAt) > creditsStale {
 		return false
 	}
-	return st.remaining >= floor
+	// 用扣减估算消耗后的余额：排序时也不能拿冻住的旧值。
+	return effRemaining(st) >= floor
 }
 
 // creditPct 返回账号剩余额度比例（0~1）。无数据时返回 2（排后面）。
@@ -683,7 +704,7 @@ func creditPct(st *acctState) float64 {
 	if st == nil || st.creditTotal <= 0 {
 		return 2
 	}
-	return st.remaining / st.creditTotal
+	return effRemaining(st) / st.creditTotal
 }
 
 // isThroughputWindow 判断一个额度窗口是不是「吞吐窗口」而不是会过期的积分。
@@ -756,6 +777,10 @@ func (p *Pool) SetCreditsFull(pid, aid string, remaining, total float64, resetAt
 	st.creditsAt = time.Now()
 	// 能写进来就说明这家支持查询余额
 	st.creditsSupported = true
+	// 新快照已经包含了此前所有消耗，估算值必须清零。
+	// 不清的话会「重复扣减」：真实余额 70 再减掉已花掉的 30，算成 40，
+	// 于是账号被过早判为余额不足、无谓地换号丢缓存。
+	st.spentSinceSnap = 0
 }
 
 // SetAllowance 保存账号的完整额度快照（窗口明细），供面板展示。
@@ -931,7 +956,14 @@ func (p *Pool) Snapshot() []map[string]any {
 			row["needRelogin"] = true
 		}
 		if !st.creditsAt.IsZero() {
-			row["creditsRemaining"] = st.remaining
+			// creditsRemaining 报「扣掉估算消耗后」的有效余额 ——
+			// 面板要显示的是「现在还能花多少」，不是几小时前的快照值。
+			// 快照原值与估算消耗分开给出，便于判断数字为什么和上游对不上。
+			row["creditsRemaining"] = effRemaining(st)
+			row["creditsSnapshot"] = st.remaining
+			if st.spentSinceSnap > 0 {
+				row["creditsSpentSinceSnap"] = st.spentSinceSnap
+			}
 			row["creditsAgeSec"] = int64(now.Sub(st.creditsAt).Seconds())
 			row["creditsReady"] = creditsReady(st, now, p.creditFloor())
 			if !st.resetAt.IsZero() {
@@ -997,7 +1029,7 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		// 会话一旦开头绑在低余额号上，中途换号就得重建缓存。
 		if minC := p.sessionCreditsValue(); minC > 0 {
 			st := p.state[key(prov.ID, a.ID)]
-			if st != nil && !p.creditUnknown(st, now) && st.remaining < minC {
+			if st != nil && !p.creditUnknown(st, now) && p.effRemainingLocked(st) < minC {
 				continue
 			}
 		}
@@ -1048,6 +1080,72 @@ func (p *Pool) NeedRelogin(pid, aid string) bool {
 
 // LastRemaining 返回该账号上一次快照里的余额。
 // ok=false 表示还没有过快照，调用方不该用它算差值。
+// effRemaining 是包级版本的「扣减后余额」，给不持有 p.mu 的纯函数用
+// （creditsReady / creditPct 只读单个 st，不涉及其它账号，无需锁）。
+func effRemaining(st *acctState) float64 {
+	if st == nil {
+		return 0
+	}
+	v := st.remaining - st.spentSinceSnap
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// effRemainingLocked 返回扣掉估算消耗后的余额。调用方必须已持有 p.mu。
+//
+// 抽出来是为了让三处保底判断（shouldSwitchAway / accountBelowReserve /
+// pickRanked 的候选剔除）用完全相同的口径 —— 之前它们各自读 st.remaining，
+// 改一处漏两处就会出现「某个路径还在用枯号」。
+func (p *Pool) effRemainingLocked(st *acctState) float64 {
+	if st == nil {
+		return 0
+	}
+	v := st.remaining - st.spentSinceSnap
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// AddSpent 记录「快照之后又花掉多少」，供保底判断扣减。
+//
+// 由请求收尾处调用（拿到真实 token 数之后）。单位与 remaining 一致。
+// 只累加正数：token 数为 0 的失败请求不该影响余额估算。
+func (p *Pool) AddSpent(pid, aid string, amount float64) {
+	if amount <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.creditsAt.IsZero() {
+		// 没有基准快照就没法扣减 —— 记了也无从比较，直接忽略。
+		return
+	}
+	st.spentSinceSnap += amount
+}
+
+// EffectiveRemaining 返回「扣掉本快照之后的估算消耗」的可用余额。
+//
+// 这是保底判断该用的数，而不是裸的 st.remaining：
+// 后台轮询最长可能几小时才拿到新余额，期间 remaining 是冻住的旧数，
+// 用它做判断会让「门槛 50」在十几次请求内被烧穿。
+func (p *Pool) EffectiveRemaining(pid, aid string) (float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.creditsAt.IsZero() {
+		return 0, false
+	}
+	v := st.remaining - st.spentSinceSnap
+	if v < 0 {
+		v = 0
+	}
+	return v, true
+}
+
 func (p *Pool) LastRemaining(pid, aid string) (float64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

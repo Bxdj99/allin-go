@@ -63,10 +63,13 @@ func (p *Pool) strictAdmit(st *acctState, now time.Time) (bool, string) {
 	if p.creditUnknown(st, now) {
 		return false, "余额未知（快照过期或缺失）"
 	}
-	if floor := p.creditFloor(); st.remaining <= floor {
+	// 用扣掉本快照之后估算消耗的余额，与 shouldSwitchAway / pickRanked 同口径。
+	// 读裸 st.remaining 会让「轮询几小时没更新」期间的门槛判断失效。
+	eff := p.effRemainingLocked(st)
+	if floor := p.creditFloor(); eff <= floor {
 		return false, "余额低于保底"
 	}
-	if min := p.sessionCreditsValue(); min > 0 && st.remaining < min {
+	if min := p.sessionCreditsValue(); min > 0 && eff < min {
 		return false, "余额低于会话门槛"
 	}
 	return true, ""
@@ -76,7 +79,7 @@ func (p *Pool) strictAdmit(st *acctState, now time.Time) (bool, string) {
 func (p *Pool) strictRejectReason(aid string, st *acctState, why string) string {
 	bal := "未知"
 	if st != nil && !st.creditsAt.IsZero() {
-		bal = formatCredits(st.remaining)
+		bal = formatCredits(p.effRemainingLocked(st))
 	}
 	return aid + " 余额 " + bal + "，" + why +
 		"（保底 " + formatCredits(p.creditFloor()) +
