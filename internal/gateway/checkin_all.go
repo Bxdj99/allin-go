@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"allin/internal/config"
 	"allin/internal/provider"
 )
 
@@ -108,6 +109,105 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": rows})
+}
+
+// checkinKeyFor 把供应商归一成 provider.CheckinKinds() 里的键。
+//
+// 三层尝试：kind → canonical(ID) → 原样 ID。少一层就会漏掉
+// minimax / trae / qoder 这类「ID 与 canonical 名不一致」的家。
+func checkinKeyFor(p *config.Provider) string {
+	if p == nil {
+		return ""
+	}
+	for _, cand := range []string{p.Kind, CanonicalProviderID(p.ID), p.ID} {
+		if cand == "" {
+			continue
+		}
+		if k := provider.CheckinKindOf(cand); k != "" {
+			return k
+		}
+	}
+	return ""
+}
+
+// handleCheckinStatus 返回全供应商签到状态汇总。
+//
+// 以前这里是空实现（/api/checkin/status 直接落到单账号查询，不带参就 400），
+// 面板只能从「额度」那张卡片顺带看签到，结果就是：
+// 不支持额度接口的家 / 还没登录的家，在任务页里根本看不到签到条目。
+//
+// 现在固定按「所有支持签到的供应商」出清单，没配置的家也列出来（configured=false），
+// 用户新登录一家之后刷新一下就能在那儿看到它并直接签到。
+func (s *Server) handleCheckinStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 GET"})
+		return
+	}
+	cfg := s.store.Snapshot()
+	today := time.Now().Format("2006-01-02")
+
+	type accRow struct {
+		AccountID string `json:"accountId"`
+		Enabled   bool   `json:"enabled"`
+		Date      string `json:"date,omitempty"`
+		Outcome   string `json:"outcome,omitempty"`
+		Credit    int    `json:"credit,omitempty"`
+		Today     bool   `json:"today"`
+		Done      bool   `json:"done"`
+	}
+	type provRow struct {
+		Provider   string   `json:"provider"`
+		Name       string   `json:"name,omitempty"`
+		Configured bool     `json:"configured"`
+		AccountNum int      `json:"accountCount"`
+		Accounts   []accRow `json:"accounts"`
+	}
+
+	doneOutcome := func(o string) bool {
+		switch provider.CheckinOutcome(o) {
+		case provider.CheckinClaimed, provider.CheckinDone, provider.CheckinRefreshed:
+			return true
+		}
+		return false
+	}
+
+	rows := make([]provRow, 0, len(cfg.Providers)+8)
+	seen := map[string]bool{}
+	for _, p := range cfg.Providers {
+		if p == nil {
+			continue
+		}
+		key := checkinKeyFor(p)
+		if key == "" {
+			continue
+		}
+		row := provRow{Provider: p.ID, Name: p.Name, Configured: true, Accounts: []accRow{}}
+		if row.Name == "" {
+			row.Name = key
+		}
+		seen[key] = true
+		for _, a := range p.Accounts {
+			if a == nil {
+				continue
+			}
+			ar := accRow{AccountID: a.ID, Enabled: a.IsEnabled(), Date: a.CheckinDate,
+				Outcome: a.CheckinOutcome, Credit: a.CheckinCredit}
+			ar.Today = a.CheckinDate == today
+			ar.Done = ar.Today && doneOutcome(a.CheckinOutcome)
+			row.Accounts = append(row.Accounts, ar)
+		}
+		row.AccountNum = len(row.Accounts)
+		rows = append(rows, row)
+	}
+	// 支持签到但配置里还没有的家：也列出来，面板显示「未登录」
+	for _, k := range provider.CheckinKinds() {
+		if seen[k] {
+			continue
+		}
+		rows = append(rows, provRow{Provider: k, Name: k, Configured: false, Accounts: []accRow{}})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "date": today, "providers": rows})
 }
 
 // checkinDoneToday 判断账号今天是否已经签到成功。

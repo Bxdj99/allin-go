@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -78,7 +79,37 @@ var checkinSupported = map[string]bool{
 
 // SupportsCheckin 判断这家是否有签到接口。
 func SupportsCheckin(kind string) bool {
-	return checkinSupported[NormalizeKind(kind)] || checkinSupported[kind]
+	return CheckinKindOf(kind) != ""
+}
+
+// CheckinKindOf 把任意别名归一成 checkinSupported 里的键。
+//
+// 面板要按「支持签到的家」列清单（包括还没登录的），必须有一个稳定的键可比对，
+// 否则 minimax / trae / qoder 这些 ID 与 canonical 名不一致的会被漏掉。
+func CheckinKindOf(kind string) string {
+	if kind == "" {
+		return ""
+	}
+	if k := NormalizeKind(kind); k != "" && checkinSupported[k] {
+		return k
+	}
+	if checkinSupported[kind] {
+		return kind
+	}
+	return ""
+}
+
+// CheckinKinds 返回所有接了签到的 canonical 供应商名（已排序）。
+//
+// 用途：面板「全供应商签到」要能列出「支持签到但还没登录」的家，
+// 光看配置里有什么是不够的 —— 用户新登录一家后清单不该变样。
+func CheckinKinds() []string {
+	out := make([]string, 0, len(checkinSupported))
+	for k := range checkinSupported {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Checkin 对一个账号执行签到。

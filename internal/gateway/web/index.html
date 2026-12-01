@@ -340,6 +340,20 @@
   </div>
 
   <div class="card">
+    <h2>全供应商签到 <span class="dim" id="ckAllHead"></span></h2>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn primary" id="btnCkAllRun">立即签到（全部供应商）</button>
+      <button class="btn" id="btnCkAllRefresh">刷新签到状态</button>
+    </div>
+    <div class="hint" style="margin-top:0">
+      覆盖 7 家：WorkBuddy / MiniMax / 小浣熊 / Loomy / Trae / ZCode / Qoder。
+      没登录的家也会列出来（显示「未登录」），登录完回来点「刷新签到状态」就能直接看到并签到。
+      自动签到由后台守护进程按上面的执行小时跑，面板关掉也照样跑。
+    </div>
+    <div id="ckAllBox" style="margin-top:10px"><span class="dim">点「刷新签到状态」看每家的今日状态</span></div>
+  </div>
+
+  <div class="card">
     <h2>WorkBuddy 积分明细</h2>
     <details class="fold">
       <summary>
@@ -4285,6 +4299,67 @@ async function finishLoginNow() {
   }
 }
 
+/* ---------- 登录流持久化（解决「跳浏览器后浮条没了」） ----------
+ *
+ * 症状：点授权链接，手机浏览器跳到外部页面，回来时面板已经是一张新页面，
+ * S.poll 是内存态，一重载就全丢 —— 右上角「登录中」浮条消失，flowBox 也空了。
+ * 但服务端的登录流还在（flowId 有效期内可查），于是用户只能重新发起。
+ *
+ * 做法：把 {kind, flowId, deadlineAt} 落到 localStorage，页面一加载就接回来，
+ * 浮条继续显示「还在等授权」，点「完成并返回」照样能查。
+ */
+const PENDING_LOGIN_KEY = 'allin.pendingLogin.v1';
+
+function savePendingLogin(kind, start, deadlineAt) {
+  try {
+    if (!kind || !start || !start.flowId) return;
+    localStorage.setItem(PENDING_LOGIN_KEY, JSON.stringify({
+      kind: kind,
+      start: start,
+      deadlineAt: deadlineAt,
+      startedAt: S.poll.startedAt || Date.now(),
+      boxId: S.poll.boxId || 'flowBox',
+      label: authLabel(kind),
+      savedAt: Date.now(),
+    }));
+  } catch (e) { /* 隐私模式禁用 localStorage 就算了，不影响登录本身 */ }
+}
+
+function readPendingLogin() {
+  try {
+    const raw = localStorage.getItem(PENDING_LOGIN_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    if (!d || !d.kind || !d.start || !d.start.flowId) return null;
+    if (!d.deadlineAt || d.deadlineAt < Date.now()) { clearPendingLogin(); return null; }
+    return d;
+  } catch (e) { return null; }
+}
+
+function clearPendingLogin() {
+  try { localStorage.removeItem(PENDING_LOGIN_KEY); } catch (e) { /* 忽略 */ }
+}
+
+// 页面加载 / 从浏览器切回来时调用：把上次没完成的登录流接上。
+function restorePendingLogin() {
+  const p = readPendingLogin();
+  if (!p) return false;
+  S.poll.kind = p.kind;
+  S.poll.start = p.start;
+  S.poll.startedAt = p.startedAt || Date.now();
+  S.poll.deadlineAt = p.deadlineAt;
+  S.poll.boxId = p.boxId || 'flowBox';
+  const label = p.label || authLabel(p.kind);
+  showLoginFloat(label);
+  const t = el('loginFloatText');
+  if (t) {
+    const left = Math.max(0, Math.round((p.deadlineAt - Date.now()) / 1000));
+    t.textContent = label + '：还在等授权（剩 ' + left + ' 秒）';
+  }
+  schedulePoll(p.kind, p.start, S.poll.gen, 0);
+  return true;
+}
+
 // ---------- 系统提示词注入 ----------
 async function loadPrompt() {
   const modeEl = el('promptMode'), textEl = el('promptText');
@@ -4415,6 +4490,10 @@ async function startWorkBuddyFlow() {
     const cp = el('btnCopyWb');
     if (cp) cp.addEventListener('click', () => copyText(d.url));
     bindStop();
+    S.poll.kind = 'workbuddy';
+    S.poll.start = d;
+    showLoginFloat('WorkBuddy');
+    savePendingLogin('workbuddy', d, deadlineAt);
     schedulePoll('workbuddy', d, gen, 3000);
   } catch (e) {
     el('flowBox').innerHTML = '<div class="err" style="font-size:12px">创建登录流失败：' + esc(e.message) + '</div>';
@@ -4444,6 +4523,10 @@ async function startTraeFlow() {
     const cp = el('btnCopyTrae');
     if (cp) cp.addEventListener('click', () => copyText(d.url));
     bindStop();
+    S.poll.kind = 'trae';
+    S.poll.start = d;
+    showLoginFloat('Trae');
+    savePendingLogin('trae', d, deadlineAt);
     schedulePoll('trae', d, gen, 3000);
   } catch (e) {
     el('flowBox').innerHTML = '<div class="err" style="font-size:12px">创建登录流失败：' + esc(e.message) + '</div>';
@@ -4480,6 +4563,8 @@ async function startCopilotFlow() {
     if (cp) cp.addEventListener('click', () => copyText(d.userCode));
     bindStop();
     // 服务端 poll 是长轮询（最多 60 秒），所以间隔取 GitHub 给的 intervalMs
+    showLoginFloat('GitHub Copilot');
+    savePendingLogin('copilot', d, deadlineAt);
     schedulePoll('copilot', d, gen, Math.max(3000, d.intervalMs || 5000));
   } catch (e) {
     el('flowBox').innerHTML = '<div class="err" style="font-size:12px">申请设备码失败：' + esc(e.message) + '</div>';
@@ -4532,6 +4617,9 @@ async function startAuthFlow(vendor, replaceAccountId) {
     S.poll.kind = vendor;
     S.poll.start = d;
     showLoginFloat(label);
+    S.poll.kind = vendor;
+    S.poll.start = d;
+    savePendingLogin(vendor, d, deadlineAt);
     bindAuthExtras(vendor, d, gen);
     schedulePoll(vendor, d, gen, Math.max(2000, d.intervalMs || 3000));
   } catch (e) {
@@ -4620,6 +4708,7 @@ function bindStop() {
   if (!b) return;
   b.addEventListener('click', () => {
     stopPoll();
+    clearPendingLogin();
     el('flowBox').innerHTML = '<div class="dim" style="font-size:12px">已取消（服务端的登录流会在有效期后自行过期）</div>';
   });
 }
@@ -4665,11 +4754,13 @@ async function pollOnce(kind, start, gen, extra) {
       // 先停掉轮询：可能还有一发在飞的 poll，不停的话它拿到 404 会把成功提示盖掉
       stopPoll();
       hideLoginFloat();
+      clearPendingLogin();
       flowMsg('<span class="ok">登录成功：' + esc(d.account || '') + ' 已写入 ' + esc(d.provider || '') +
         '（' + esc(d.hint || '') + '）</span>');
       toast('登录成功，账号已写入配置', 'ok');
       await loadProviders();
       loadOverview();
+      try { loadCheckinStatus(); } catch (e) { /* 任务页没渲染也不影响登录 */ }
       // 回到账号页：用户刚登录完，下一步就是在这里确认新账号
       try { switchTab('accounts'); } catch (e) { /* 忽略 */ }
       return;
@@ -4916,6 +5007,80 @@ function renderCheckinAll(d) {
 
 on('btnRefreshAllowance', 'click', loadAllowanceAll);
 on('btnCheckinAll', 'click', runCheckinAll);
+/* ---------- 全供应商签到（任务中心） ---------- */
+async function loadCheckinStatus() {
+  const box = el('ckAllBox');
+  if (!box) return;
+  box.innerHTML = '<span class="dim">正在读取签到状态…</span>';
+  try {
+    const d = await api('/api/checkin/status');
+    renderCheckinStatus(d);
+  } catch (e) {
+    box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+function renderCheckinStatus(d) {
+  const box = el('ckAllBox');
+  if (!box) return;
+  const rows = d.providers || [];
+  let doneCnt = 0, total = 0;
+  rows.forEach(p => (p.accounts || []).forEach(a => { total++; if (a.done) doneCnt++; }));
+  const head = el('ckAllHead');
+  if (head) head.textContent = total ? '（今日已签 ' + doneCnt + '/' + total + '）' : '';
+  if (!rows.length) { box.innerHTML = '<span class="dim">没有可签到的供应商</span>'; return; }
+  let html = '';
+  rows.forEach(p => {
+    const accs = p.accounts || [];
+    const label = p.name || p.provider;
+    let right = '<span class="dim" style="font-size:11px">未登录</span>';
+    if (p.configured && accs.length) right = '<span class="dim" style="font-size:11px">' + accs.length + ' 个账号</span>';
+    html += '<div style="padding:6px 0;border-bottom:1px solid #21262d">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px">' +
+        '<span>' + esc(label) + ' <span class="dim" style="font-size:11px">' + esc(p.provider) + '</span></span>' + right +
+      '</div>';
+    accs.forEach(a => {
+      const o = a.outcome || '';
+      const color = a.done ? '#3fb950'
+        : (o === 'failed' || o === 'auth_required') ? '#f85149'
+        : o ? '#d29922' : '#8b949e';
+      html += '<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0 2px 10px">' +
+        '<span class="dim">' + esc(a.accountId) + (a.enabled ? '' : '（已停用）') + '</span>' +
+        '<span style="color:' + color + '">' + (a.today ? esc(o || '未知') : '今日未签') +
+          (a.credit ? ' +' + fmtCredit(a.credit) : '') + '</span>' +
+      '</div>';
+    });
+    html += '</div>';
+  });
+  box.innerHTML = html;
+}
+
+async function runCheckinAllHere() {
+  const btn = el('btnCkAllRun');
+  const box = el('ckAllBox');
+  if (btn) btn.disabled = true;
+  if (box) box.innerHTML = '<span class="dim">正在跑所有供应商签到…（最多 3 分钟）</span>';
+  try {
+    const d = await api('/api/checkin/run-all', { method: 'POST', body: {} });
+    renderCheckinResultInline(d);
+    await loadCheckinStatus();
+  } catch (e) {
+    if (box) box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  } finally { if (btn) btn.disabled = false; }
+}
+
+function renderCheckinResultInline(d) {
+  const box = el('ckAllBox');
+  if (!box) return;
+  const rows = d.results || [];
+  if (!rows.length) { box.innerHTML = '<span class="dim">' + esc(d.note || '没有可签到的账号') + '</span>'; return; }
+  let ok = 0, bad = 0;
+  rows.forEach(r => { const o = (r.result || {}).outcome || ''; if (o === 'claimed' || o === 'done' || o === 'refreshed') ok++; else bad++; });
+  box.innerHTML = '<div class="dim" style="font-size:11px;margin-bottom:4px">本轮：成功 ' + ok + ' / 其它 ' + bad + '（明细见下面各家状态）</div>';
+}
+
+on('btnCkAllRefresh', 'click', loadCheckinStatus);
+on('btnCkAllRun', 'click', runCheckinAllHere);
 
 // ---------- 凭据到期预警 ----------
 function fmtDays(d) {
@@ -5492,11 +5657,22 @@ on('btnSaveListen', 'click', async (e) => {
 try { renderKindSelect(); } catch (e) { console.error('renderKindSelect 失败', e); }
 try { switchTab('overview'); } catch (e) { console.error('switchTab 失败', e); }
 
+// 启动时把上次没完成的登录流接回来（点授权链接跳浏览器后页面会重载）
+try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin 失败', e); }
+
 // 不轮询：只在打开面板 / 切回本页时刷新一次
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    loadOverview();
-    loadHealth();
+  if (document.visibilityState !== 'visible') return;
+  loadOverview();
+  loadHealth();
+  // 从浏览器授权页切回来：浮条若丢了就接回，若还在就立刻查一次，别等轮询间隔
+  const pend = readPendingLogin();
+  if (pend) {
+    if (!S.poll.start || S.poll.kind !== pend.kind) {
+      restorePendingLogin();
+    } else if (!S.poll.timer) {
+      try { pollOnce(pend.kind, pend.start, S.poll.gen); } catch (e) { /* 忽略 */ }
+    }
   }
 });
 window.addEventListener('focus', () => { loadHealth(); });

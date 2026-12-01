@@ -26,18 +26,20 @@ sleep 8
 alive() {
     [ -f "$1" ] || return 1
     pid=$(cat "$1" 2>/dev/null)
-    [ -n "$pid" ] && [ -d "/proc/$pid" ] || return 1
-    return 0
+    [ -n "$pid" ] || return 1
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    # pid 会复用：必须核对 cmdline，光看 /proc/<pid> 会把别的应用当成本脚本
+    tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "$2"
 }
 
-if ! alive "$GUARD_LOCK"; then
+if ! alive "$GUARD_LOCK" "guard.sh"; then
     [ -f "$GUARD_LOCK" ] && rm -f "$GUARD_LOCK"
     log "开机补拉 guard.sh"
     setsid sh "$MODDIR/guard.sh" > /dev/null 2>&1 < /dev/null &
     sleep 5
 fi
 
-if ! alive "$WD_LOCK"; then
+if ! alive "$WD_LOCK" "watchdog.sh"; then
     [ -f "$WD_LOCK" ] && rm -f "$WD_LOCK"
     log "开机补拉 watchdog.sh"
     setsid sh "$MODDIR/watchdog.sh" > /dev/null 2>&1 < /dev/null &

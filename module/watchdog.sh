@@ -21,23 +21,29 @@ log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [watchdog] $*" >> "$LOG"; }
 
 mkdir -p "$MODDIR/run" 2>/dev/null
 
+# pid 会被复用，光看 /proc/<pid> 在不在不够：必须核对 cmdline。
+pid_is_script() {
+    _pid="$1"; _name="$2"
+    [ -n "$_pid" ] || return 1
+    [ -r "/proc/$_pid/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q "$_name"
+}
+
 # 单实例：已有的看门狗还活着就直接退出
 if [ -f "$LOCK" ]; then
     OLD=$(cat "$LOCK" 2>/dev/null)
-    if [ -n "$OLD" ] && [ -d "/proc/$OLD" ]; then
+    if pid_is_script "$OLD" "watchdog.sh"; then
         exit 0
     fi
 fi
 echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT INT TERM
 
-# 守护循环是否存活：guard.pid 存在且指向的进程还在。
+# 守护循环是否存活：pid 文件指向的进程还得真的是 guard.sh。
 guard_alive() {
     [ -f "$GUARD_LOCK" ] || return 1
     pid=$(cat "$GUARD_LOCK" 2>/dev/null)
-    [ -n "$pid" ] || return 1
-    [ -d "/proc/$pid" ] || return 1
-    return 0
+    pid_is_script "$pid" "guard.sh"
 }
 
 log "看门狗启动（pid $$）"
@@ -48,7 +54,7 @@ while true; do
         # 清掉过期 pid 文件，否则 guard.sh 的单实例保护会让它直接退出
         [ -f "$GUARD_LOCK" ] && {
             pid=$(cat "$GUARD_LOCK" 2>/dev/null)
-            [ -n "$pid" ] && [ -d "/proc/$pid" ] || rm -f "$GUARD_LOCK"
+            pid_is_script "$pid" "guard.sh" || rm -f "$GUARD_LOCK"
         }
         log "守护循环不在，重新拉起 guard.sh"
         setsid sh "$MODDIR/guard.sh" > /dev/null 2>&1 < /dev/null &

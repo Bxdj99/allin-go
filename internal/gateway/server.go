@@ -201,7 +201,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/allowance/all", s.withAuth(s.handleAllowanceAll))
 	s.mux.HandleFunc("/api/allowance/capabilities", s.withAuth(s.handleAllowance))
 	s.mux.HandleFunc("/api/checkin", s.withAuth(s.handleCheckin))
-	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckin))
+	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckinStatus))
 	// 凭据到期预警：只列不能自动续期的家
 	s.mux.HandleFunc("/api/credentials/expiring", s.withAuth(s.handleExpiringCredentials))
 	// 端点匿名探测：登录前先确认网络通不通

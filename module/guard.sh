@@ -6,6 +6,7 @@
 #   3. 网关掉线重拉
 #   4. 每 10 分钟回写配置与日志
 #   5. 到点跑 WorkBuddy 全套自动任务（签到等）
+#   6. 到点跑全供应商签到（/api/checkin/run-all，7 家一次跑完）
 #
 # 单独抽成一个脚本、而不是 service.sh 里的匿名后台子 shell，
 # 是因为匿名子 shell 没有会话保护：父脚本 exit 后就靠 init 收养，
@@ -37,6 +38,14 @@ done
 [ -z "$BUSYBOX" ] && command -v busybox >/dev/null 2>&1 && BUSYBOX=$(command -v busybox)
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+# 把 /api/checkin/run-all 的返回压成一行：claimed 3 done 4 failed 1
+# busybox 的 grep -o + sort + uniq -c 足够，别引入 jq 依赖。
+summarize_checkin() {
+    echo "$1" | grep -o '"outcome":"[a-z_]*"' 2>/dev/null \
+        | sed 's/.*:"//;s/"//' | sort | uniq -c \
+        | awk '{printf "%s=%s ", $2, $1}'
+}
 
 port_up() {
     ss -tln 2>/dev/null | grep -q ":$PORT" && return 0
@@ -156,11 +165,21 @@ apply_staged_update() {
 }
 
 # ---- 单实例保护 ----
+# 不能只看 /proc/<pid> 在不在：Android 的 pid 会复用。
+# 实测 11-30 guard 死了，pid 文件里的 9223 被 com.coloros.smartsidebar 占用，
+# watchdog 也跟着误判「guard 还活着」，于是自动签到停摆没人发现。
+# 必须再核对 cmdline 里确实有 guard.sh。
+pid_is_script() {
+    _pid="$1"; _name="$2"
+    [ -n "$_pid" ] || return 1
+    [ -r "/proc/$_pid/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q "$_name"
+}
 LOCK="$MODDIR/run/guard.pid"
 mkdir -p "$MODDIR/run" 2>/dev/null
 if [ -f "$LOCK" ]; then
     OLD=$(cat "$LOCK" 2>/dev/null)
-    if [ -n "$OLD" ] && [ -d "/proc/$OLD" ]; then
+    if pid_is_script "$OLD" "guard.sh"; then
         exit 0
     fi
 fi
@@ -275,6 +294,21 @@ while true; do
                     log "workbuddy tasks slot=$slot 返回异常: $(echo "$RESP" | cut -c1-200)"
                     ;;
             esac
+            # ---- 全供应商签到（WorkBuddy 之外的 6 家）----
+            # 之前这里只调 /api/workbuddy/tasks，其它 6 家的签到接口虽然实现了
+            # 却没有任何东西去调用 → 表现成「只有 WorkBuddy 会签到」。
+            # run-all 自己会跳过今日已签的账号，也不会重放 outcome=unknown，跑多轮安全。
+            CKAPI="http://127.0.0.1:$PORT/api/checkin/run-all"
+            CKRESP=$(curl -s -m 240 -X POST "$CKAPI" \
+                -H "Authorization: Bearer $K" \
+                -H 'Content-Type: application/json' -d '{}' 2>/dev/null)
+            case "$CKRESP" in
+                *'"results"'*) log "checkin run-all slot=$slot $(summarize_checkin "$CKRESP")" ;;
+                *'没有可签到的账号'*) log "checkin run-all slot=$slot 跳过：没有可签到的账号" ;;
+                "") log "checkin run-all slot=$slot 无响应" ;;
+                *) log "checkin run-all slot=$slot 返回异常: $(echo "$CKRESP" | cut -c1-200)" ;;
+            esac
+
             # 跑完立刻把网关日志搬进 gateway.log。
             # 否则 sync_back 的日志搬运要等 ticks%10（最多 10 分钟），
             # 用户跑完马上来看日志会看不到任何 [CHECKIN] 记录。
