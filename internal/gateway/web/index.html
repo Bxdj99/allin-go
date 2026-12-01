@@ -198,6 +198,21 @@
 
   /* 页面切换 */
     /* 可折叠卡片：默认收起，点标题展开。用来收纳细节，保持页面简洁 */
+  /* 登录进行中的右上角浮条：固定定位，任何滚动位置都能点到 */
+  .login-float {
+    position: fixed; top: 10px; right: 10px; z-index: 1000;
+    display: none; align-items: center; gap: 8px;
+    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+    padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.45);
+    font-size: 12px;
+  }
+  .login-float.on { display: flex; }
+  .login-float .lf-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: #d29922;
+    animation: lfpulse 1.2s ease-in-out infinite;
+  }
+  @keyframes lfpulse { 0%,100%{opacity:.35} 50%{opacity:1} }
+  .login-float.ready .lf-dot { background: #3fb950; animation: none; }
   .fold { border-bottom:1px solid var(--line); }
   .fold:last-child { border-bottom:none; }
   .fold > summary {
@@ -224,6 +239,14 @@
 </style>
 </head>
 <body>
+<!-- 登录进行中的右上角浮条：登录完成后点一下就能回到面板并刷新账号 -->
+<div class="login-float" id="loginFloat">
+  <span class="lf-dot"></span>
+  <span id="loginFloatText">登录中…</span>
+  <button class="btn sm primary" id="btnLoginFloatDone" style="padding:4px 10px">完成并返回</button>
+  <button class="btn sm" id="btnLoginFloatCancel" style="padding:4px 8px">取消</button>
+</div>
+
   <!-- 未填口令时的全局提示：任何请求 401 都会让它亮起来 -->
   <div id="noKeyBanner" style="display:none;position:sticky;top:0;z-index:999;background:#f85149;color:#fff;padding:10px 14px;font-size:13px;line-height:1.6">
     <b>还没填网关口令</b> —— 点模块的「运行」键可以看到，拿到后粘到下面的输入框并保存。
@@ -1241,7 +1264,7 @@ const S = {
   key: '', providers: [], kinds: [], status: null, config: null,
   models: [],
   tab: 'overview', editing: null, expanded: new Set(),
-  poll: { gen: 0, timer: 0, startedAt: 0, deadlineAt: 0 },
+  poll: { gen: 0, timer: 0, startedAt: 0, deadlineAt: 0, kind: "", start: null, boxId: "flowBox" },
 };
 
 // 面板级可变状态统一在这里声明（放最前面避免 TDZ：
@@ -4223,6 +4246,43 @@ on('btnPool', 'click', loadPool);
 function stopPoll() {
   S.poll.gen++;
   if (S.poll.timer) { clearTimeout(S.poll.timer); S.poll.timer = 0; }
+  hideLoginFloat();
+}
+
+// ---------- 登录浮条（右上角） ----------
+//
+// 为什么要有它：登录流程常常要跳到外部浏览器/别的 App 完成授权，
+// 回来时面板可能滚到别处、也可能在另一个标签页。浮条固定在右上角，
+// 一眼就能看到「还在登录中」，点「完成并返回」立刻做一次即时检查：
+// 成功就收起浮条并跳到账号页，失败就留在原地并提示原因。
+function showLoginFloat(label) {
+  const bar = el('loginFloat');
+  if (!bar) return;
+  const t = el('loginFloatText');
+  if (t) t.textContent = (label || '登录') + '：登录中…';
+  bar.classList.add('on');
+  bar.classList.remove('ready');
+}
+
+function hideLoginFloat() {
+  const bar = el('loginFloat');
+  if (bar) bar.classList.remove('on');
+}
+
+// 点击「完成并返回」：不等轮询的 3 秒间隔，立刻查一次。
+async function finishLoginNow() {
+  const btn = el('btnLoginFloatDone');
+  if (!S.poll.kind || !S.poll.start) {
+    toast('没有进行中的登录', 'warn');
+    hideLoginFloat();
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  try {
+    await pollOnce(S.poll.kind, S.poll.start, S.poll.gen);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '完成并返回'; }
+  }
 }
 
 // ---------- 系统提示词注入 ----------
@@ -4468,6 +4528,10 @@ async function startAuthFlow(vendor, replaceAccountId) {
         '<div style="font-size:12px;margin-bottom:8px">正在重新登录 <b>' + esc(replaceAccountId) +
         '</b>，完成后会自动覆盖该账号。若没有自动跳转，点下面的链接手动打开。</div>');
     }
+    // 记下本次登录流，供右上角浮条的「完成并返回」即时查询
+    S.poll.kind = vendor;
+    S.poll.start = d;
+    showLoginFloat(label);
     bindAuthExtras(vendor, d, gen);
     schedulePoll(vendor, d, gen, Math.max(2000, d.intervalMs || 3000));
   } catch (e) {
@@ -4600,11 +4664,14 @@ async function pollOnce(kind, start, gen, extra) {
     if (st === 'done') {
       // 先停掉轮询：可能还有一发在飞的 poll，不停的话它拿到 404 会把成功提示盖掉
       stopPoll();
+      hideLoginFloat();
       flowMsg('<span class="ok">登录成功：' + esc(d.account || '') + ' 已写入 ' + esc(d.provider || '') +
         '（' + esc(d.hint || '') + '）</span>');
       toast('登录成功，账号已写入配置', 'ok');
       await loadProviders();
       loadOverview();
+      // 回到账号页：用户刚登录完，下一步就是在这里确认新账号
+      try { switchTab('accounts'); } catch (e) { /* 忽略 */ }
       return;
     }
     if (st === 'failed' || st === 'expired' || st === 'closed') {
@@ -5263,6 +5330,8 @@ on('btnReloadPrompt', 'click', loadPrompt);
 on('promptText', 'input', () => { el('promptLen').textContent = '（' + el('promptText').value.length + ' 字符）'; });
 on('btnNewKey', 'click', createKey);
 on('btnRefreshKeys', 'click', loadKeys);
+on('btnLoginFloatDone', 'click', finishLoginNow);
+on('btnLoginFloatCancel', 'click', () => { stopPoll(); toast('已取消登录流', 'warn'); });
 on('btnWorkBuddyLogin', 'click', startWorkBuddyFlow);
 on('btnTraeLogin', 'click', startTraeFlow);
 on('btnCopilotLogin', 'click', startCopilotFlow);
