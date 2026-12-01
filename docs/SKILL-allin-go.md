@@ -2029,3 +2029,93 @@ if in.BaseURL != "" {
 | provider/raccoon | response_policy |
 | provider/codex | transport |
 | bridge | image (含 requiresNative) / thinking_truncation |
+
+
+---
+
+## 8. v1.109.0（2026-12-01）：全供应商签到 + 登录态跨页面恢复
+
+### 8.1 自动签到只有 WorkBuddy —— 根因是没人调用
+
+`internal/provider/checkin.go` 早就实现了 7 家（workbuddy / minimax-code / raccoon / loomy /
+trae-cn / zcode / qoder_cn），`/api/checkin/run-all` 也写好了，但 **guard.sh 只调
+`/api/workbuddy/tasks`**，其它 6 家永远只有手动点按钮才会跑。
+
+修法：guard.sh 在 workbuddy tasks 之后追加一次
+
+```sh
+CKAPI="http://127.0.0.1:$PORT/api/checkin/run-all"
+CKRESP=$(curl -s -m 240 -X POST "$CKAPI" -H "Authorization: Bearer $K" \
+    -H 'Content-Type: application/json' -d '{}')
+log "checkin run-all slot=$slot $(summarize_checkin "$CKRESP")"
+```
+
+`summarize_checkin` 用 `grep -o '"outcome":"[a-z_]*"' + sort + uniq -c`，不引入 jq 依赖。
+run-all 本身会跳过「今日已签（本地记录）」，`unknown` 当天不重放，多跑几轮安全。
+
+**实测（2026-12-01 21:07，当前代码）**：
+
+```
+2026-12-01 21:07:19 workbuddy tasks slot=20261201-21 ok acc=10 已签=10
+2026-12-01 21:07:20 checkin run-all slot=20261201-21 done=12 unknown=1
+```
+
+### 8.2 「重新登录的家没有签到条目」—— /api/checkin/status 重写
+
+旧实现把 `/api/checkin/status` 直接映射到单账号 `handleCheckin`，不带 provider/accountId 就 400。
+面板只能从「额度」卡片顺带看签到，于是「不支持额度接口」或「还没登录」的家在任务页里根本不出现。
+
+现在固定按 `provider.CheckinKinds()` 出 7 家清单，配置里没有的也列（`configured=false`），
+面板显示「未登录」；登录完点「刷新签到状态」就能看到它并直接签。
+
+新增导出（`internal/provider/checkin.go`）：
+- `CheckinKindOf(kind) string`：别名 → canonical 键，`SupportsCheckin` 现在基于它
+- `CheckinKinds() []string`：排序后的全部键
+
+面板任务页新增卡片「全供应商签到」：`立即签到（全部供应商）` + `刷新签到状态`，
+顶部徽标显示 `今日已签 X/Y`。登录成功回调里也会自动刷一次。
+
+### 8.3 登录点授权链接跳浏览器，回来浮条没了
+
+`S.poll` 是纯内存态，页面一重载（手机浏览器跳走再回来常常是新实例）就全丢，
+右上角「登录中」浮条消失、flowBox 空白，但服务端 flowId 还有效。
+
+修法：`allin.pendingLogin.v1` 存 localStorage（kind / start / deadlineAt / boxId / label）：
+
+- 每个 `startXxxFlow` 成功后 `savePendingLogin(...)`（workbuddy / trae / copilot / 8 家两段式都加）
+- 启动时 `restorePendingLogin()`：未过期就恢复浮条（文案带剩余秒数）并续轮询
+- `visibilitychange` 回前台：浮条丢了就接回，还在就立刻 `pollOnce` 一次
+- 登录成功 / 点「取消」时 `clearPendingLogin()`
+
+### 8.4 pid 复用把「守护进程已死」判成「活着」（11-30 真实停摆）
+
+11-30 现场：`run/guard.pid=9223`，`/proc/9223` 存在 → watchdog 认为 guard 活着，
+实际 9223 是 `com.coloros.smartsidebar:edgepanel`。guard 与 watchdog 双双不在，
+自动签到从 11-30 21:02 之后就没再跑，**13 小时无人发现**。
+
+铁律：**判断自己的脚本是否存活，必须核对 cmdline，不能只看 `/proc/<pid>` 在不在。**
+
+```sh
+pid_is_script() {
+    _pid="$1"; _name="$2"
+    [ -n "$_pid" ] || return 1
+    [ -r "/proc/$_pid/cmdline" ] || return 1
+    tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q "$_name"
+}
+```
+
+已改：`guard.sh` 单实例、`watchdog.sh` 自身单实例 + `guard_alive()`、
+`boot-completed.sh` 的 `alive()`（多传一个脚本名参数）。
+
+部署后务必用 cmdline 验收：
+
+```bash
+for f in guard watchdog; do p=$(cat /data/adb/modules/allin/run/$f.pid); \
+  echo "$f: $(tr '\0' ' ' </proc/$p/cmdline)"; done
+```
+
+### 8.5 发版注意：Release 刚建好时 /api/update/check 可能仍是旧版
+
+实测 v1.109.0 建完 Release 立刻查，接口还返回 `latest=v1.108.1`；
+约 1 分钟后同一接口正确返回 `latest=v1.109.0` 且 url 带版本号。
+**不是代码问题，是 GitHub/CDN 传播延迟**，别为这个去改 update.go。
