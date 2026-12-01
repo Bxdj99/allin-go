@@ -1,6 +1,11 @@
 package gateway
 
-import "strings"
+import (
+	"strings"
+
+	"allin/internal/config"
+	"allin/internal/provider"
+)
 
 // 供应商 ID 的别名归一化。
 //
@@ -89,4 +94,24 @@ func CanonicalProviderID(raw string) string {
 // IsTransferableProvider 判断这个供应商是否支持账号传输。
 func IsTransferableProvider(raw string) bool {
 	return CanonicalProviderID(raw) != ""
+}
+
+// supportsCheckinFor 判断某供应商是否接了签到。
+//
+// 为什么需要它：provider.checkinSupported 的键是 canonical 名
+// （workbuddy / minimax-code / trae-cn / qoder_cn ...），而调用方手里
+// 只有 p.ID 或 p.Kind。直接传 p.ID 会让 minimax、trae 这类「ID 与 canonical
+// 不一致」的供应商被判成「不支持签到」而被静默跳过。
+// 这里按 kind → canonical(ID) → 原样 ID 三层依次尝试。
+func supportsCheckinFor(p *config.Provider) bool {
+	if p == nil {
+		return false
+	}
+	if p.Kind != "" && provider.SupportsCheckin(p.Kind) {
+		return true
+	}
+	if c := CanonicalProviderID(p.ID); c != "" && provider.SupportsCheckin(c) {
+		return true
+	}
+	return provider.SupportsCheckin(p.ID)
 }

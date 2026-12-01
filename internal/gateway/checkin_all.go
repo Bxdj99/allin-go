@@ -40,7 +40,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 	}
 	var jobs []job
 	for _, p := range cfg.Providers {
-		if p == nil || !provider.SupportsCheckin(p.ID) {
+		if p == nil || !supportsCheckinFor(p) {
 			continue
 		}
 		for _, a := range p.Accounts {

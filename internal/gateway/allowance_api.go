@@ -105,7 +105,7 @@ func (s *Server) replyAllowanceCapabilities(w http.ResponseWriter, cfg *config.C
 			Provider:     p.ID,
 			Name:         p.Name,
 			Allowance:    provider.SupportsAllowance(p.ID),
-			Checkin:      provider.SupportsCheckin(p.ID),
+			Checkin:      supportsCheckinFor(p),
 			AccountCount: len(p.Accounts),
 		})
 	}

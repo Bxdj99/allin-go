@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"allin/internal/config"
+	"allin/internal/provider"
 )
 
 // 账号健康检查。
@@ -152,8 +153,36 @@ func (s *Server) handleAccountsProbe(w http.ResponseWriter, r *http.Request) {
 					}
 					break
 				}
+				// 通用网络探测：只要这家接了额度接口，就用它当「凭据还有效吗」的探针。
+				//
+				// 以前这里对所有非 WorkBuddy 供应商都只回「有凭据（未做网络探测）」——
+				// 那等于没体检：token 被吊销了照样显示绿的。现在用额度接口
+				// （11 家已实现）打一次真实请求，401 就能立刻判出「需要重新登录」。
+				probeKind := provider.NormalizeKind(j.prov.Kind)
+				if probeKind == "" {
+					probeKind = j.prov.ID
+				}
+				if provider.SupportsAllowance(probeKind) {
+					if aa := toAllowanceAccount(j.acc, j.pid); aa != nil && aa.acc != nil {
+						if _, aerr := provider.FetchAllowance(ctx, probeKind, aa.acc); aerr != nil {
+							if isAuthErrText(aerr.Error()) {
+								rows[idx].Status = "relogin"
+								rows[idx].Detail = "额度接口返回 401，凭据已失效，需要重新登录"
+								s.pool.MarkNeedRelogin(j.pid, j.acc.ID, true)
+							} else {
+								rows[idx].Status = "error"
+								rows[idx].Detail = "额度接口探测失败：" + aerr.Error()
+							}
+							break
+						}
+						rows[idx].Status = "ok"
+						rows[idx].Detail = "额度接口可用（真实链路探测）"
+						s.pool.MarkNeedRelogin(j.pid, j.acc.ID, false)
+						break
+					}
+				}
 				rows[idx].Status = "ok"
-				rows[idx].Detail = "有凭据（未做网络探测）"
+				rows[idx].Detail = "有凭据（该供应商无额度接口，未做网络探测）"
 			}
 		}(i, j)
 	}

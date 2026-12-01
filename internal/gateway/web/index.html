@@ -309,20 +309,31 @@
         <span id="autoCheckinSlider" style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;transition:.3s;border-radius:26px"></span>
       </label>
     </div>
-    <div class="btnrow" style="margin-top:0">
-      <button class="btn primary" id="btnCheckin">立刻签到</button>
-      <button class="btn" id="btnCheckinStatus">查签到状态</button>
+    <div class="hint" style="margin-top:0">
+      签到入口已合并到下方「各供应商额度 → 全部供应商签到」，覆盖 WorkBuddy / Trae / 小浣熊 / Loomy 等所有支持签到的供应商；每个账号的签到状态也在那一行里查。
     </div>
     <div id="checkinSummary" style="margin-top:8px"></div>
     <div id="checkinBox"></div>
   </div>
 
   <div class="card">
-    <h2>WorkBuddy 积分 <span class="dim" id="creditTotal"></span></h2>
-    <div class="btnrow" style="margin-top:0">
-      <button class="btn" id="btnRefreshCredits">刷新余额</button>
-    </div>
-    <div id="creditBox" style="margin-top:10px"><span class="dim">点「刷新余额」查询各账号剩余积分</span></div>
+    <h2>WorkBuddy 积分明细</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">包级明细</span>
+        <span class="fold-badge" id="creditTotal"></span>
+        <span class="fold-hint">点开看有效包 / 已耗尽</span>
+      </summary>
+      <div class="fold-body">
+        <div class="hint" style="margin-top:0">
+          只有 WorkBuddy 有「资源包」概念（其它供应商看上方「各供应商额度」即可）。这里显示每个包还剩多少、哪些已耗尽。
+        </div>
+        <div class="btnrow" style="margin-top:6px">
+          <button class="btn" id="btnRefreshCredits">刷新包明细</button>
+        </div>
+        <div id="creditBox" style="margin-top:10px"><span class="dim">点「刷新包明细」查询各账号的资源包</span></div>
+      </div>
+    </details>
   </div>
 
   <div class="card">
@@ -475,9 +486,13 @@
       <label>模型列表（英文逗号分隔）</label>
       <input id="fPmodels" placeholder="gpt-4o, claude-sonnet-4-5" autocomplete="off" autocapitalize="off" spellcheck="false">
     </div>
-    <details id="fPcustomBox" style="margin-top:10px">
-      <summary style="cursor:pointer;font-size:12px;color:#8b949e">自定义中转站（高级，可选）</summary>
-      <div style="margin-top:8px">
+    <details id="fPcustomBox" class="fold">
+      <summary>
+        <span class="fold-title">自定义中转站</span>
+        <span class="fold-badge">高级</span>
+        <span class="fold-hint">点开展开</span>
+      </summary>
+      <div class="fold-body">
         <div class="dim" style="font-size:11px;margin-bottom:8px">
           填了这里就走「自定义供应商」完整校验：id 必须以 <code>custom-</code> 开头，
           地址只接受 HTTP 或 HTTPS 根地址（不能带凭据/查询/路径穿越），
@@ -518,7 +533,6 @@
       <button class="btn" id="btnSyncModels">同步上游模型目录</button>
       <button class="btn" id="btnDiagnoseCatalog">诊断模型目录</button>
       <button class="btn primary" id="btnQuickAdd">快捷添加常用供应商</button>
-      <button class="btn" id="btnProbeModels">检测模型可用性</button>
       <div id="syncMsg" style="width:100%;margin-top:8px"></div>
       <div id="diagBox" style="width:100%;margin-top:8px"></div></div>
   </div>
@@ -538,7 +552,7 @@
       打的是模型目录接口，<b>不消耗额度</b>。
     </div>
     <div id="loginFlowBox" style="display:none;margin-bottom:12px"></div>
-    <div id="probeBox" class="dim">点右上角「检测所有账号」开始</div>
+    <div id="probeBoxAccounts" class="dim">点右上角「检测所有账号」开始</div>
   </div>
 <div class="card">
     <h2>账号池健康 <button class="btn sm" id="btnPool" style="margin-left:auto">刷新</button></h2>
@@ -890,7 +904,7 @@
   </div>
   <div class="card">
     <h2>版本与更新</h2>
-    <details class="fold" open>
+    <details class="fold">
       <summary>
         <span class="fold-title">当前版本</span>
         <span class="fold-badge" id="verBadge">—</span>
@@ -1889,6 +1903,7 @@ function renderClientCard() {
 // 复制到剪贴板：navigator.clipboard 在 http 页面 / 老旧 WebView 里不可用，
 // 退回 execCommand('copy') 兜底，两套都失败才报错。
 async function copyText(text, okMsg) {
+  okMsg = okMsg || '已复制';
   if (!text) { toast('没有可复制的内容', 'warn'); return; }
   try {
     if (navigator.clipboard && window.isSecureContext) {
@@ -2150,50 +2165,6 @@ async function probeOverviewModels() {
   }
 }
 
-// ---------- 模型可用性检测 ----------
-async function probeModels() {
-  const btn = el('btnProbeModels');
-  if (btn) btn.disabled = true;
-  el('diagBox').innerHTML = '<div class="dim" style="font-size:12px">正在逐个模型实测可用性…（可能要 1-2 分钟）</div>';
-  try {
-    const d = await api('/api/providers/models/probe', { method: 'POST', body: { providerId: 'workbuddy' } });
-    const rows = d.results || [];
-    if (!rows.length) {
-      el('diagBox').innerHTML = '<span class="dim">没有可检测的模型</span>';
-      return;
-    }
-    const okModels = rows.filter(r => r.ok).map(r => r.model);
-    let html = '<div style="font-size:13px;margin-bottom:8px">' +
-      '<span class="ok">可用 ' + d.usable + '</span> / ' +
-      '<span class="err">不可用 ' + d.unusable + '</span> / 共 ' + d.total + '</div>';
-
-    html += '<div class="card" style="margin:0;background:#0b0f14;padding:10px">' +
-      '<div style="font-size:12px;margin-bottom:6px" class="ok">✅ 可用</div>' +
-      (okModels.length ? okModels.map(m => '<div style="font-size:11px;padding:1px 0">' + esc(m) + '</div>').join('')
-                       : '<div class="dim" style="font-size:11px">没有可用的模型</div>') +
-      '</div>';
-
-    const bad = rows.filter(r => !r.ok);
-    if (bad.length) {
-      html += '<div class="card" style="margin:8px 0 0;background:#0b0f14;padding:10px">' +
-        '<div style="font-size:12px;margin-bottom:6px" class="err">❌ 不可用</div>';
-      bad.forEach(r => {
-        const label = r.status === 'not_allowed' ? '账号类型不允许'
-          : r.status === 'not_found' ? '本站没有该模型'
-          : r.status === 'rate_limited' ? '额度用完'
-          : '错误';
-        html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0">' +
-          '<span>' + esc(r.model) + '</span>' +
-          '<span class="dim">' + label + (r.code ? ' (' + r.code + ')' : '') + '</span></div>';
-      });
-      html += '</div>';
-    }
-    el('diagBox').innerHTML = html + '<div class="dim" style="font-size:11px;margin-top:6px">' +
-      '「额度用完」不是模型问题，换号或等重置即可；「本站没有该模型」说明它属于另一个区域的站点。</div>';
-  } catch (e) {
-    el('diagBox').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
-  } finally { if (btn) btn.disabled = false; }
-}
 
 // ---------- 快捷添加常用供应商 ----------
 async function quickAddPreset() {
@@ -3985,7 +3956,7 @@ const PROBE_LABEL = {
 
 /* ===================== 积分消耗 ===================== */
 
-function fmtCredit(v) {
+function fmtCreditCompact(v) {
   if (v == null) return '-';
   if (v >= 1000) return (v / 1000).toFixed(2) + 'k';
   return (Math.round(v * 100) / 100).toString();
@@ -4009,14 +3980,14 @@ async function loadCreditStats() {
       return;
     }
     el('usageSummary').innerHTML =
-      '累计消耗 <b style="color:#f59e0b">' + fmtCredit(d.totalCredit) + '</b> 积分　' +
+      '累计消耗 <b style="color:#f59e0b">' + fmtCreditCompact(d.totalCredit) + '</b> 积分　' +
       '共 <b>' + (d.totalReq || 0) + '</b> 次调用';
 
     const body = rows.map((r) => {
       return '<tr>' +
         '<td style="font-size:11px">' + esc(r.providerId) + '</td>' +
         '<td>' + esc(r.accountId) + '</td>' +
-        '<td class="' + (r.credit > 0 ? '' : 'dim') + '">' + fmtCredit(r.credit) + '</td>' +
+        '<td class="' + (r.credit > 0 ? '' : 'dim') + '">' + fmtCreditCompact(r.credit) + '</td>' +
         '<td>' + (r.requests || 0) + '</td>' +
         '<td style="font-size:11px">' + fmtTokens(r.inTokens) + '</td>' +
         '<td style="font-size:11px">' + fmtTokens(r.outTokens) + '</td>' +
@@ -4032,8 +4003,6 @@ async function loadCreditStats() {
     el('usageSummary').innerHTML = '<span class="err">加载失败：' + esc(err.message) + '</span>';
   }
 }
-
-on('btnCreditStatsRefresh', 'click', loadCreditStats);
 
 // 保底 / 严格模式 / 缓存保护统一在「设置 → 换号与保底」里调。
 // 这里曾经有一份独立的开关，和设置页改同一个字段 ——
@@ -4143,11 +4112,11 @@ on('loginFlowBox', 'click', async (e) => {
 on('btnProbeAccounts', 'click', async (e) => {
   const btn = e.currentTarget;
   btn.disabled = true;
-  el('probeBox').innerHTML = '<span class="dim">正在逐个检测（最多几十秒）…</span>';
+  el('probeBoxAccounts').innerHTML = '<span class="dim">正在逐个检测（最多几十秒）…</span>';
   try {
     const d = await api('/api/accounts/probe', { method: 'POST', body: {} });
     const rows = d.rows || [];
-    if (!rows.length) { el('probeBox').innerHTML = '<span class="dim">没有账号</span>'; return; }
+    if (!rows.length) { el('probeBoxAccounts').innerHTML = '<span class="dim">没有账号</span>'; return; }
 
     const summary = [];
     summary.push('共 <b>' + d.total + '</b> 个');
@@ -4173,14 +4142,14 @@ on('btnProbeAccounts', 'click', async (e) => {
         '</tr>';
     }).join('');
 
-    el('probeBox').innerHTML =
+    el('probeBoxAccounts').innerHTML =
       '<div style="margin-bottom:8px">' + summary.join('　') + '</div>' +
       '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">' +
       '<thead><tr style="text-align:left;opacity:.6"><th>供应商</th><th>账号</th><th>状态</th><th>说明</th><th>操作</th></tr></thead>' +
       '<tbody>' + body + '</tbody></table></div>';
     await loadProviders();
   } catch (err) {
-    el('probeBox').innerHTML = '<span class="err">检测失败：' + esc(err.message) + '</span>';
+    el('probeBoxAccounts').innerHTML = '<span class="err">检测失败：' + esc(err.message) + '</span>';
   } finally {
     btn.disabled = false;
   }
@@ -4592,26 +4561,6 @@ function bindStop() {
 }
 
 // 复制到剪贴板（http 环境下 navigator.clipboard 可能不可用，退回 textarea 方案）
-async function copyText(t) {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(t);
-      toast('已复制', 'ok');
-      return;
-    }
-    const ta = document.createElement('textarea');
-    ta.value = t;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-    toast('已复制', 'ok');
-  } catch (e) {
-    toast('复制失败，请手动长按选择', 'err');
-  }
-}
 
 function schedulePoll(kind, start, gen, delay) {
   if (gen !== S.poll.gen) return;
@@ -4707,7 +4656,6 @@ on('btnOvOnlyOk', 'click', () => {
   });
   toast('已勾选 ' + n + ' 个，点「保存筛选」生效', 'ok');
 });
-on('btnProbeModels', 'click', probeModels);
 on('btnQuickAdd', 'click', quickAddPreset);
 on('btnDiagnoseCatalog', 'click', diagnoseCatalog);
 on('btnRefreshCredits', 'click', loadCredits);
@@ -4954,7 +4902,7 @@ async function loadExpiring() {
 }
 
 // ---------- 用量细分 ----------
-function fmtTokens(n) {
+function fmtTokensCN(n) {
   const v = Number(n) || 0;
   if (v >= 1e8) return (v / 1e8).toFixed(2) + ' 亿';
   if (v >= 1e4) return (v / 1e4).toFixed(1) + ' 万';
@@ -5000,7 +4948,7 @@ function renderUsageProviders(d) {
     html += '<div style="display:flex;font-size:12px;padding:4px 0;border-bottom:1px solid #21262d">' +
       '<span style="flex:2">' + esc(r.providerId || '?') + '</span>' +
       '<span style="flex:1;text-align:right">' + (r.requests || 0) + '</span>' +
-      '<span style="flex:1;text-align:right">' + fmtTokens(r.tokens) + '</span>' +
+      '<span style="flex:1;text-align:right">' + fmtTokensCN(r.tokens) + '</span>' +
       '<span style="flex:1;text-align:right;color:' + color + '">' + sr.toFixed(1) + '%</span>' +
       '<span style="flex:1;text-align:right">' + (r.avgLatencyMs || 0) + 'ms</span>' +
       '</div>';

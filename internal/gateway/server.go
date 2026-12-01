@@ -979,9 +979,20 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 
 			// 注入 prompt_cache_key —— 省积分的关键一步。
 			// 实测不带它时上游无法复用前缀缓存，credit 约是带它的 17 倍。
-			// 用账号 uid 做隔离段，保证不会命中别的账号的缓存。
-			if stepKind == provider.KindWorkBuddy {
-				stepBody = workbuddy.InjectPromptCacheKey(stepBody, acct.UID, sessKey)
+			//
+			// 2026-12-01 改：这个字段是标准 OpenAI 兼容参数，不是 WorkBuddy 专有。
+			// 原来只给 WorkBuddy 注入，等于其它供应商（loomy / raccoon / openai 等）
+			// 每轮都按全量 prompt 计费。Anthropic 与 MiniMax 走另一套协议、
+			// 不认这个字段，所以排除它们。
+			if stepKind != provider.KindAnthropic && stepKind != provider.KindMiniMax {
+				// 隔离段用 uid；没有 uid 的供应商退回账号 ID。
+				// 绝不能让隔离段为空——空值会让不同账号算出同一个 key，
+				// 轻则互相顶掉缓存，重则读到别人的前缀缓存。
+				iso := acct.UID
+				if iso == "" {
+					iso = acct.ID
+				}
+				stepBody = workbuddy.InjectPromptCacheKey(stepBody, iso, sessKey)
 			}
 
 			// Trae 需要 model_name（模型变体名），缺了上游回假的 4011 限流。
@@ -1126,8 +1137,20 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					continue
 				}
 
-				// 其余「结果未知」仍按铁律处理：不换号重发，宁可报错也不重复扣费。
+				// 其余「结果未知」：同一账号/同一上游绝不重放（防重复扣费），
+				// 但如果路由组链上还有**别的供应商**，可以换过去再试一次 ——
+				// 那是完全不同的上游、不同的钱包，不会造成同一笔重复计费。
+				//
+				// 2026-12-01 改：以前这里无条件 return 504，于是「loomy 卡住、
+				// 但 workbuddy 明明可用」的情况下用户直接看到失败。用户的口径是
+				// 「不要一昧地不换号，要尽量少出错」，所以改成：只要还有别家没试，
+				// 就换过去；全试完才报错。
 				if !provider.ShouldFallback(failInfo) && sent {
+					if groupID != "" && hasOtherProviderAfter(chain, step, skipProvider) {
+						log.Printf("[FAILOVER] %s 结果未知，但链上还有其它供应商，改试下一家（同一上游不再重放）: %s/%s",
+							sp.ID, sp.ID, acct.ID)
+						continue
+					}
 					s.fail(w, http.StatusGatewayTimeout,
 						"上游已接收请求但未在时限内返回（结果未知，为避免重复扣费不再自动重试）："+err.Error())
 					return
@@ -1205,7 +1228,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// 路由组：上游这次明确不给用，让这个目标休息一会儿，
 				// 下个请求 groupOrder 会把它排到队尾，避免一直撞同一堵墙。
 				// 只登记「真拒绝」，网络层失败在上面已 continue，不进这里。
-				if groupID != "" && (resp.StatusCode >= 500 || resp.StatusCode == 429 || resp.StatusCode == 401) {
+				if groupID != "" && (resp.StatusCode >= 500 || resp.StatusCode == 429 ||
+					resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403) {
 					// 键必须是完整的「供应商/模型」target（与 groupOrder 里
 					// groupResting(g.ID, t) 的 t 一致）。原来这里只存 step.Model，
 					// 而不带供应商前缀，于是休息表永远查不中，坏渠道每个请求都要重撞。
@@ -1335,7 +1359,19 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// 读出来的内容要还原回去，否则下面 relay 拿到的是空 body
 				resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(sniff), resp.Body))
 			}
-			if resp.StatusCode == 401 || resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			// 哪些状态码值得换号：
+			//   401/403 凭据或权限问题 —— 换一个号往往就通；
+			//   402     付费/额度问题   —— 换号（换钱包）可能还有余量；
+			//   429     限流           —— 换号是最直接的办法；
+			//   >=500   上游自己故障    —— 换号/换渠道。
+			// 以前只列了 401/429/>=500，于是 403、402 被直接透传给客户端，
+			// 明明链上还有别的号可用，用户却看到失败。这与
+			// upstream_failure.go 里「401/403 → CatAuth{Fallback:true}」的
+			// 分类表也不一致，这里一并对齐。
+			// 不换的：400/413/422（请求本身有问题）、404（路径不对）、
+			// 407（代理认证）——换号解决不了。
+			if resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403 ||
+				resp.StatusCode == 429 || resp.StatusCode >= 500 {
 				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 				bodyText := string(raw)
@@ -1398,6 +1434,27 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		s.fail(w, http.StatusBadGateway, "所有账号尝试均失败")
 	}
 	return
+}
+
+// hasOtherProviderAfter 判断当前 step 之后，链上是否还有「另一个供应商」的候选。
+//
+// 用途：结果未知时，同一上游不能重放（防重复扣费），但换到别的上游是安全的。
+// 这里只看 provider 维度，不看模型——同一家的另一个模型共用同一个钱包，
+// 换过去仍然可能重复计费。
+func hasOtherProviderAfter(chain []fallback.Step, cur fallback.Step, skip map[string]bool) bool {
+	seen := false
+	for _, st := range chain {
+		if !seen {
+			if st.ProviderID == cur.ProviderID && st.Model == cur.Model {
+				seen = true
+			}
+			continue
+		}
+		if st.ProviderID != cur.ProviderID && !skip[st.ProviderID] {
+			return true
+		}
+	}
+	return false
 }
 
 // relay 把上游响应回写给客户端，必要时转换协议，并在收尾时记一次用量。
