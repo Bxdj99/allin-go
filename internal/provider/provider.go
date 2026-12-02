@@ -375,6 +375,16 @@ func BuildRequest(kind, baseURL, apiPath, key string, acct *config.Account, body
 		apiPath = deepseekweb.PathCompletion
 		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 	}
+	// GitHub Copilot 的聊天端点在根下：/chat/completions。
+	// 但面板预设和历史配置里 baseUrl 常写成 https://api.githubcopilot.com/v1，
+	// 拼出来就是 /v1/chat/completions → 上游 404 page not found。
+	// 2026-12-02 实测：同一 token 直连 /chat/completions 是 200，
+	// 带 /v1 是 404，跟模型名、请求头都无关，纯粹是路径多了一层。
+	// 所以这里把末尾的 /v1 剥掉（与 WorkBuddy 同样的处理），
+	// 用户面板里怎么写都能通。
+	if kind == KindCopilot {
+		baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+	}
 	// Qoder 的请求体不是 OpenAI 形态：要重排成它的信封（business/parameters/model_config
 	// 那几段）、再套一层自定义 base64（查询参数 Encode=1），所以先在这里做完。
 	// 后面的 ChatHeaders 签名覆盖的正是这条线上串，两处必须用同一份。

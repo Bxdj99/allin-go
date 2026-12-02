@@ -78,6 +78,7 @@ git fetch origin main && git rev-list --count origin/main..main   # 必须是 0
 | 上传 422 | 同名资产已存在 | 先删旧资产 |
 | 上传 HTTP 000 / 断流 | 3.4MB 包不限速在移动网络下传不完 | `--limit-rate 300k --max-time 600` |
 | 「以为传失败了其实成功了」 | 422 是重复上传，第一次可能已成功 | 先查 assets 再决定 |
+| 面板「检查更新」永远拿不到下载地址 | 资产名传成 `AllIn-Go.zip`，而 `update.go` 只认 `AllIn-Go-v` 前缀 + `.zip`，等于看得见 Release、选中不了包 | 2026-11-30 已修：release.sh 用 `ASSET="AllIn-Go-$TAG.zip"` 上传 |
 
 **验收口径**：
 
@@ -85,6 +86,7 @@ git fetch origin main && git rev-list --count origin/main..main   # 必须是 0
 K=$(python3 -c "import json;print(json.load(open('/data/local/tmp/allin-run/data/config.json'))['server']['authKey'])")
 curl -s -H "Authorization: Bearer $K" http://127.0.0.1:6868/api/update/check
 # 期望：current 与 latest 一致，latestSource=release，branchVersion 也对得上
+# 且 url 必须是 .../AllIn-Go-vX.Y.Z.zip（不带版本号的资产名会让在线更新永远选不中）
 ```
 
 ---
@@ -169,6 +171,16 @@ setsid /data/adb/ksu/bin/busybox setuidgid 2000 /data/local/tmp/allin-run/allin 
   -config /data/local/tmp/allin-run/data/config.json \
   >> /data/adb/modules/allin/gateway.log 2>&1 < /dev/null &
 ```
+
+**⚠️ 手动重启必须用 `data/config.json`，不能用 `allin-run/config.json`**（2026-11-30 踩过）：
+
+根目录那个是「首次启动自动生成」的空配置（`providers: null`，371 字节）。
+用它启动，网关不报错、端口照样 LISTEN、版本号也对，
+但 `\/api\/accounts` 返回空数组 —— 表现成「账号全丢了」，极容易往上游找原因。
+真实账号在 `allin-run/data/config.json`（实测 4 家 18 个）。
+判据：`grep -c providers` 两个文件一比就知道。
+
+另外这个空配置一旦生成，面板保存会写回它，与 data 的账号永久分离 —— 发现后直接 `mv` 掉。
 
 **`setsid ... &` 会让 terminal 调用超时，这是正常的**（进程在后台）。用 `ps -A | grep allin-run/allin` 和 `ss -tln | grep 6868` 确认。
 
@@ -2030,7 +2042,6 @@ if in.BaseURL != "" {
 | provider/codex | transport |
 | bridge | image (含 requiresNative) / thinking_truncation |
 
-
 ---
 
 ## 8. v1.109.0（2026-12-01）：全供应商签到 + 登录态跨页面恢复
@@ -2119,3 +2130,175 @@ for f in guard watchdog; do p=$(cat /data/adb/modules/allin/run/$f.pid); \
 实测 v1.109.0 建完 Release 立刻查，接口还返回 `latest=v1.108.1`；
 约 1 分钟后同一接口正确返回 `latest=v1.109.0` 且 url 带版本号。
 **不是代码问题，是 GitHub/CDN 传播延迟**，别为这个去改 update.go。
+
+---
+
+## 9. Trae CN 整批「请求失败」：exposedModels 收窄 + 上游下架模型（2026-12-02 实测闭环）
+
+**症状**：APP 面板里 Trae CN 91 个模型全部「请求失败」，但同样的模型在网关
+`/v1/chat/completions` 能用。**这不是 TLS 指纹、也不是 4011 假限流**，别一上来怀疑那两样。
+
+**根因①（主因，88/91）：`exposedModels` 被收窄成 11 项**
+
+`config.json` 里 trae-cn 的 `exposedModels` 只剩 qwen 系 + sagitta + summary 等 11 个，
+其余模型在解析阶段就被判「存在但没勾选暴露」，直接 400，**根本不打上游**：
+
+```
+[400 模型解析失败] model="trae-cn/xxx" err=模型 trae-cn/xxx 存在但没勾选暴露
+（到面板「供应商 → Trae CN → 模型筛选」勾上并保存）
+```
+
+修法（走 API，别手改 config.json —— 手改不同步内存快照）：
+
+```bash
+K=$(python3 -c "import json;print(json.load(open('/data/local/tmp/allin-run/data/config.json'))['server']['authKey'])")
+python3 - <<'PY' > /tmp/expose.json
+import json
+c=json.load(open('/data/local/tmp/allin-run/data/config.json'))
+p=[x for x in c['providers'] if x['id']=='trae-cn'][0]
+print(json.dumps({"providerId":"trae-cn","models":p['models']}, ensure_ascii=False))
+PY
+curl -s -X POST http://127.0.0.1:6868/api/providers/models/expose \
+  -H "Authorization: Bearer $K" -H 'Content-Type: application/json' --data-binary @/tmp/expose.json
+# 期望 {"ok":true,"exposedModels":null,"note":"已全选，之后同步进来的新模型会自动暴露"}
+```
+
+全选后服务端把 `exposedModels` 置 **null** = 不限制，以后目录同步进来的新模型自动可用。
+
+**根因②：3 个上游已下架的死模型名**
+
+`deepseek-v3` / `Doubao-Seed-1.6` / `doubao-seed-1-6` 在当前上游目录里**根本不存在**，
+任何 function / model_name 组合都回 `code:4001`（HTTP 200 + SSE error 事件）。
+上游原话是 `the param is invalid`；网关翻译成「Trae 不支持请求的功能」是**误导**，
+查的时候别被这句带偏。
+
+**判据：拉在线目录对比**。在线目录接口不校验 TLS 指纹，Python 直连即可：
+
+```python
+# body: {"function":"chat_v3","config_names":None,"need_prompt":False,
+#        "current_config_info":None,"poly_prompt":True,"mode_type":None,"agent_type":None}
+# POST https://trae-api-cn.mchost.guru/api/ide/v1/get_detail_param
+# 回 config_info_list[].config_name 就是当前真实可用模型名
+# 六个 function 都查一遍：chat_v3 / solo_agent / solo_agent_lite / solo_work_lite / solo_coder / chat
+# （batch_get_detail_param 对免费账号只回 2001 not found，别用它）
+```
+
+不在任何目录里的模型名，从 `providers[].models` 里删掉（POST `/api/providers` 带 `{"id":"trae-cn","models":[...]}`）。
+
+**修完实测**：DeepSeek-V4-Pro / V4-Flash / 两个 -Official / deepseek-v4.1-flash /
+kimi-k2 / glm-4.6 / qwen-3.6-plus / Doubao-Seed-2.1-Turbo / step-5-preview
+全部 200 正常出流（含流式 SSE `reasoning_content`）。
+
+**剩下确实不行，属正常不是 bug**
+
+| 模型 | 现象 | 定性 |
+|---|---|---|
+| `browser_use_subagent` `computer_use_subagent` `aquila` `explore_sub_agent_v2` `file_search_agent` `sagitta` | 4001 | 目录里有但是 IDE 内部子代理，不是聊天模型 |
+| `kimi-k3.1-pro` 等 | `code:1005` → 429 | 账号额度/频率限制，等或换号 |
+| `custom_model_deepseek_*` `custom_model_gpt-*` | 4023 / 3003 | 自定义模型占位，没填真实端点 |
+
+**探针写法**：Go 侧必须走 `trae.DoFingerprinted`（utls 指纹 + 固定 Content-Length），
+裸 curl / Python 打 chat 一律 4011 假限流；但**目录接口不校验指纹**，Python 用
+`ssl._create_unverified_context()` 直连更快。
+
+---
+
+## 10. 同样的「整批请求失败」在别的供应商上：一次全量体检结论（2026-12-02）
+
+用户问「其他家会不会也有这问题」。实测 7 家全过一遍，**分三类，只有第一类是真 bug**。
+
+### 10.1 真 bug：GitHub Copilot baseUrl 多了 `/v1`（v1.112.0 修）
+
+**症状**：10 个模型全部 `404 page not found`，且**换任何模型名都一样**。
+
+**判据（一眼定性）**：报的是 `404 page not found`（纯文本、非 JSON），不是
+`model_not_supported`。前者是**路径打错**，后者才是模型名不对。这条区分很关键，
+否则会一直去换模型名。
+
+**根因**：面板预设把 baseUrl 写成 `https://api.githubcopilot.com/v1`，
+拼上 `/chat/completions` 就成了 `/v1/chat/completions`。
+实测同一 token：`/chat/completions` → 200，`/v1/chat/completions` → 404。
+
+**修法**（`internal/provider/provider.go` BuildRequest，与 WorkBuddy 同款处理）：
+
+```go
+if kind == KindCopilot {
+    baseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+}
+```
+
+单测 `provider_copilot_url_test.go` 锁住四种 baseUrl 写法，并保证自建反代的
+路径前缀（`https://proxy.example.com/copilot/v1`）不被误削。
+
+**修完还要换模型名**：路径通了之后原来的 `gpt-5` / `claude-sonnet-4.5` / `o3`
+等全变成 `model_not_supported`。该账号真实可用的只有：
+
+```
+gpt-4o gpt-4o-mini gpt-4.1 gpt-4.1-2025-04-14
+gpt-4o-2024-05-13 gpt-4o-2024-08-06 gpt-4o-2024-11-20 gpt-4o-mini-2024-07-18
+gpt-4-o-preview gpt-3.5-turbo-0613
+```
+
+（`/models` 里 43 个 chat 类型模型，逐个打 `/chat/completions` 只有这 10 个 200，
+其余 claude-* / gemini-* / kimi-* / mai-code-* 全部 `model_not_supported`；
+`copilot-search-a/b` 也 200 但属检索模型，别当聊天模型列。）
+
+**注意**：`/models` 的 `model_picker_enabled` 在这个账号上**全是 false**，
+拿它过滤会一个都不剩。必须靠「真打一次」定可用性。
+
+### 10.2 上游下架 / 内部子代理：不是 bug
+
+| 供应商 | 现象 | 定性 |
+|---|---|---|
+| trae-cn | `deepseek-v3` `Doubao-Seed-1.6` `doubao-seed-1-6` → 4001 | 上游目录已无此名（见 §9） |
+| trae-cn | `browser_use_subagent` `computer_use_subagent` `aquila` `explore_sub_agent_v2` `file_search_agent` `sagitta` | IDE 内部子代理，不是聊天模型 |
+| trae-cn | `custom_model_*` → 4023 / 3003 | 自定义模型占位，没填真实端点 |
+| workbuddy | `hy4free` `hy4-preview-f` `hy4-preview-exp` `hy4preview-exp1/2` → `not_found` | 目录里挂着但账号无权限 |
+| trae-cn | `kimi-k3.1-pro` → 1005 / 429 | 额度或频率限制 |
+
+### 10.3 严格模式「所有账号余额低于保底」：配置不是 bug
+
+`loomy` 的 `spark-x2.6`、`deepseek-v4-flash-1017`，`cline` 的唯一模型，都报：
+
+```
+所有账号的剩余积分都已低于保底值 50.0，严格模式拒绝派活
+```
+
+这是 v1.36 起的设计，改「用量」页保底值或关严格模式即可，别当故障查。
+
+### 10.4 全量体检的脚本骨架（可复用）
+
+网关侧并发探容易撞「网关正在处理其他大请求」的入站限流，**必须串行 + sleep**：
+
+```python
+import json, urllib.request, time
+K = '<authKey>'
+def probe(prov, m):
+    body = json.dumps({"model": f"{prov}/{m}",
+                       "messages": [{"role": "user", "content": "hi"}],
+                       "max_tokens": 8}).encode()
+    rq = urllib.request.Request('http://127.0.0.1:6868/v1/chat/completions',
+        data=body, headers={'Authorization': 'Bearer ' + K,
+                            'Content-Type': 'application/json'}, method='POST')
+    try:
+        with urllib.request.urlopen(rq, timeout=40) as r: t = r.read(3000).decode()
+    except urllib.error.HTTPError as e: t = e.read(3000).decode()
+    if '"choices"' in t: return 'OK'
+    return t[:100].replace('\n', ' ')   # 原文比猜测值钱
+for m in models:
+    print(m, probe(prov, m)); time.sleep(0.6)
+```
+
+> **别用 `curl` 做这个**：这台机器上 `/system/bin/curl` 是坏的，
+> 报 `CANNOT LINK EXECUTABLE "curl": cannot locate symbol "EVP_MD_CTX_create"`，
+> 而且 `subprocess` 里它**返回空字符串而不是报错**，会把所有模型误判成失败。
+> 用 Python `urllib` 或 busybox 之外的方式。
+
+### 10.5 拉上游真实目录（各 kind 的入口）
+
+| kind | 目录接口 | 备注 |
+|---|---|---|
+| trae | `POST /api/ide/v1/get_detail_param`，body 带 `function` | 六个 function 各查一遍；不校验 TLS 指纹，Python 直连即可 |
+| workbuddy | 网关 `GET /api/providers/catalog?providerId=x`（dryRun） | 或故意打一个死模型，错误里带 `available_models` |
+| copilot | `GET https://api.githubcopilot.com/models` | 需 `Copilot-Integration-Id: vscode-chat` 等头；**列表 ≠ 可用**，要真打 |
+| 其它 | 网关 `/api/providers/catalog` | 只支持 openai / workbuddy，其余回「该 kind 暂不支持目录同步」 |
