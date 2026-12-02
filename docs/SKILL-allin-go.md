@@ -2302,3 +2302,115 @@ for m in models:
 | workbuddy | 网关 `GET /api/providers/catalog?providerId=x`（dryRun） | 或故意打一个死模型，错误里带 `available_models` |
 | copilot | `GET https://api.githubcopilot.com/models` | 需 `Copilot-Integration-Id: vscode-chat` 等头；**列表 ≠ 可用**，要真打 |
 | 其它 | 网关 `/api/providers/catalog` | 只支持 openai / workbuddy，其余回「该 kind 暂不支持目录同步」 |
+
+---
+
+## 11. 🔴 探测「模型能不能用」的两个陷阱（2026-12-02 实测，踩了两次）
+
+给一堆模型做连通性体检时，**「返回 200」不等于「这个模型能用」**。
+本机两种机制会让死模型伪装成活的，两次都把我骗过去。
+
+### 11.1 陷阱一：降级链把请求悄悄换成别的模型
+
+`server.go` 有三层降级：同模型换号 → 同供应商换模型 → 下一个供应商（group）。
+`fallback.Chain(cfg, p, realModel)` 会把该供应商的**其它模型**排进候选。
+
+所以请求 `workbuddy/deepseek-v3-1-lkeap`（上游 500）时，网关自动换成
+`glm-5.3` 并返回 200，**看起来这个死模型是活的**：
+
+```
+[UPSTREAM] 500 ... model=deepseek-v3-1-lkeap
+模型降级生效: deepseek-v3-1-lkeap → glm-5.3（workbuddy/wb-xxx）
+```
+
+**判据：响应体里的 `model` 字段是实际出流模型，必须与请求的一致。**
+不一致 = 被降级了，原模型不可用。
+
+```python
+ms = re.findall(r'"model"\s*:\s*"([^"]+)"', t)
+real = ms[0] if ms else '?'
+verdict = 'OK' if real == m else f'降级->{real}'
+```
+
+日志侧对应 `grep '模型降级生效' gateway.log`。
+
+### 11.2 陷阱二：workbuddy 强制 SSE，`json.loads` 会崩
+
+workbuddy 即使 `stream=false` 也回 SSE（`: heartbeat` + `data: {...}`），
+`json.loads(整个响应)` 必然抛异常。若把异常当成失败，会得出「全部模型都挂了」的荒谬结论。
+
+**必须从 SSE 帧里提字段，不能整体 parse。**
+
+### 11.3 三类「返回 200 但其实不是它」的合法别名
+
+workbuddy 有一批模型名是**别名**，上游会重定向到别的模型，这是设计如此，不是故障：
+
+| 请求 | 实际出流 |
+|---|---|
+| `auto` | `glm-5.3-flash` |
+| `hy4std` / `balanced-model` / `deep-model` | `hy4` |
+| `fast-model` | `hy4-flash-free` |
+| `hy4-preview-ctrl` | `hy4-preview` |
+
+**别把这些当死名删掉。** 判断「该不该删」只看上游错误码：
+
+| 错误码 | 含义 | 处置 |
+|---|---|---|
+| `11102` `service info not found` | 模型确实没接入 | **删** |
+| `11158` `not allowed for user type [personal_free_user]` | 免费号不支持，付费号可以 | **留** |
+| `11150` `reasoning effort not supported` | 思考档位不匹配 | 换档位可解，留 |
+| `404 page not found` | **路径错**（不是模型问题） | 查 baseUrl，见 §10.1 |
+
+### 11.4 大供应商探测要后台跑
+
+trae-cn 88 个模型串行 + sleep 0.3 约需 6~8 分钟，超过单次 terminal 30s 上限。
+用 `terminal_job` 起后台任务，或分批：
+
+```bash
+python3 /data/local/tmp/probe_prov.py trae-cn   # 每 10 个打一次进度
+```
+
+### 11.5 2026-12-02 全量清理结果（可作为下次的基线）
+
+清理前 198 个模型，清理后 **119 个**，每个都实测过或确认是合法别名。
+
+| 供应商 | 前 | 后 | 删的依据 |
+|---|---|---|---|
+| trae-cn | 88 | 42 | 4001 / 4023 / 3003 |
+| workbuddy | 65 | 32 | 仅 11102（`service info not found`） |
+| github-copilot | 10 | 10 | 已换成本账号真实可用的 10 个 |
+| raccoon / loomy / cline / catpaw | 34 | 34 | 本来就干净 |
+
+**trae-cn 删掉的 46 个，按错误码分三类**（都是「看起来有、实际不能当聊天用」）：
+
+- **4001（23 个）**：`*-auto` 变体、IDE 内部子代理（`browser_use_subagent`
+  `computer_use_subagent` `aquila` `explore_sub_agent_v2` `file_search_agent`
+  `sagitta` `search_agent_qwen_fast*`）、`*_advisor*`、`input_optimization`、
+  `kimi-k2-0905` `kimi-k3-auto` `kimi-k3.1-pro-auto` `minimax-m2-auto`
+  `minimax-m2.1-auto` `glm-4.6-auto` `glm-5-turbo` `seed-code-pro-0430`
+  `Doubao-Seed-*-auto`
+- **4023（12 个）**：`custom_model_*`、`fast_apply*`、`summary`、`title_generation`、`qwen3-coder`
+- **3003（11 个）**：其余 `custom_model_*` 占位
+
+**workbuddy 只删 11102**，其余保留：
+
+- 8 个 `11158 not allowed for user type [personal_free_user]`（`hy3` `gpt-6-*`
+  `gemini-4-*` `kimi-k3.1-pro-highspeed`）**故意保留** —— 换成付费号就能用，
+  删了就再也想不起来配。
+- 6 个别名（`auto`→`glm-5.3-flash`、`hy4std`/`balanced-model`/`deep-model`→`hy4`、
+  `fast-model`→`hy4-flash-free`、`hy4-preview-ctrl`→`hy4-preview`）保留。
+
+**两个超时的**（`Doubao_1_6`、`doubao-for-auto`）单测 60s 也超时，
+不是拒绝也不是不存在，按「待观察」保留。
+
+### 11.6 清理配置的正确姿势
+
+```bash
+# 只传 models 会整体覆盖；exposedModels 会自动跟随（删掉的不会残留）
+curl -s -X POST http://127.0.0.1:6868/api/providers \
+  -H "Authorization: Bearer $K" -H 'Content-Type: application/json' \
+  -d '{"id":"trae-cn","models":["..."]}'
+```
+
+> 删完要复查 `exposedModels` 里有没有指向已删模型的悬空项 ——
+> 实测 `models` 被替换后 `exposedModels` 会变成 null（全暴露），不会留悬空。
