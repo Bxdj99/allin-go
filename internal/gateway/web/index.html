@@ -6160,7 +6160,8 @@ try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin �
 // 做法是运行时把 page 的直接子 .card 包一层 <details>，
 // 不改原 HTML 结构 —— 里面的 id 和 JS 绑定全部保持不变，
 // 避免「重构时误删 / 漏绑」那类事故。
-const FOLD_PAGES = ['page-providers', 'page-accounts', 'page-groups'];
+// 路由页内容少（只有 3 张卡），折叠反而多点一次，不折。
+const FOLD_PAGES = ['page-providers', 'page-accounts'];
 
 // 每页给每张卡取个标题，并算一个徽标数字（让收起状态也能看出要点）
 function foldCardLabel(pageId, card, idx) {
