@@ -517,15 +517,23 @@ func (s *Server) armAuthWaiter(flow *authFlow) {
 	if flow == nil || flow.ca == nil {
 		return
 	}
+	log.Printf("[AUTH] %s 回调钩子已装载（收到 code 将直接换票落盘）", flow.vendor)
 	flow.ca.onCode = func(code, state string) {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 			defer cancel()
-			status, done, msg := pollAuthFlow(ctx, flow, code, "")
+			// 必须走 pasted 分支：finish() 已经把 waiter 里的 code 取走了，
+			// 再从 f.ca.result() 拿只会拿到空 —— 那样 pollAuthFlow 永远返回
+			// pending，钩子静默退出，账号就是不进池（2026-12-02 实测踩坑）。
+			// 拼成完整回调链接传进去，splitCallbackCode 会解析出 code+state。
+			pasted := code
+			if state != "" {
+				pasted = "http://localhost/?code=" + url.QueryEscape(code) +
+					"&state=" + url.QueryEscape(state)
+			}
+			status, done, msg := pollAuthFlow(ctx, flow, pasted, "")
 			if status != "done" || done == nil {
-				if msg != "" {
-					log.Printf("[AUTH] 回调主动换票失败（%s）: %s", flow.vendor, msg)
-				}
+				log.Printf("[AUTH] 回调主动换票未完成（%s）status=%s msg=%s", flow.vendor, status, msg)
 				return
 			}
 			if err := s.saveAuthAccountReplacing(flow.vendor, done.acc, done.models, flow.replaceID); err != nil {
