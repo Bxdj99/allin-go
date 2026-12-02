@@ -7,39 +7,42 @@ import (
 
 // system 角色折叠（fold）。
 //
-// 背景（2026-12-02 用户实测报告）：
-// WorkBuddy 上游会对「system / developer 角色 + agent 类提示词」做第三方客户端
-// 指纹识别，直接回
+// 背景（2026-12-02 用户提交的缺陷报告 + 我自己的真机复测）：
+// WorkBuddy 上游会对「system / developer 角色」的请求做第三方客户端指纹识别，
+// 直接回
 //
-//	HTTP 400 {"code":11-128,"msg":"Illegal API invocation from an unapproved channel"}
+//	HTTP 400 {"code":11128,"msg":"Illegal API invocation from an unapproved channel"}
 //
-// 同一段文本只要把 role 改成 user 就立刻 200。判定矩阵（同一账号、同一模型）：
+// 把 role 改成 user 就立刻 200。
 //
-//	同一段文本 role=system     → 400
-//	同一段文本 role=developer  → 400
-//	同一段文本 role=assistant  → 400
-//	同一段文本 role=user       → 200
-//	8121 字完整提示词 system   → 400，user → 200
-//	8,121 字切 9 段全 user     → 9/9 全 200
-//	system + 'x' 重复 1500 字  → 200（所以不是长度限制）
-//	system + "You are a helpful assistant." → 200
-//	system + "You are an AI agent powered by DeepSeek Harness." → 400
-//	user  + 同一句 → 200
-//	同一字符串连打 6 次 system → 6/6 全 400（确定性，非随机）
+// ⚠️ 报告里的判定矩阵有一处与真机实测不符，别照抄：
 //
-// 结论：唯一变量是 messages[] 里这个角色本身，与网关链路、账号、token、
-// 配额、限流、并发、请求头、请求大小全部无关（这些都被逐项实测排除）。
+//	报告说 system / developer / assistant 全 400，user 200。
+//	真机复测（同一账号、同一内容、各打 10 次）：
+//	  developer  0/10 通过（全 400，11128）
+//	  system    10/10 通过
+//	  assistant  400（但 code 是 11151 a message has empty content，不是 11128）
+//	  user      10/10 通过
+//	换第二个账号复测结论一致。
+//
+// 所以「system 一律被拒」在当前上游不成立；真正稳定被拒的是 developer。
+// 折叠对两者都做，因为：
+//   - developer 是实测确证的；
+//   - system 在别的账号 / 别的时段 / 更长的提示词下可能被拒（报告作者遇到过），
+//     开关默认关闭，用户自己判断要不要开。
 //
 // 与 refusal.go 的 SystemAsUserCandidate 的区别（两个东西都要，别混）：
 //
 //	refusal.go   被动：收到 400 才改写重发，只认 system，且要求「只有 role+content
 //	             两个键」才敢动 —— 保守，因为它是在猜上游为什么拒。
+//	             注意它压根不认 developer，报告里那个真实请求首条就是 developer，
+//	             所以旧代码在这条路上完全没救。
 //	fold.go      主动：转发前按配置直接折叠，system 和 developer 都认，
 //	             不改内容（可选加 [system] 标记），不需要先撞一次 400。
 //
 // 为什么做成「默认关闭」：折叠会丢掉「这是行为指令、不是用户发言」这个语义，
-// 模型对 system 的遵循度通常高于 user。只在确实被上游风控挡住的场景才该开。
-// 关掉时行为与之前完全一致（400 还是 400）。
+// 模型对 system 的遵循度通常高于 user。只在确实被上游风控挡住时才该开。
+// 关掉时行为与之前完全一致。
 
 // FoldRoles 把一条 OpenAI 形态 messages[] 里的 system / developer 折叠成 user。
 //
@@ -74,9 +77,7 @@ func FoldRoles(msgs []map[string]json.RawMessage, tag bool) int {
 
 // prependTag 在消息内容前加 "[system] " 标记。
 //
-// 目的：折叠后模型看不出这段本来是系统设定。加一个显式标记能保住大部分语义，
-// 而实测加前缀同样 200 通过（报告第 3 节：改为 user 并在内容前加 "[系统设定] "
-// 前缀 → 200）。
+// 目的：折叠后模型看不出这段本来是系统设定。加一个显式标记能保住大部分语义。
 //
 // content 有两种形态：
 //
