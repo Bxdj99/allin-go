@@ -13,6 +13,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"log"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -176,6 +177,7 @@ func authVendorNames() []string {
 // 各家中间状态类型都不一样，这里用「每个 vendor 一个字段」的写法存着，
 // poll 时按 flow.vendor 分派 —— 比塞 any 少一次类型断言，也更好读。
 type authFlow struct {
+	id       string // 面板轮询用的 flowId，落盘后删流要用
 	vendor   string
 	provider string
 	created  time.Time
@@ -220,6 +222,11 @@ var (
 // 为什么要自己起监听：手机上的网关和浏览器是同一台机器，
 // 授权页跳到 localhost 时正好能打到我们；做不到时面板还有「粘贴回调链接」兜底。
 type codeWaiter struct {
+	// onCode 是「回调收到 code 时」的钩子：由网关注入，
+	// 负责立刻换票 + 写账号 —— 不再等面板下一次轮询。
+	// 2026-12-02 教训：授权成功后用户停在回调页回不了面板，
+	// 轮询已断，账号迟迟不落盘；等用户手动回来黄花菜都凉了。
+	onCode func(code, state string)
 	mu    sync.Mutex
 	code  string
 	state string
@@ -254,7 +261,21 @@ func startCodeWaiter(port int, path string) (*codeWaiter, error) {
 			return
 		}
 		cw.finish(code, q.Get("state"), nil)
-		_, _ = io.WriteString(w, "<h3>授权完成，可以关闭此页并回到面板。</h3>")
+		// 主动完成换票与落盘：不等面板轮询。
+		if cw.onCode != nil {
+			go cw.onCode(code, q.Get("state"))
+		}
+		// 回调页 1 秒后自动跳回网关面板 —— 用户不再被困在这一页。
+		_, _ = io.WriteString(w, `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>授权完成</title></head>
+<body style="font-family:system-ui;background:#0d1117;color:#e6edf3;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+<div style="text-align:center">
+<h3 style="margin:0 0 8px">✅ 授权完成，正在写入账号…</h3>
+<p style="color:#8b949e;margin:0">正在返回面板</p>
+</div>
+<script>setTimeout(function(){location.href='http://127.0.0.1:6868/';},1000)</script>
+</body></html>`)
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	return cw, nil
@@ -358,8 +379,13 @@ func (s *Server) handleAuthStart(w http.ResponseWriter, r *http.Request, vendor 
 
 	flowID := newAuthFlowID()
 	authFlowsMu.Lock()
+	flow.id = flowID
 	authFlows[flowID] = flow
 	authFlowsMu.Unlock()
+
+	// 回调一收到 code 就后台换票+落盘，不等面板轮询：
+	// 用户可能被困在回调页或面板已断开，轮询来不了，账号就一直不进池。
+	s.armAuthWaiter(flow)
 
 	flow.replaceID = strings.TrimSpace(startIn.ReplaceAccountID)
 	payload["ok"] = true
@@ -479,6 +505,39 @@ func (s *Server) handleAuthPoll(w http.ResponseWriter, r *http.Request, vendor s
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// armAuthWaiter 给 authFlow 的回调接收器装上「收到 code 立刻换票写盘」的钩子。
+//
+// 没有它时，授权成功后 code 躺在 codeWaiter 里等面板轮询来取；
+// 用户被困在回调页/面板轮询已断时，账号迟迟不落盘。
+// 装上后回调一到，后台 goroutine 立刻跑完整 pollAuthFlow（换票+保存），
+// 用户回到面板时账号已经在池里了。
+func (s *Server) armAuthWaiter(flow *authFlow) {
+	if flow == nil || flow.ca == nil {
+		return
+	}
+	flow.ca.onCode = func(code, state string) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			status, done, msg := pollAuthFlow(ctx, flow, code, "")
+			if status != "done" || done == nil {
+				if msg != "" {
+					log.Printf("[AUTH] 回调主动换票失败（%s）: %s", flow.vendor, msg)
+				}
+				return
+			}
+			if err := s.saveAuthAccountReplacing(flow.vendor, done.acc, done.models, flow.replaceID); err != nil {
+				log.Printf("[AUTH] 回调主动落盘失败（%s）: %v", flow.vendor, err)
+				return
+			}
+			authFlowsMu.Lock()
+			delete(authFlows, flow.id)
+			authFlowsMu.Unlock()
+			log.Printf("[AUTH] %s 登录成功（回调直落盘）: %s", flow.vendor, done.name)
+		}()
+	}
 }
 
 // ---------- 起流程 ----------
