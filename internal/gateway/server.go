@@ -791,6 +791,37 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 	}
 
+	// system 角色折叠（fold.go）：把 messages[] 里的 system / developer 改成 user。
+	//
+	// 为什么放在这个位置（顺序有讲究，别乱挪）：
+	//   - 必须在 scrub 之后：scrub 只认 system / developer，折成 user 它就扫不到了；
+	//   - 必须在注入之后：注入会新塞一条 role=system，先折后注入等于白折，
+	//     上游照样按「有 system 角色」判指纹；
+	//   - 必须在构造上游请求体之前：这是「改请求体」的最后一站。
+	//
+	// 为什么需要（2026-12-02 实测）：WorkBuddy 对「system / developer 角色 + agent 类
+	// 提示词」做第三方客户端指纹识别，直接回
+	//   400 {"code":11-128,"msg":"Illegal API invocation from an unapproved channel"}
+	// 同一段文本只把 role 改成 user 就立刻 200（判定矩阵：system/developer/assistant
+	// 全 400，user 200；连打 6 次 system 6/6 全 400，确定性非随机）。
+	// 与账号、token、配额、限流、并发、请求头、请求大小均无关，都被逐项实测排除。
+	//
+	// 默认关闭：折叠会丢掉「这是行为指令、不是用户发言」的语义，
+	// 模型对 system 的遵循度通常高于 user。只在确实被上游风控挡住时才该开。
+	// Anthropic 形态不动：它的 system 是顶层独立字段，折进 messages 会改变整个请求结构。
+	if upstreamProto == protocolOpenAI {
+		if folded, n, ferr := prompt.FoldOpenAI(upstreamBody, cfg.Prompt.FoldSystemToUserOn(), cfg.Prompt.FoldTagOn()); ferr == nil {
+			if n > 0 {
+				upstreamBody = folded
+				log.Printf("system 角色折叠: %d 条 system/developer → user", n)
+			}
+		} else {
+			// 折叠失败就原样发：宁可让上游按原样拒（有 400 可查），
+			// 也不要因为改写失败把整个请求搞坏。
+			log.Printf("system 角色折叠失败（按原样发送）: %v", ferr)
+		}
+	}
+
 	// 流式请求要上游把 token 用量带回来：OpenAI 系补 stream_options.include_usage。
 	// 不认识这个字段的上游会直接忽略，无害；Anthropic 协议本来就在 message_delta 里给。
 	if upstreamProto == protocolOpenAI {

@@ -1176,6 +1176,8 @@
         <option value="passthrough">passthrough — 原样转发，不注入</option>
         <option value="inject">inject — 插在客户端提示词前面（压过它）</option>
         <option value="replace">replace — 丢掉客户端自带的，只用自己的</option>
+        <option value="scrub">scrub — 保留客户端的，只剥掉第三方 agent 身份行</option>
+        <option value="inject+scrub">inject+scrub — 先剥身份行，再前置自己的提示词</option>
       </select>
     </div>
     <div class="field">
@@ -1187,6 +1189,39 @@
       <button class="btn" id="btnReloadPrompt">重新加载</button>
     </div>
     <div id="promptMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+
+    <details class="fold" style="margin-top:12px">
+      <summary>
+        <span class="fold-title">system 角色折叠</span>
+        <span class="fold-badge" id="foldBadge">—</span>
+        <span class="fold-hint">上游按 role 判第三方客户端时开这个</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          转发前把 <code>messages[]</code> 里的 <code>role=system</code> /
+          <code>role=developer</code> 改成 <code>role=user</code>，内容不动。<br>
+          为什么需要：WorkBuddy 对「system/developer 角色 + agent 类提示词」做第三方客户端指纹识别，
+          直接回 <code>400 code:11-128 Illegal API invocation from an unapproved channel</code>。
+          实测同一段文本 <b>system / developer / assistant 全 400，user 200</b>，
+          与账号、token、配额、限流、并发、请求头、请求大小都无关。<br>
+          <b>默认关闭</b>：折叠会丢掉「这是行为指令、不是用户发言」的语义，
+          模型对 system 的遵循度通常高于 user。没被上游挡住就别开。
+        </div>
+        <div class="field">
+          <label>折叠 system / developer → user</label>
+          <button class="btn" id="btnFoldToggle">状态未知</button>
+        </div>
+        <div class="field">
+          <label>折叠时加 <code>[system] </code> 标记（帮模型区分这段本来是系统设定）</label>
+          <button class="btn" id="btnFoldTagToggle">状态未知</button>
+        </div>
+        <div class="dim" style="font-size:11px;margin-top:6px">
+          只动 OpenAI 形态的 <code>messages[]</code>。<code>user</code> / <code>assistant</code> /
+          <code>tool</code> 一个都不碰（动了会破坏对话结构与工具配对）。
+          Anthropic 形态不动 —— 它的 system 是顶层独立字段，折进 messages 会改变整个请求结构。
+        </div>
+      </div>
+    </details>
   </div>
 
   <div class="card">
@@ -4385,6 +4420,43 @@ function restorePendingLogin() {
   return true;
 }
 
+// ---------- system 角色折叠 ----------
+// 折叠开关独立保存：不跟「提示词正文」共用保存按钮，
+// 否则改模式时会连带覆盖用户刚调好的折叠设置（压缩/裁剪合并过一次的教训）。
+let _fold = { toUser: false, tag: true };
+
+function renderFold() {
+  const b1 = el('btnFoldToggle'), b2 = el('btnFoldTagToggle'), badge = el('foldBadge');
+  if (b1) {
+    b1.textContent = _fold.toUser ? '已开启（点此关闭）' : '已关闭（点此开启）';
+    b1.className = _fold.toUser ? 'btn primary' : 'btn';
+  }
+  if (b2) {
+    b2.textContent = _fold.tag ? '已开启（点此关闭）' : '已关闭（点此开启）';
+    b2.className = _fold.tag ? 'btn primary' : 'btn';
+  }
+  if (badge) {
+    // 与压缩/裁剪徽标同款口径：颜色直接写 inline style（面板没有 .warn 类）
+    badge.textContent = _fold.toUser ? '折叠中' : '关闭';
+    badge.style.color = _fold.toUser ? '#d29922' : 'var(--dim)';
+  }
+}
+
+async function saveFold() {
+  try {
+    const d = await api('/api/prompt', {
+      method: 'POST',
+      body: { foldSystemToUser: _fold.toUser, foldTag: _fold.tag },
+    });
+    _fold = { toUser: !!d.foldSystemToUser, tag: d.foldTag !== false };
+    renderFold();
+    toast(_fold.toUser ? '已开启 system 折叠，下一个请求生效' : '已关闭 system 折叠', 'ok');
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
+    await loadPrompt();
+  }
+}
+
 // ---------- 系统提示词注入 ----------
 async function loadPrompt() {
   const modeEl = el('promptMode'), textEl = el('promptText');
@@ -4394,6 +4466,8 @@ async function loadPrompt() {
     modeEl.value = d.mode || 'passthrough';
     textEl.value = d.inline || '';
     el('promptLen').textContent = '（' + (textEl.value.length) + ' 字符）';
+    _fold = { toUser: !!d.foldSystemToUser, tag: d.foldTag !== false };
+    renderFold();
   } catch (e) {
     el('promptMsg').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
   }
@@ -4407,10 +4481,17 @@ async function savePrompt() {
     return;
   }
   try {
-    const d = await api('/api/prompt', { method: 'POST', body: { mode, inline } });
+    // 把两个折叠开关的当前值一并回传：后端用指针区分「没传」与「显式关掉」，
+    // 但显式传当前值最稳，避免任何一端漏了保留逻辑就把用户设置冲掉。
+    const d = await api('/api/prompt', {
+      method: 'POST',
+      body: { mode, inline, foldSystemToUser: _fold.toUser, foldTag: _fold.tag },
+    });
     el('promptMsg').innerHTML = '<span class="ok">已保存（' + (d.length || 0) + ' 字符，mode=' + mode + '），下一个请求生效</span>';
     toast('提示词已保存', 'ok');
     el('promptLen').textContent = '（' + inline.length + ' 字符）';
+    _fold = { toUser: !!d.foldSystemToUser, tag: d.foldTag !== false };
+    renderFold();
   } catch (e) {
     el('promptMsg').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
     toast(e.message, 'err');
@@ -5590,6 +5671,8 @@ on('btnApplyUpdate', 'click', applyUpdate);
 on('btnSaveEffort', 'click', saveEffort);
 on('btnReloadEffort', 'click', loadEffort);
 on('btnSavePrompt', 'click', savePrompt);
+on('btnFoldToggle', 'click', () => { _fold.toUser = !_fold.toUser; saveFold(); });
+on('btnFoldTagToggle', 'click', () => { _fold.tag = !_fold.tag; saveFold(); });
 on('btnReloadPrompt', 'click', loadPrompt);
 on('promptText', 'input', () => { el('promptLen').textContent = '（' + el('promptText').value.length + ' 字符）'; });
 on('btnNewKey', 'click', createKey);

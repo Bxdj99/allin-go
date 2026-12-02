@@ -27,11 +27,13 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"mode":   cfg.Prompt.Mode,
-			"inline": text,
-			"file":   cfg.Prompt.File,
-			"length": len(text),
+			"ok":               true,
+			"mode":             cfg.Prompt.Mode,
+			"inline":           text,
+			"file":             cfg.Prompt.File,
+			"length":           len(text),
+			"foldSystemToUser": cfg.Prompt.FoldSystemToUserOn(),
+			"foldTag":          cfg.Prompt.FoldTagOn(),
 			"modes": []map[string]string{
 				{"value": "passthrough", "label": "passthrough — 原样转发，不注入"},
 				{"value": "inject", "label": "inject — 插在客户端提示词前面（压过它）"},
@@ -47,6 +49,10 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 			Mode   string `json:"mode"`
 			Inline string `json:"inline"`
 			File   string `json:"file"`
+			// 两个折叠开关用指针：区分「没传」与「显式关掉」。
+			// 用 bool 的话面板只改 mode 时会把开关意外重置成 false。
+			FoldSystemToUser *bool `json:"foldSystemToUser"`
+			FoldTag          *bool `json:"foldTag"`
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON 解析失败: " + err.Error()})
@@ -78,20 +84,35 @@ func (s *Server) handlePrompt(w http.ResponseWriter, r *http.Request) {
 		_, inline, file := prompt.MergeConfig(
 			cfg.Prompt.Mode, cfg.Prompt.Inline, cfg.Prompt.File,
 			mode, body.Inline, strings.TrimSpace(body.File))
+		// 折叠开关沿用原值，只有显式传了才改 —— 与上面 MergeConfig 的「只覆盖传进来的」同一口径。
+		foldToUser := cfg.Prompt.FoldSystemToUser
+		if body.FoldSystemToUser != nil {
+			v := *body.FoldSystemToUser
+			foldToUser = &v
+		}
+		foldTag := cfg.Prompt.FoldTag
+		if body.FoldTag != nil {
+			v := *body.FoldTag
+			foldTag = &v
+		}
 		cfg.Prompt = config.PromptConfig{
-			Mode:   mode,
-			Inline: inline,
-			File:   file,
+			Mode:             mode,
+			Inline:           inline,
+			File:             file,
+			FoldSystemToUser: foldToUser,
+			FoldTag:          foldTag,
 		}
 		if err := s.store.Save(cfg); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存失败: " + err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"mode":   mode,
-			"length": len(inline),
-			"hint":   "已保存，下一个请求立即生效（无需重启）",
+			"ok":               true,
+			"mode":             mode,
+			"length":           len(inline),
+			"foldSystemToUser": cfg.Prompt.FoldSystemToUserOn(),
+			"foldTag":          cfg.Prompt.FoldTagOn(),
+			"hint":             "已保存，下一个请求立即生效（无需重启）",
 		})
 		return
 	}

@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.112.0-go
-versionCode=218140
+version=v1.113.0-go
+versionCode=218150
 author=M0SS
-description=纯 Go 静态二进制 AI 网关：OpenAI/Anthropic 双协议入口、账号池轮转与失败换号、WorkBuddy 完整反代与每日签到、积分感知选号、局域网共用、账号批量导入导出、日志面板、积分消耗统计、会话绑定/四种账号路由策略、切号保底、网关中间件、凭据到期预警、分层失败诊断、出站限流、入站内存预算、文本隐私脱敏、对话谱系识别、账号代际、工具调用严格校验、备份原子写、自定义模型别名、端点探测；**v1.112.0 修 Copilot 路径：baseUrl 末尾的 /v1 会被剥掉，修复面板预设写成 https://api.githubcopilot.com/v1 时所有请求 404 page not found（此前 10 个模型全部不可用）**；**v1.111.0 逐请求积分明细：用量页新增「逐请求积分」折叠卡片，每次请求一行显示账号/模型/输入输出 token/缓存命中/估算消耗/耗时，可切换最近 50~200 条并给出窗口合计，用于一条条核对积分下降是否合理**；**v1.110.0 修时区与保底：内嵌 tzdata 并自动对齐系统时区（此前进程跑在 UTC，keepaliveHours=[22] 实际在本地 06:00 触发，表现为 Token 保活从未执行）；余额判断改用「快照扣减估算消耗」的有效余额，修复余额轮询空窗期保底失效导致积分被烧穿**；**v1.109.0 全供应商签到：守护进程到点跑 7 家签到（不再只有 WorkBuddy），任务页新增签到状态清单（未登录的家也列出），登录流跳浏览器后回来浮条与轮询自动接上**；v1.108.1 降级换模型时清掉思考档位（修复 11150 reasoning effort 不支持、换号不换模型不动）；12 家额度查询、7 家签到；非 root 运行，常驻内存约 8MB
+description=纯 Go 静态二进制 AI 网关：OpenAI/Anthropic 双协议入口、账号池轮转与失败换号、WorkBuddy 完整反代与每日签到、积分感知选号、局域网共用、账号批量导入导出、日志面板、积分消耗统计、会话绑定/四种账号路由策略、切号保底、网关中间件、凭据到期预警、分层失败诊断、出站限流、入站内存预算、文本隐私脱敏、对话谱系识别、账号代际、工具调用严格校验、备份原子写、自定义模型别名、端点探测；**v1.113.0 system 角色折叠：新增默认关闭的开关，转发前把 messages[] 里的 role=system/developer 改成 user（内容不动、可选加 [system] 前缀），修复 WorkBuddy 对 system/developer 角色回 400 code:11128 Illegal API invocation from an unapproved channel（实测同一份 32KB 请求含 8121 字 developer 提示词 + 64 tools：关闭时 400，开启后 200；user/assistant/tool 角色一个都不碰，tools 原样透传）**；v1.112.0 修 Copilot 路径：baseUrl 末尾的 /v1 会被剥掉，修复面板预设写成 https://api.githubcopilot.com/v1 时所有请求 404 page not found；v1.111.0 逐请求积分明细；v1.110.0 内嵌 tzdata 并自动对齐系统时区、余额判断改用快照扣减估算消耗；v1.109.0 全供应商签到；12 家额度查询、7 家签到；非 root 运行，常驻内存约 8MB

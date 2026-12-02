@@ -336,6 +336,32 @@ type PromptConfig struct {
 	Mode   string `json:"mode,omitempty"`
 	File   string `json:"file,omitempty"`
 	Inline string `json:"inline,omitempty"`
+
+	// FoldSystemToUser 把 messages[] 里的 system / developer 角色折叠成 user 再转发。
+	//
+	// 为什么需要（2026-12-02 实测）：WorkBuddy 上游对「system / developer 角色 +
+	// agent 类提示词」做第三方客户端指纹识别，直接回
+	//   400 {"code":11-128,"msg":"Illegal API invocation from an unapproved channel"}
+	// 同一段文本只把 role 改成 user 就立刻 200。判定矩阵证实唯一变量就是这个角色，
+	// 与账号、token、配额、限流、并发、请求头、请求大小全部无关（逐项实测排除）。
+	//
+	// 默认关闭：折叠会丢掉「这是行为指令、不是用户发言」的语义，模型对 system 的
+	// 遵循度通常高于 user。只在确实被上游风控挡住时才该开。关掉时行为不变。
+	FoldSystemToUser *bool `json:"foldSystemToUser,omitempty"`
+
+	// FoldTag 折叠时在内容前加 "[system] " 标记，帮模型区分「这段本来是系统设定」。
+	// 实测加前缀同样 200 通过。默认开启（仅在 FoldSystemToUser 打开时才有意义）。
+	FoldTag *bool `json:"foldTag,omitempty"`
+}
+
+// FoldSystemToUserOn 返回 system 角色折叠开关，未配置视为关闭。
+func (c PromptConfig) FoldSystemToUserOn() bool {
+	return c.FoldSystemToUser != nil && *c.FoldSystemToUser
+}
+
+// FoldTagOn 返回折叠时是否加 "[system] " 标记，默认开启。
+func (c PromptConfig) FoldTagOn() bool {
+	return c.FoldTag == nil || *c.FoldTag
 }
 
 // ReasoningConfig 是思考强度（reasoning effort）配置。
