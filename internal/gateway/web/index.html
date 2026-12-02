@@ -62,6 +62,19 @@
   .page > details.foldcard > .card {
     border:none; background:transparent; padding:0 0 14px; margin-bottom:0; border-radius:0;
   }
+  /* 折叠卡的标题已经在 summary 里了，卡内 h2 再显示一遍就是重复。
+     但 h2 里常带操作按钮（刷新/保存），不能整块隐藏 —— 只把纯文字藏掉，
+     保留按钮行。做法：h2 设为零字号，再把按钮恢复字号。 */
+  .page > details.foldcard > .card > h2 {
+    font-size:0 !important; margin:0 !important; letter-spacing:0 !important;
+    min-height:0; gap:0;
+  }
+  .page > details.foldcard > .card > h2 > button,
+  .page > details.foldcard > .card > h2 > .btn,
+  .page > details.foldcard > .card > h2 > span {
+    font-size:12px !important; letter-spacing:normal !important;
+  }
+  .page > details.foldcard > .card > h2 > span.dim { font-size:11px !important; }
   .page > details.foldcard > summary .fold-badge {
     margin-left:auto; font-size:11px; color:var(--dim);
   }
@@ -867,7 +880,7 @@
       把原始错误计数翻译成<b>能看懂的问题</b>：哪类错、要不要管、该怎么办。
       「额度用尽」「限频」属于正常消耗，不算故障。
     </div>
-    <div id="diagBox"><div class="dim">加载中…</div></div>
+    <div id="logDiagBox"><div class="dim">加载中…</div></div>
   </div>
 
   <div class="card">
@@ -4129,20 +4142,28 @@ function providerLabel(key) {
 }
 
 // failKind: 把原始错误翻译成人话分类
+// 判定顺序很关键：必须先认「鉴权/凭据」，再认「额度」。
+// 否则「额度接口鉴权失败」会先命中 /额度/ 被误判成「额度用尽」——
+// 实际它是 token 失效，处置办法完全不同（要重新登录，不是等重置）。
 function failKind(msg) {
   const s = String(msg || '');
   if (!s) return null;
-  if (/限流|限频|频繁|too many|rate.?limit|6004|14003|429/i.test(s)) return { text: '限频', cls: 'warn' };
-  if (/额度|quota|exhaust|14018|11140|积分|credits/i.test(s)) return { text: '额度用尽', cls: 'err' };
-  if (/鉴权|401|403|登录|auth|token|凭据/i.test(s)) return { text: '需重登', cls: 'err' };
+  // 1) 凭据类最优先
+  // 注意 401/403 必须带词边界：14018 里含 "401"，不加边界会被误判成凭据失效
+  if (/鉴权|\b401\b|\b403\b|登录失效|未授权|unauthor|凭据失效|invalid_grant|revoked/i.test(s)) return { text: '需重登', cls: 'err' };
+  // 2) 限频：既认错误码也认文案
+  if (/限流|限频|频繁|频率|too many|rate.?limit|frequency limit|6004|14003|\b429\b/i.test(s)) return { text: '限频', cls: 'warn' };
+  // 3) 额度真的用尽
+  if (/额度用尽|额度不足|余额不足|quota|exhaust|14018|11140|积分.*(用尽|不足)|credits.*exhaust/i.test(s)) return { text: '额度用尽', cls: 'err' };
+  // 4) 其余
   if (/超时|timeout|deadline/i.test(s)) return { text: '超时', cls: 'warn' };
-  if (/网络|network|dial|连接/i.test(s)) return { text: '网络异常', cls: 'warn' };
+  if (/网络|network|dial|连接|refused|unreachable/i.test(s)) return { text: '网络异常', cls: 'warn' };
   return { text: s.slice(0, 20), cls: 'err' };
 }
 
 // stateBadge: 一行渲染出当前状态（含冷却倒计时）
 function stateBadge(r) {
-  if (r.cooling) {
+  if (r.cooling === true) {
     const sec = Number(r.coolRemainSec || 0);
     const k = failKind(r.lastFailure);
     const label = k ? k.text : '冷却';
@@ -4150,7 +4171,9 @@ function stateBadge(r) {
     return '<span class="badge warn">' + esc(label) + ' · 剩 ' + esc(t) + '</span>' +
       (r.lastFailure ? '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.lastFailure).slice(0, 40)) + '</div>' : '');
   }
-  if (r.needRelogin) {
+  // 注意：needRelogin 字段是「有问题才带」，但存在时可能为 false，
+  // 必须显式比 true，不能靠真值判断。
+  if (r.needRelogin === true) {
     return '<span class="badge err">需重新登录</span>';
   }
   if (r.lastFailure) {
@@ -4180,7 +4203,7 @@ const DIAG_META = {
 };
 
 async function loadDiag() {
-  const box = el('diagBox');
+  const box = el('logDiagBox');
   if (!box) return;
   try {
     const d = await api('/api/quality');
@@ -4237,11 +4260,11 @@ async function loadAccountStatus() {
     if (!rows.length) { box.innerHTML = '<div class="empty">还没有账号调用记录（发起一次请求后才有）</div>'; return; }
 
     // 能用的排前面，冷却/需重登的沉底，方便一眼看到「现在该用谁」
-    const score = (r) => (r.needRelogin ? 3 : (r.cooling ? 2 : (r.creditsReady ? 0 : 1)));
+    const score = (r) => (r.needRelogin === true ? 3 : (r.cooling === true ? 2 : (r.creditsReady === true ? 0 : 1)));
     rows.sort((a, b) => score(a) - score(b));
 
-    const usable = rows.filter((r) => !r.needRelogin && !r.cooling && r.creditsReady !== false);
-    const blocked = rows.filter((r) => r.needRelogin || r.cooling);
+    const usable = rows.filter((r) => r.needRelogin !== true && r.cooling !== true && r.creditsReady === true);
+    const blocked = rows.filter((r) => r.needRelogin === true || r.cooling === true);
 
     box.innerHTML =
       '<div class="dim" style="font-size:12px;margin-bottom:8px">' +
@@ -5944,7 +5967,9 @@ function foldCardLabel(pageId, card, idx) {
 function foldPageCards(pageId) {
   const page = document.getElementById(pageId);
   if (!page) return;
-  // 只折叠直接子卡片：嵌套在里面的 card 保持原样
+  // 只折叠直接子卡片：嵌套在里面的 card 保持原样。
+  // 注意：分区标题 .sec 是 .card 的兄弟节点，不能被包进 details，
+  // 否则会出现「分区标题跑到折叠卡里面」的错乱 —— 这里只处理 .card。
   Array.from(page.children).forEach((card, i) => {
     if (!card.classList || !card.classList.contains('card')) return;
     if (card.dataset.folded === '1') return;
