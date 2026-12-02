@@ -5942,7 +5942,9 @@ try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin �
 // 不改原 HTML 结构 —— 里面的 id 和 JS 绑定全部保持不变，
 // 避免「重构时误删 / 漏绑」那类事故。
 // 路由页内容少（只有 3 张卡），折叠反而多点一次，不折。
-const FOLD_PAGES = ['page-providers', 'page-accounts'];
+// 折叠已关闭：实测 details 默认收起会让供应商页看起来像「加载不出来」，
+// 用户分不清是没数据还是被收起。卡片数量不多，全展开更好用。
+const FOLD_PAGES = [];
 
 // 每页给每张卡取个标题，并算一个徽标数字（让收起状态也能看出要点）
 function foldCardLabel(pageId, card, idx) {
