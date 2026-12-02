@@ -201,6 +201,25 @@ func (p *Pool) accountBelowReserve(st *acctState, now time.Time) bool {
 	return p.effRemainingLocked(st) <= p.creditFloor()
 }
 
+// AdmissibleNow 用「刚刚查回来的余额」判断这个账号现在还能不能承接请求。
+//
+// 与 shouldSwitchAway 的区别：不看缓存命中率，只看钱，也不看快照年龄
+// （调用方保证刚刷新成功）。用在「每次请求前同步查余额」这条路径上。
+//
+// 用户明确要求：保底必须靠新鲜账本判断，不能被 60 秒内的旧数字糊弄 ——
+// 一次大请求就能吃掉 10~20 分，60 秒足够连发两次把门槛烧穿。
+func (p *Pool) AdmissibleNow(pid, aid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.creditsAt.IsZero() {
+		// 没有任何余额信息：不额外拦截，交给原有 shouldSwitchAway 决定。
+		// 在这里拦会让「余额接口临时故障」直接变成「全部账号不可用」。
+		return true
+	}
+	return p.effRemainingLocked(st) > p.creditFloor()
+}
+
 // creditUnknown 判断余额快照是否「过期或不存在」。
 func (p *Pool) creditUnknown(st *acctState, now time.Time) bool {
 	return st == nil || st.creditsAt.IsZero() || now.Sub(st.creditsAt) > creditsStale
@@ -253,6 +272,12 @@ func (p *Pool) creditFloor() float64 {
 		return amount
 	}
 	return CreditsFloor
+}
+
+// CreditFloor 是 creditFloor 的公开版本，给「请求前同步查余额」这条路径用：
+// 查到余额后需要把门槛值打日志、并和余额比较，那边在 gateway 包里拿不到私有方法。
+func (p *Pool) CreditFloor() float64 {
+	return p.creditFloor()
 }
 
 // NewPool 构造账号池。

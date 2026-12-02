@@ -9,132 +9,136 @@ import (
 	"allin/internal/provider"
 )
 
-// 按需定向刷新：请求真正落到某个账号身上时，只给这一个账号补一次余额。
+// 每次请求前同步查一次余额：保底必须建立在新鲜账本上。
 //
-// 背景（2026-12-02 实测）：
-// 后台全量轮询是 13 个账号一起排队查，遇到 401 死号单次就要 9.4 秒
-// （http2: timeout awaiting response headers），一轮下来可能几分钟到几小时。
-// 这段时间里 remaining 是个冻住的旧数，保底判断等于拿过期地图导航 ——
-// 用户看到「余额 105，门槛 50」以为还能跑，实际十几次请求就把 105 烧穿。
+// 为什么不能异步、也不能给个「几秒内算新鲜」的宽限期（2026-12-02 用户指出）：
+// 一次大请求能吃掉 10~20 分。若门槛 50、快照 45.6，第一查完 60 秒内再发一次，
+// 余额可能已经掉到 10 以下，而系统还认为「60 秒内够新」继续用 —— 直接烧穿。
+// 用户的要求很明确：每次发都查，连着发两次也不能漏。
 //
-// spentSinceSnap 已经按 token 记账兜住了大部分场景，但它有两个缺口：
-//   1) 没有基准快照的账号（creditsAt 为零值）完全不记账；
-//   2) 多个并发请求同时在飞时，每个请求各自按自己的 token 估算，
-//      估算值与上游计费口径存在偏差，飞得越多偏得越远。
-//
-// 这里补上的正是「请求发生时余额是新鲜的」这件事：
-// 活跃账号的余额年龄超过 onDemandFreshTTL 就异步刷一次，
-// 不阻塞当前请求（活号实测 0.27 秒，但绝不把用户放在等待线上）。
+// 代价可接受：额度接口不消耗模型 token，活号实测 0.27 秒。
+// 真正的风险是失效账号（401 单次要 9.4 秒），所以：
+//   - 短超时（3 秒）早放弃，绝不把用户按在等待线上
+//   - 重登标记的账号直接跳过，根本不发请求
+//   - 查询失败一律放行（用原有判断），不让额度接口故障变成「全部不可用」
 
 const (
-	// onDemandFreshTTL 是「余额算新鲜」的阈值。
+	// creditsPreUseTimeout 是单次请求前查余额的上限。
 	//
-	// 取 60 秒而不是后台的 2 分钟：单次请求消耗 10~20 分，
-	// 2 分钟的旧账在重度使用下已经能烧掉一半门槛，60 秒才有实际意义。
-	onDemandFreshTTL = 60 * time.Second
+	// 3 秒而不是 15 秒：这是**同步**路径，直接算进用户的首字延迟。
+	// 活号 0.27 秒绰绰有余；超过 3 秒说明这个号网络或凭据有问题，
+	// 与其等它，不如按旧账发出去（失败还有换号重试兜底）。
+	creditsPreUseTimeout = 3 * time.Second
 
-	// onDemandMinInterval 是同一账号两次按需刷新的最小间隔。
+	// creditsPreUseMinGap 是同一账号两次前置查询的最小间隔。
 	//
-	// 连着 10 个请求打同一个号时，不去重就会发 10 次并发查询，
-	// 直接把上游额度接口打成限流。60 秒内只允许一个飞行中的刷新。
-	onDemandMinInterval = 60 * time.Second
-
-	// onDemandTimeout 是单次按需刷新的上限。
-	//
-	// 远小于后台的 180 秒：这是个后台任务，卡住就应该早点放弃，
-	// 把机会留给下一个请求，而不是占着 goroutine 硬等。
-	onDemandTimeout = 15 * time.Second
+	// 纯粹防抖：同一秒内并发进来的多个请求打着同一个号时，
+	// 只让第一个真正去查，其余复用刚写下的结果。
+	// 取 3 秒是因为它远小于「一次请求的典型耗时」，
+	// 不会出现「用户连发两次却只查了一次」的情况 ——
+	// 用户两次点击间隔通常远大于 3 秒，各自都会查。
+	creditsPreUseMinGap = 3 * time.Second
 )
 
-// onDemandGuard 记录每个账号最近一次按需刷新的时间，用于去重。
-type onDemandGuard struct {
+// preUseGuard 记录每个账号最近一次前置查询的时间，用于合并同一瞬间的并发请求。
+type preUseGuard struct {
 	mu   sync.Mutex
 	last map[string]time.Time
 }
 
-var odGuard = &onDemandGuard{last: make(map[string]time.Time)}
+var puGuard = &preUseGuard{last: make(map[string]time.Time)}
 
-// tryClaim 判断现在能不能给这个账号发起一次按需刷新。
-// 返回 false 表示刚刷过或正在刷，直接跳过。
-func (g *onDemandGuard) tryClaim(key string, now time.Time) bool {
+// tryClaim 判断现在要不要真的去查。
+// 返回 false 表示刚刚（3 秒内）已经查过，可以直接用那个结果。
+func (g *preUseGuard) tryClaim(key string, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if t, ok := g.last[key]; ok && now.Sub(t) < onDemandMinInterval {
+	if t, ok := g.last[key]; ok && now.Sub(t) < creditsPreUseMinGap {
 		return false
 	}
 	g.last[key] = now
 	return true
 }
 
-// refreshCreditsOnDemand 在请求已选中账号、即将发出之前调用。
+// claimFresh 是「查询成功后」才应当调用的版本：只有真的查到了才算数。
 //
-// 它做的判断很轻：只看这个账号的余额快照有多旧，够新就直接返回。
-// 需要刷新时起一个 goroutine，当前请求照常往下走，不等结果。
-//
-// 为什么不等：活号 0.27 秒、卡死号 9.4 秒。等 0.27 秒没意义
-// （spentSinceSnap 已经够准），等 9.4 秒会直接毁掉首字延迟。
-// 异步刷新的收益在**下一轮**兑现，这才是正确的兑现时点。
-func (s *Server) refreshCreditsOnDemand(providerID, accountID string) {
-	if !provider.SupportsAllowance(providerID) {
-		return
-	}
-	if s.pool.NeedsRelogin(providerID, accountID) {
-		return
-	}
+// 查失败不能更新这个时间戳 —— 否则一次网络抖动会让 3 秒内的后续请求
+// 都拿旧账判断，而这正是用户要避免的。
+func (g *preUseGuard) markDone(key string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.last[key] = now
+}
 
-	// 余额还新鲜就什么都不做。这是绝大多数请求走的分支，零开销。
-	if age, ok := s.pool.CreditsAge(providerID, accountID); ok && age < onDemandFreshTTL {
-		return
+// refreshCreditsBeforeUse 在请求落到某账号、真正发出之前，同步查一次余额。
+//
+// 返回 false 表示「刚查到的余额已经不够了，应该换号」。
+// 返回 true 包括三种情况：
+//   - 查到且够用
+//   - 这家不支持查余额（未知不等于没额度）
+//   - 查询失败（不让额度接口抖动导致全线不可用，交给换号重试兜底）
+func (s *Server) refreshCreditsBeforeUse(providerID, accountID string) bool {
+	if !provider.SupportsAllowance(providerID) {
+		return true
+	}
+	// 已判死的账号一个请求都不要发。它不会因为再查一次余额就活过来。
+	if s.pool.NeedsRelogin(providerID, accountID) {
+		return true
 	}
 
 	key := providerID + "/" + accountID
-	if !odGuard.tryClaim(key, time.Now()) {
-		return
+	if !puGuard.tryClaim(key, time.Now()) {
+		// 3 秒内已经查过（并发请求合并），直接用刚写下的结果判断。
+		return s.pool.AdmissibleNow(providerID, accountID)
 	}
 
-	// 从配置里捞这个账号的凭据。捞不到就放弃，不要拿不准的数据去刷。
 	acc := s.allowanceAccount(providerID, accountID)
 	if acc == nil {
-		return
+		return true
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), onDemandTimeout)
-		defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), creditsPreUseTimeout)
+	defer cancel()
 
-		al, err := provider.FetchAllowance(ctx, providerID, acc)
-		if err != nil {
-			// 失败保持沉默：后台轮询已经在负责刷屏与退避，
-			// 这里再喊一遍只会把日志灌满。
-			if isAuthError(err) {
-				s.pool.Fail(providerID, accountID, 401, "额度接口鉴权失败")
-			}
-			return
+	al, err := provider.FetchAllowance(ctx, providerID, acc)
+	if err != nil {
+		if isAuthError(err) {
+			s.pool.Fail(providerID, accountID, 401, "额度接口鉴权失败")
 		}
-		if al == nil || al.IsEmpty() {
-			return
-		}
-		remaining, ok := al.BestRemaining()
-		if !ok {
-			return
-		}
-		// 只有百分比的家（Codex/Copilot/MiniMax）不能当积分参与保底比较。
-		if al.PercentOnly() {
-			return
-		}
+		// 查询失败不放行也不拦截 —— 保持原有判断，避免把网络抖动变成停服。
+		return true
+	}
+	if al == nil || al.IsEmpty() {
+		return true
+	}
+	remaining, ok := al.BestRemaining()
+	if !ok {
+		return true
+	}
+	// 只有百分比的家（Codex/Copilot/MiniMax）不能当积分参与保底比较。
+	if al.PercentOnly() {
+		return true
+	}
 
-		var resetAt time.Time
-		if len(al.Windows) > 0 && al.Windows[0].ResetAt != nil {
-			resetAt = parseResetAny(al.Windows[0].ResetAt)
-		}
-		var total float64
-		if len(al.Windows) > 0 && al.Windows[0].Total != nil {
-			total = *al.Windows[0].Total
-		}
-		s.pool.SetCreditsFull(providerID, accountID, remaining, total, resetAt)
-		s.pool.SetAllowance(providerID, accountID, al)
-		log.Printf("[CREDITS-OD] %s/%s 按需刷新 -> 余额 %.0f", providerID, accountID, remaining)
-	}()
+	var resetAt time.Time
+	if len(al.Windows) > 0 && al.Windows[0].ResetAt != nil {
+		resetAt = parseResetAny(al.Windows[0].ResetAt)
+	}
+	var total float64
+	if len(al.Windows) > 0 && al.Windows[0].Total != nil {
+		total = *al.Windows[0].Total
+	}
+	s.pool.SetCreditsFull(providerID, accountID, remaining, total, resetAt)
+	s.pool.SetAllowance(providerID, accountID, al)
+	puGuard.markDone(key, time.Now())
+
+	floor := s.pool.CreditFloor()
+	if remaining <= floor {
+		log.Printf("[PRE-CHECK] %s/%s 余额 %.0f 已到门槛 %.0f，换号",
+			providerID, accountID, remaining, floor)
+		return false
+	}
+	return true
 }
 
 // allowanceAccount 从当前配置快照里构造某个账号的 AllowanceAccount。

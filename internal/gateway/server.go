@@ -986,15 +986,37 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				s.switches.Add(1)
 				log.Printf("换号重试: %s/%s（第 %d 次）", sp.ID, acct.ID, attempt+1)
 			}
+			// 用之前先查一次余额：保底必须建立在新鲜账本上。
+			//
+			// 用户明确要求「每次发都查」，因为一次大请求能吃掉 10~20 分，
+			// 任何形式的宽限期（比如 60 秒内算新鲜）都挡不住「连发两次烧穿门槛」。
+			// 这里同步查：查到余额不够就换下一个号，**不消耗 attempt** ——
+			// 换号是为了找到能用的号，不该算作一次失败重试。
+			usable := false
+			for {
+				if s.refreshCreditsBeforeUse(sp.ID, acct.ID) {
+					usable = true
+					break
+				}
+				tried[acct.ID] = true
+				next := s.pool.PickForSession(sp, tried, sessKey)
+				if next == nil {
+					break
+				}
+				acct = next
+			}
+			if !usable {
+				// 所有候选号的实时余额都到门槛了。严格模式下如实报「被保底拦住」，
+				// 不要拿一个已知余额不足的号去发请求白烧额度。
+				if cfg.Server.CreditReserveEnabled() && cfg.Server.CreditReserveStrictEnabled() {
+					reserveBlocked = true
+				}
+				modelExhausted = true
+				break
+			}
+
 			tried[acct.ID] = true
 			uc.accountID = acct.ID // 按账号记积分消耗
-
-			// 按需定向刷新：这个账号即将承接本请求，它的余额必须够新。
-			//
-			// 后台全量轮询一轮可能几分钟（卡死号单次 9.4 秒），期间余额是冻住的旧数，
-			// 保底判断等于拿过期地图导航。这里只针对「本次真正要用的这一个号」补刷，
-			// 异步执行不阻塞请求 —— 活号实测 0.27 秒，收益在下一轮兑现。
-			s.refreshCreditsOnDemand(sp.ID, acct.ID)
 
 			// 占一个在途名额，并让记账回调把真实 token 数交回调度器。
 			// 两者必须成对：release 在本次请求记账时调用一次，**
