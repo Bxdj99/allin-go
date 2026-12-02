@@ -856,18 +856,6 @@
 
 <!-- ==================== 5. 设置 ==================== -->
 
-  <div class="sec"><span class="sec-ico">⚖</span>策略</div>
-  <div class="card">
-    <h2>切号保底</h2>
-    <div class="dim" style="font-size:12px">
-      保底、严格模式、缓存保护统一在「设置 → 换号与保底」里调，
-      这里不再单独放一份 —— 两处都能改同一个开关时，
-      很容易改了一边以为生效、实际被另一边覆盖。
-    </div>
-    <div class="btnrow" style="margin-top:8px">
-      <button class="btn" id="btnGotoSwitchPolicy">去设置里调整</button>
-    </div>
-  </div>
 <section class="page" id="page-logs">
   <div class="grp-head" style="margin:0 0 8px;padding:6px 0">
     <div style="font-size:14px;font-weight:600;color:var(--fg)">日志与延迟</div>
@@ -4183,7 +4171,6 @@ async function loadCreditStats() {
 // 保底 / 严格模式 / 缓存保护统一在「设置 → 换号与保底」里调。
 // 这里曾经有一份独立的开关，和设置页改同一个字段 ——
 // 两处都能改时很容易「改了一边以为生效、实际被另一边覆盖」，已合并。
-on('btnGotoSwitchPolicy', 'click', () => switchTab('settings'));
 
 
 let _creditStatsOn = true;
