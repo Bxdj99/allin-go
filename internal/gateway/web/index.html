@@ -751,6 +751,15 @@
 <!-- ==================== 4. 用量 ==================== -->
 <section class="page" id="page-usage">
   <div class="card">
+    <h2>各账号现状 <button class="btn sm" id="btnStatusRefresh" style="margin-left:auto">刷新</button></h2>
+    <div class="dim" style="font-size:12px;margin-bottom:10px">
+      一眼看清每个号<b>还能不能用</b>：余额多少、是不是被限频、冷却到什么时候、要不要重新登录。
+      显示「—」表示还没查到余额快照。
+    </div>
+    <div id="statusBox"><div class="dim">加载中…</div></div>
+  </div>
+
+  <div class="card">
     <h2>积分消耗 <button class="btn sm" id="btnUsageRefresh" style="margin-left:auto">刷新</button>
       <button class="btn sm" id="btnCreditStatsToggle" style="margin-left:6px">—</button>
       <button class="btn sm danger" id="btnUsageReset" style="margin-left:6px">清零</button></h2>
@@ -833,6 +842,16 @@
     <div style="font-size:14px;font-weight:600;color:var(--fg)">日志与延迟</div>
     <div style="font-size:11px;color:var(--dim);margin-top:2px">开关、首字延迟分位、积分去向</div>
   </div>
+
+  <div class="card">
+    <h2>问题诊断 <button class="btn sm" id="btnDiagRefresh" style="margin-left:auto">刷新</button></h2>
+    <div class="dim" style="font-size:12px;margin-bottom:10px">
+      把原始错误计数翻译成<b>能看懂的问题</b>：哪类错、要不要管、该怎么办。
+      「额度用尽」「限频」属于正常消耗，不算故障。
+    </div>
+    <div id="diagBox"><div class="dim">加载中…</div></div>
+  </div>
+
   <div class="card">
     <h2>日志总开关</h2>
     <div class="dim" style="font-size:12px;margin-bottom:10px">
@@ -1554,12 +1573,13 @@ const LOADERS = {
   // 后一个 loadUsage 覆盖了前面，导致保底开关与积分统计的状态从不加载，
   // 用户看到的就是「打开保底，返回再进来又变回关闭」。
   usage: async () => {
+    await loadAccountStatus();
     await loadUsage();
     await loadCreditStatsToggle();
     await loadCreditStats();
   },
   groups: loadGroups,
-  logs: loadLogs,
+  logs: async () => { await loadLogs(); await loadDiag(); },
   settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
 
@@ -2995,9 +3015,8 @@ function renderAccountGroups() {
         return '<div class="acc' + (on ? '' : ' off') + '">' +
           '<div class="main">' +
             '<div class="nm">' + esc(a.name || a.id) + '</div>' +
-            '<div class="meta">' + esc(a.id) +
+            '<div class="meta">' + (a.uid ? 'UID ' + esc(shortUid(a.uid)) : '未记录 UID') +
               (a.type ? ' · ' + esc(a.type) : '') +
-              (a.keyPreview ? ' · ' + esc(a.keyPreview) : '') +
             '</div>' +
             '<div class="meta">到期 ' + esc(fmtDate(a.expires)) +
               (a.checkinDate ? ' · 签到 ' + esc(a.checkinDate) : '') + '</div>' +
@@ -4179,6 +4198,8 @@ on('btnCreditStatsToggle', 'click', async (e) => {
   }
 });
 
+on('btnStatusRefresh', 'click', () => { loadAccountStatus(); });
+on('btnDiagRefresh', 'click', () => { loadDiag(); });
 on('btnUsageRefresh', 'click', loadCreditStats);
 
 on('btnUsageReset', 'click', async () => {
@@ -4312,6 +4333,181 @@ on('btnAccountSave', 'click', async (e) => {
 /* =====================================================================
    账号页整体加载（供应商列表 + 账号池健康）
    ===================================================================== */
+/* ---------- 账号显示辅助 ----------
+ * 之前的两个毛病：
+ *   1) 账号行直接显示内部 id（wb-workbuddy-1335315 这种），一堆前缀看不出是哪个号
+ *   2) 状态只给冷却秒数或原始英文错误，看不出「是被限频了」还是「额度真的用完了」
+ * 这里统一翻译成「手机号/名字 + 人话状态」。
+ */
+
+// shortUid: 把 UID 压成前 8 位，够区分又不占地方
+function shortUid(u) {
+  const s = String(u || '');
+  return s.length > 12 ? s.slice(0, 8) + '…' : s;
+}
+
+// splitKey: 'workbuddy/wb-workbuddy-1335315' → {pid, aid}
+function splitKey(key) {
+  const s = String(key || '');
+  const i = s.indexOf('/');
+  if (i < 0) return { pid: '', aid: s };
+  return { pid: s.slice(0, i), aid: s.slice(i + 1) };
+}
+
+// accountLabel: 从配置里反查账号名（手机号掩码/邮箱），查不到才退回 id
+function accountLabel(key) {
+  const { pid, aid } = splitKey(key);
+  const p = (S.providers || []).find((x) => x.id === pid);
+  const a = p && (p.accounts || []).find((x) => x.id === aid);
+  if (a && a.name) return a.name;
+  return aid || key;
+}
+
+// providerLabel: 供应商显示名
+function providerLabel(key) {
+  const { pid } = splitKey(key);
+  const p = (S.providers || []).find((x) => x.id === pid);
+  return (p && p.name) || pid || '';
+}
+
+// failKind: 把原始错误翻译成人话分类
+function failKind(msg) {
+  const s = String(msg || '');
+  if (!s) return null;
+  if (/限流|限频|频繁|too many|rate.?limit|6004|14003|429/i.test(s)) return { text: '限频', cls: 'warn' };
+  if (/额度|quota|exhaust|14018|11140|积分|credits/i.test(s)) return { text: '额度用尽', cls: 'err' };
+  if (/鉴权|401|403|登录|auth|token|凭据/i.test(s)) return { text: '需重登', cls: 'err' };
+  if (/超时|timeout|deadline/i.test(s)) return { text: '超时', cls: 'warn' };
+  if (/网络|network|dial|连接/i.test(s)) return { text: '网络异常', cls: 'warn' };
+  return { text: s.slice(0, 20), cls: 'err' };
+}
+
+// stateBadge: 一行渲染出当前状态（含冷却倒计时）
+function stateBadge(r) {
+  if (r.cooling) {
+    const sec = Number(r.coolRemainSec || 0);
+    const k = failKind(r.lastFailure);
+    const label = k ? k.text : '冷却';
+    const t = sec >= 60 ? Math.round(sec / 60) + ' 分钟' : sec + ' 秒';
+    return '<span class="badge warn">' + esc(label) + ' · 剩 ' + esc(t) + '</span>' +
+      (r.lastFailure ? '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.lastFailure).slice(0, 40)) + '</div>' : '');
+  }
+  if (r.needRelogin) {
+    return '<span class="badge err">需重新登录</span>';
+  }
+  if (r.lastFailure) {
+    const k = failKind(r.lastFailure);
+    return '<span class="badge ' + k.cls + '">' + esc(k.text) + '</span>' +
+      '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.lastFailure).slice(0, 40)) + '</div>';
+  }
+  return '<span class="badge ok">正常</span>';
+}
+
+// loadAccountStatus: 用量页顶部的「各账号现状」总表。
+// 数据来自 /api/accounts（含余额/冷却/失败原因），配合配置反查显示名。
+// loadDiag: 日志页的「问题诊断」。
+// /api/quality 只给英文分类计数（auth/quota/ratelimit...），
+// 用户看不出「这些数该不该管」。这里逐类翻译成人话 + 处置建议。
+const DIAG_META = {
+  auth:     { name: '需要重新登录', advice: '去「账号」页把这些号重新登录一遍', must: true },
+  quota:    { name: '额度用尽',     advice: '正常消耗，换号或等额度重置，不算故障', must: false },
+  ratelimit:{ name: '上游限频',     advice: '等上游重置（面板会显示倒计时），或增加账号分摊', must: false },
+  context:  { name: '上下文超限',   advice: '开新对话，或在设置里调低裁剪预算', must: true },
+  upstream: { name: '上游服务异常', advice: '上游 5xx，通常等一会儿自动恢复', must: true },
+  channel:  { name: '渠道校验被拦', advice: '多半是客户端指纹问题，开「system 折叠」试试', must: true },
+  network:  { name: '网络异常',     advice: '检查代理/DNS，或换个网络重试', must: true },
+  toolpair: { name: '工具配对断裂', advice: '裁剪把 tool 调用切开了，可调高裁剪预算', must: true },
+  signature:{ name: '签名校验失败', advice: 'thinking 签名不兼容，换模型或重新登录', must: true },
+  other:    { name: '其他错误',     advice: '看下方日志明细定位', must: true },
+};
+
+async function loadDiag() {
+  const box = el('diagBox');
+  if (!box) return;
+  try {
+    const d = await api('/api/quality');
+    const q = d.data || d;
+    const errs = q.errors || {};
+    const list = Object.keys(errs)
+      .filter((k) => Number(errs[k]) > 0)
+      .sort((a, b) => Number(errs[b]) - Number(errs[a]));
+
+    if (!list.length) {
+      box.innerHTML = '<div class="empty">暂时没有任何错误记录 👍</div>';
+      return;
+    }
+
+    const real = Number(q.realErrors || 0);
+    const rows = list.map((k) => {
+      const meta = DIAG_META[k] || { name: k, advice: '未知分类，看日志明细', must: true };
+      const n = Number(errs[k]);
+      const tag = meta.must
+        ? '<span class="badge err">需要处理</span>'
+        : '<span class="badge ok">不用管</span>';
+      return '<tr><td>' + esc(meta.name) + '</td>' +
+        '<td class="num">' + n + '</td>' +
+        '<td>' + tag + '</td>' +
+        '<td class="dim" style="font-size:12px">' + esc(meta.advice) + '</td></tr>';
+    }).join('');
+
+    const avg = Number(q.avgAttempts || 0);
+    const avgHint = avg > 1.5
+      ? '<span class="warn">平均每次成功要试 ' + avg.toFixed(2) + ' 次（偏高：换号或限频较多）</span>'
+      : '<span class="ok">平均 ' + avg.toFixed(2) + ' 次成一次（正常）</span>';
+
+    box.innerHTML =
+      '<div style="margin-bottom:8px;font-size:12px">' +
+        '累计请求 <b>' + esc(q.requests || 0) + '</b> 次 · ' + avgHint +
+        '<br>其中<span class="err">真故障 ' + real + ' 次</span>' +
+        '（已剔除额度用尽与限频，那两类不算故障）' +
+      '</div>' +
+      '<div class="tblwrap"><table class="tbl"><thead><tr>' +
+      '<th>问题</th><th>次数</th><th>要不要管</th><th>怎么办</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>';
+  } catch (e) {
+    box.innerHTML = '<div class="err">读取失败：' + esc(e.message) + '</div>';
+  }
+}
+
+async function loadAccountStatus() {
+  const box = el('statusBox');
+  if (!box) return;
+  try {
+    if (!(S.providers || []).length) { await loadProviders(); }
+    const d = await api('/api/accounts');
+    const rows = d.accounts || [];
+    if (!rows.length) { box.innerHTML = '<div class="empty">还没有账号调用记录（发起一次请求后才有）</div>'; return; }
+
+    // 能用的排前面，冷却/需重登的沉底，方便一眼看到「现在该用谁」
+    const score = (r) => (r.needRelogin ? 3 : (r.cooling ? 2 : (r.creditsReady ? 0 : 1)));
+    rows.sort((a, b) => score(a) - score(b));
+
+    const usable = rows.filter((r) => !r.needRelogin && !r.cooling && r.creditsReady !== false);
+    const blocked = rows.filter((r) => r.needRelogin || r.cooling);
+
+    box.innerHTML =
+      '<div class="dim" style="font-size:12px;margin-bottom:8px">' +
+        '共 ' + rows.length + ' 个账号 · <span class="ok">现在可用 ' + usable.length + '</span>' +
+        (blocked.length ? ' · <span class="warn">受限 ' + blocked.length + '</span>' : '') +
+      '</div>' +
+      '<div class="tblwrap"><table class="tbl"><thead><tr>' +
+      '<th>账号</th><th>余额</th><th>状态</th><th>成败</th></tr></thead><tbody>' +
+      rows.map((r) => {
+        const bal = (r.creditsReady && r.creditsRemaining != null) ? Math.round(r.creditsRemaining) : '—';
+        return '<tr><td>' + esc(accountLabel(r.key)) +
+          '<div class="dim" style="font-size:11px">' + esc(providerLabel(r.key)) + '</div></td>' +
+          '<td class="num">' + esc(bal) + '</td>' +
+          '<td>' + stateBadge(r) + '</td>' +
+          '<td class="num"><span class="ok">' + esc(r.successes || 0) + '</span>' +
+            ' / <span class="err">' + esc(r.failures || 0) + '</span></td>' +
+          '</tr>';
+      }).join('') +
+      '</tbody></table></div>';
+  } catch (e) {
+    box.innerHTML = '<div class="err">读取失败：' + esc(e.message) + '</div>';
+  }
+}
+
 async function loadAccountsTab() {
   await loadProviders();
   loadPool();
@@ -4324,13 +4520,13 @@ async function loadPool() {
     const rows = d.accounts || [];
     if (!rows.length) { box.innerHTML = '<div class="empty">还没有账号调用记录（首次请求后才会出现）</div>'; return; }
     box.innerHTML = '<div class="tblwrap"><table class="tbl"><thead><tr>' +
-      '<th>账号</th><th>成功</th><th>失败</th><th>状态</th></tr></thead><tbody>' +
-      rows.map((r) => '<tr><td>' + esc(r.key) + '</td>' +
+      '<th>账号</th><th>余额</th><th>成功</th><th>失败</th><th>状态</th></tr></thead><tbody>' +
+      rows.map((r) => '<tr><td>' + esc(accountLabel(r.key)) +
+        '<div class="dim" style="font-size:11px">' + esc(providerLabel(r.key)) + '</div></td>' +
+        '<td class="num">' + (r.creditsReady && r.creditsRemaining != null ? Math.round(r.creditsRemaining) : '—') + '</td>' +
         '<td class="num">' + esc(r.successes || 0) + '</td>' +
         '<td class="num">' + esc(r.failures || 0) + '</td>' +
-        '<td>' + (r.cooling
-          ? '<span class="badge warn">冷却 ' + esc(r.coolRemainSec || 0) + ' 秒</span>'
-          : (r.lastFailure ? '<span class="badge err">' + esc(r.lastFailure) + '</span>' : '<span class="badge ok">正常</span>')) +
+        '<td>' + stateBadge(r) +
         (r.lastUsedSec != null ? '<div class="dim" style="font-size:11px">' + esc(fmtAgo(r.lastUsedSec)) + '用过</div>' : '') +
         '</td></tr>').join('') +
       '</tbody></table></div>';
