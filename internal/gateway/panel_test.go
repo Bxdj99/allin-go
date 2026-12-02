@@ -88,6 +88,7 @@ func TestPanelNoUndefinedFunctions(t *testing.T) {
 			// CSS / 浏览器 API，不是 JS 函数定义
 			"var", "calc", "env", "gradient", "repeat", "media",
 			"translateX", "translateY", "rotate", "rgba", "hash",
+			"min", "max", "clamp",
 			"localStorage", "execCommand", "prompt", "Blob":
 			continue
 		}

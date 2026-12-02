@@ -4324,6 +4324,63 @@ function stopPoll() {
   hideLoginFloat();
 }
 
+// ---------- 面板内嵌登录（不跳浏览器） ----------
+//
+// 为什么：以前把授权地址渲染成 <a target="_blank">，点一下就在浏览器里开新标签页。
+// 手机上那个新标签和面板不共享 —— 面板在另一个标签，登录完切回来要自己找，
+// 找回来还可能被系统回收，于是「登录完读不到账号」。
+//
+// 现在默认在面板里用 iframe 打开，登录全程不离开面板；
+// 授权成功后 iframe 内的页面会跳转/回调，外层面板一直在轮询，命中就写账号。
+// 万一上游用 X-Frame-Options 拒绝被嵌入，用户仍可点「在浏览器打开」走老路。
+function renderLoginEmbed(url, siteName, deadlineAt) {
+  const dl = esc(fmtDate(Math.floor(deadlineAt / 1000)));
+  return '' +
+    '<div class="btnrow" style="margin-bottom:8px">' +
+      '<button class="btn sm primary" id="btnLoginReload">刷新登录页</button>' +
+      '<button class="btn sm" id="btnLoginExt">在浏览器打开</button>' +
+      '<button class="btn sm" id="btnCopyWb">复制链接</button>' +
+      '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
+    '</div>' +
+    '<div id="loginEmbedWrap" style="position:relative;border:1px solid #30363d;border-radius:8px;overflow:hidden;background:#0d1117">' +
+      '<iframe id="loginFrame" src="' + esc(url) + '" ' +
+        'style="width:100%;height:min(64vh,640px);border:0;display:block;background:#fff" ' +
+        'referrerpolicy="no-referrer" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-top-navigation-by-user-activation"></iframe>' +
+    '</div>' +
+    '<div id="loginEmbedHint" class="dim" style="font-size:12px;margin-top:6px">' +
+      '在上面这个框里完成 ' + esc(siteName) + ' 登录即可，**不用离开面板**。' +
+      '登录成功后会自动写入账号。有效期到 ' + dl + '。' +
+    '</div>' +
+    '<div id="flowMsg" class="dim">等待授权…</div>';
+}
+
+function bindLoginEmbed(url) {
+  const fr = el('loginFrame');
+  // iframe 加载失败（上游禁止被嵌入）时给出兜底提示，不要让人干等。
+  if (fr) {
+    let loaded = false;
+    fr.addEventListener('load', () => { loaded = true; });
+    setTimeout(() => {
+      if (loaded) return;
+      const hint = el('loginEmbedHint');
+      if (hint) {
+        hint.innerHTML = '<span class="err">登录页没能加载出来（上游可能禁止被嵌入）。</span>' +
+          ' 点上面的「在浏览器打开」用浏览器完成，登录完再点右上角的「完成并返回」。';
+      }
+    }, 6000);
+  }
+  const re = el('btnLoginReload');
+  if (re) re.addEventListener('click', () => { if (fr) fr.src = url; });
+  const ext = el('btnLoginExt');
+  if (ext) ext.addEventListener('click', () => {
+    // 同一窗口打开：登录完按一次返回键就回到面板（不再开新标签）
+    window.location.href = url;
+  });
+  const cp = el('btnCopyWb');
+  if (cp) cp.addEventListener('click', () => copyText(url));
+  bindStop();
+}
+
 // ---------- 登录浮条（右上角） ----------
 //
 // 为什么要有它：登录流程常常要跳到外部浏览器/别的 App 完成授权，
@@ -4592,17 +4649,8 @@ async function startWorkBuddyFlow(provider) {
     const deadlineAt = d.deadline ? d.deadline * 1000 : Date.now() + 300000;
     S.poll.deadlineAt = deadlineAt;
     S.poll.startedAt = Date.now();
-    el('flowBox').innerHTML =
-      '<div class="step">1. 用浏览器打开下面的地址，用手机号登录 ' + esc(siteName) + '：</div>' +
-      '<div style="margin:6px 0"><a href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">' + esc(d.url) + '</a></div>' +
-      '<div class="step">2. 登录完成后回到这里，页面会自动检测到并写入账号。</div>' +
-      '<div class="btnrow" style="margin-top:4px">' +
-        '<button class="btn sm" id="btnCopyWb">复制链接</button>' +
-        '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
-      '</div>' +
-      '<div id="flowMsg" class="dim">等待授权…（有效期到 ' + esc(fmtDate(Math.floor(deadlineAt / 1000))) + '）</div>';
-    const cp = el('btnCopyWb');
-    if (cp) cp.addEventListener('click', () => copyText(d.url));
+    el('flowBox').innerHTML = renderLoginEmbed(d.url, siteName, deadlineAt);
+    bindLoginEmbed(d.url);
     bindStop();
     S.poll.kind = pid;
     S.poll.start = d;
@@ -4626,17 +4674,8 @@ async function startTraeFlow() {
     const deadlineAt = d.deadline ? d.deadline * 1000 : Date.now() + 300000;
     S.poll.deadlineAt = deadlineAt;
     S.poll.startedAt = Date.now();
-    el('flowBox').innerHTML =
-      '<div class="step">1. 用浏览器打开下面的授权地址，完成 Trae 登录授权：</div>' +
-      '<div style="margin:6px 0"><a href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">' + esc(d.url) + '</a></div>' +
-      '<div class="btnrow" style="margin-top:4px">' +
-        '<button class="btn sm" id="btnCopyTrae">复制链接</button>' +
-        '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
-      '</div>' +
-      '<div id="flowMsg" class="dim">等待授权…（有效期到 ' + esc(fmtDate(Math.floor(deadlineAt / 1000))) + '）</div>';
-    const cp = el('btnCopyTrae');
-    if (cp) cp.addEventListener('click', () => copyText(d.url));
-    bindStop();
+    el('flowBox').innerHTML = renderLoginEmbed(d.url, 'Trae', deadlineAt);
+    bindLoginEmbed(d.url);
     S.poll.kind = 'trae';
     S.poll.start = d;
     showLoginFloat('Trae');
