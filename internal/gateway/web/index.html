@@ -35,6 +35,23 @@
 
   /* ==================== 卡片 / 通用 ==================== */
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  /* 整页折叠（供应商 / 账号 / 路由）：把 card 包进 details 后去掉重复边框 */
+  .page > details.foldcard {
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:0 14px; margin-bottom:12px;
+  }
+  .page > details.foldcard > summary {
+    padding:14px 0; border-bottom:none;
+  }
+  .page > details.foldcard[open] > summary {
+    border-bottom:1px solid var(--line); margin-bottom:12px;
+  }
+  .page > details.foldcard > .card {
+    border:none; background:transparent; padding:0 0 14px; margin-bottom:0; border-radius:0;
+  }
+  .page > details.foldcard > summary .fold-badge {
+    margin-left:auto; font-size:11px; color:var(--dim);
+  }
   .card h2 { font-size:13px; margin:0 0 10px; color:var(--dim); font-weight:600; letter-spacing:.5px; display:flex; align-items:center; gap:8px; }
   .dim { color:var(--dim); }
   .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
@@ -1551,6 +1568,16 @@ function switchTab(name) {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + name));
   window.scrollTo({ top: 0 });
+  // 切到这三页时补折一次：卡片可能在这之后才被动态渲染出来。
+  // foldPageCards 有 dataset.folded 保护，重复调用不会二次包装。
+  // typeof 保护：FOLD_PAGES 定义在文件更靠后的位置，
+  // 启动时那次 switchTab('overview') 会撞上 TDZ，直接引用会抛 ReferenceError。
+  try {
+    if (typeof FOLD_PAGES !== 'undefined' && typeof foldPageCards === 'function' &&
+        FOLD_PAGES.indexOf('page-' + name) >= 0) {
+      foldPageCards('page-' + name);
+    }
+  } catch (e) { /* 忽略 */ }
   const fn = LOADERS[name];
   if (fn) fn();
 }
@@ -5930,6 +5957,72 @@ try { switchTab('overview'); } catch (e) { console.error('switchTab 失败', e);
 
 // 启动时把上次没完成的登录流接回来（点授权链接跳浏览器后页面会重载）
 try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin 失败', e); }
+
+// ---------- 整页折叠（供应商 / 账号 / 路由） ----------
+//
+// 这三页卡片多、一屏塞不下，用户要求默认收起、点开再看。
+// 做法是运行时把 page 的直接子 .card 包一层 <details>，
+// 不改原 HTML 结构 —— 里面的 id 和 JS 绑定全部保持不变，
+// 避免「重构时误删 / 漏绑」那类事故。
+const FOLD_PAGES = ['page-providers', 'page-accounts', 'page-groups'];
+
+// 每页给每张卡取个标题，并算一个徽标数字（让收起状态也能看出要点）
+function foldCardLabel(pageId, card, idx) {
+  const t = card.querySelector('.card-title, h2');
+  let title = t ? t.textContent.trim() : ('第 ' + (idx + 1) + ' 项');
+  let badge = '';
+  if (pageId === 'page-accounts') {
+    const n = card.querySelectorAll('[data-account-row], .acct-row, .acc-row').length;
+    if (n) badge = n + ' 个';
+  }
+  if (pageId === 'page-groups') {
+    const n = card.querySelectorAll('#grpList > *').length;
+    if (n && title.indexOf('路由组') >= 0) badge = n + ' 组';
+  }
+  if (pageId === 'page-providers') {
+    const n = card.querySelectorAll('.prov-row, [data-provider-row]').length;
+    if (n) badge = n + ' 家';
+  }
+  return { title, badge };
+}
+
+function foldPageCards(pageId) {
+  const page = document.getElementById(pageId);
+  if (!page) return;
+  // 只折叠直接子卡片：嵌套在里面的 card 保持原样
+  Array.from(page.children).forEach((card, i) => {
+    if (!card.classList || !card.classList.contains('card')) return;
+    if (card.dataset.folded === '1') return;
+    card.dataset.folded = '1';
+    const { title, badge } = foldCardLabel(pageId, card, i);
+    const d = document.createElement('details');
+    d.className = 'foldcard';
+    const s = document.createElement('summary');
+    const ts = document.createElement('span');
+    ts.className = 'fold-title';
+    ts.textContent = title;
+    s.appendChild(ts);
+    if (badge) {
+      const b = document.createElement('span');
+      b.className = 'fold-badge';
+      b.textContent = badge;
+      s.appendChild(b);
+    }
+    const hint = document.createElement('span');
+    hint.className = 'fold-badge';
+    hint.textContent = '点开展开';
+    s.appendChild(hint);
+    page.insertBefore(d, card);
+    d.appendChild(s);
+    d.appendChild(card);
+  });
+}
+
+function foldAllPages() {
+  FOLD_PAGES.forEach((id) => { try { foldPageCards(id); } catch (e) { console.error('折叠失败', id, e); } });
+}
+
+try { foldAllPages(); } catch (e) { console.error('foldAllPages 失败', e); }
 
 // 不轮询：只在打开面板 / 切回本页时刷新一次
 document.addEventListener('visibilitychange', () => {
