@@ -432,7 +432,11 @@ func (s *Server) handleAuthPoll(w http.ResponseWriter, r *http.Request, vendor s
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	// 换票不能绑在 r.Context() 上：客户端（面板轮询）随时可能断开重连，
+	// 那一刻 ctx 就被取消，正在进行的 Google/OpenAI 换票会被拦腰砍断，
+	// 表面报「context deadline exceeded」，实际网络是通的（2026-12-02 实测）。
+	// 用独立后台 ctx，客户端断开也让换票跑完，结果写入 flow 后续 poll 能取到。
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	status, done, msg := pollAuthFlow(ctx, flow, code, cookie)

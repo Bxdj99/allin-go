@@ -4805,13 +4805,15 @@ function renderAuthStart(vendor, d, deadlineAt) {
         '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
       '</div>';
   } else if (d.url) {
-    html += '<div class="step">1. 用浏览器打开下面的授权地址，完成 ' + esc(authLabel(vendor)) + ' 登录：</div>' +
-      '<div style="margin:6px 0;word-break:break-all"><a href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">' +
-      esc(d.url) + '</a></div>' +
-      '<div class="btnrow" style="margin-top:4px">' +
+    // 同窗口跳转（不带 target=_blank）：授权页进当前标签的历史栈，
+    // 完成后按一次返回键就回到面板 —— 不再「找不到面板」。
+    html += '<div class="step">1. 点下面按钮前往授权页（完成后按返回键回来，账号自动写入）：</div>' +
+      '<div class="btnrow" style="margin:6px 0">' +
+        '<a class="btn primary" style="text-decoration:none;display:inline-block" id="btnAuthGo" href="' + esc(d.url) + '">前往 ' + esc(authLabel(vendor)) + ' 授权</a>' +
         '<button class="btn sm" id="btnAuthCopyUrl">复制链接</button>' +
         '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
-      '</div>';
+      '</div>' +
+      '<div class="dim" style="font-size:12px">Google/OpenAI 的授权页禁止内嵌，只能在浏览器打开。授权完成后浏览器会跳到一个打不开的 localhost 地址 —— 这是正常的，地址栏里有授权码。</div>';
   } else {
     html += '<div class="btnrow" style="margin-top:4px">' +
       '<button class="btn sm danger" id="btnStopFlow">取消</button></div>';
@@ -4820,10 +4822,15 @@ function renderAuthStart(vendor, d, deadlineAt) {
     html += '<div class="dim" style="font-size:12px;margin-top:6px">' + esc(d.hint) + '</div>';
   }
   if (d.needsCode) {
-    html += '<div class="step" style="margin-top:8px">没自动完成？把浏览器地址栏里的完整回调链接（或 code）贴到这里：</div>' +
+    html += '<div class="step" style="margin-top:8px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px">' +
+      '<b>授权后回到这里完成登录：</b>浏览器会跳到 <code>localhost:1455/1456</code>，页面打不开是正常的。' +
+      '长按浏览器地址栏 → 全选 → 复制，然后回来点「读取剪贴板」，提交后自动换票写入账号。</div>' +
+      '<div class="btnrow" style="margin-top:6px">' +
+        '<button class="btn sm primary" id="btnAuthPasteCode">读取剪贴板</button>' +
+        '<button class="btn sm" id="btnAuthSubmitCode">提交授权码</button>' +
+      '</div>' +
       '<input id="authCodeInput" placeholder="http://localhost:...?code=... 或裸 code" ' +
-      'autocomplete="off" autocapitalize="off" spellcheck="false">' +
-      '<div class="btnrow" style="margin-top:6px"><button class="btn sm" id="btnAuthSubmitCode">提交授权码</button></div>';
+      'autocomplete="off" autocapitalize="off" spellcheck="false" style="margin-top:6px">';
   }
   if (d.needsCookie) {
     html += '<div class="step" style="margin-top:8px">登录百度后，把 chat.baidu.com 的整条 Cookie 贴进来：</div>' +
@@ -4841,6 +4848,24 @@ function bindAuthExtras(vendor, d, gen) {
   if (c1) c1.addEventListener('click', () => copyText(d.userCode));
   const c2 = el('btnAuthCopyUrl');
   if (c2) c2.addEventListener('click', () => copyText(d.url));
+  // 一键读剪贴板：用户从浏览器地址栏复制完整回调链接后，
+  // 回面板点一下就自动填入 —— 不用手动长按输入框粘贴。
+  const cPaste = el('btnAuthPasteCode');
+  if (cPaste) cPaste.addEventListener('click', async () => {
+    const box = el('authCodeInput');
+    if (!box) return;
+    try {
+      const t = await navigator.clipboard.readText();
+      const v = String(t || '').trim();
+      if (!v) { toast('剪贴板是空的，先去浏览器地址栏复制链接', 'err'); return; }
+      box.value = v;
+      toast('已读取，点「提交授权码」', 'ok');
+    } catch (e) {
+      // 部分浏览器禁读剪贴板：退回手动粘贴
+      toast('读取剪贴板被拒绝，请长按输入框手动粘贴', 'warn');
+      box.focus();
+    }
+  });
   const c3 = el('btnAuthSubmitCode');
   if (c3) c3.addEventListener('click', () => {
     const box = el('authCodeInput');
