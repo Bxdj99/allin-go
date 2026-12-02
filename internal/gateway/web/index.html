@@ -4821,7 +4821,15 @@ function renderAuthStart(vendor, d, deadlineAt) {
       '<button class="btn sm danger" id="btnStopFlow">取消</button></div>';
   }
   if (d.hint) {
-    html += '<div class="dim" style="font-size:12px;margin-top:6px">' + esc(d.hint) + '</div>';
+    if (d.mobileBlocked) {
+      // 该供应商在手机上根本走不通（如 ZCode 的 zcode:// 自定义协议），
+      // 用醒目告警块，别让人反复白试。
+      html += '<div style="margin-top:8px;background:#3d1d1d;border:1px solid #f85149;' +
+        'border-radius:8px;padding:10px;font-size:12px;line-height:1.6;color:#ffb3b3">' +
+        esc(d.hint) + '</div>';
+    } else {
+      html += '<div class="dim" style="font-size:12px;margin-top:6px">' + esc(d.hint) + '</div>';
+    }
   }
   if (d.needsCode) {
     html += '<div class="step" style="margin-top:8px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px">' +

@@ -233,6 +233,7 @@ type codeWaiter struct {
 	err   error
 	done  bool
 	ln    net.Listener
+	ln6   net.Listener
 	once  sync.Once
 }
 
@@ -278,6 +279,16 @@ func startCodeWaiter(port int, path string) (*codeWaiter, error) {
 </body></html>`)
 	})}
 	go func() { _ = srv.Serve(ln) }()
+
+	// 再挂一个 IPv6 回环监听，共用同一个 handler。
+	// 浏览器访问 http://localhost:1456 时，部分 Android 会先解析到 ::1，
+	// 只绑 127.0.0.1 就收不到回调 —— 表现为「授权完停在回调页、
+	// 面板报授权码已失效、钩子从未触发」（2026-12-02 实测）。
+	if ln6, e6 := net.Listen("tcp", fmt.Sprintf("[::1]:%d", port)); e6 == nil {
+		cw.ln6 = ln6
+		go func() { _ = srv.Serve(ln6) }()
+	}
+
 	return cw, nil
 }
 
@@ -298,6 +309,9 @@ func (c *codeWaiter) close() {
 	c.once.Do(func() {
 		if c.ln != nil {
 			_ = c.ln.Close()
+		}
+		if c.ln6 != nil {
+			_ = c.ln6.Close()
 		}
 	})
 }
@@ -680,7 +694,16 @@ func startAuthFlow(ctx context.Context, vendor string) (*authFlow, map[string]an
 		out["url"] = f.AuthorizeURL
 		out["flowId"] = f.FlowID
 		out["intervalSec"] = int(f.Interval.Seconds())
-		out["hint"] = "用浏览器打开 url 完成 ZCode 登录；登录完成后会自动换出 API Key 并写入账号。"
+		// ZCode 的回调是自定义协议 zcode://oauth/callback，
+		// 只有桌面客户端能接。手机上授权完会停在
+		// 「无法打开 ZCode，登录回调地址无效」那一页，flow 永远 pending
+		// （2026-12-03 实测：设备上没有任何 App 注册该协议）。
+		// 明确告诉用户改走「电脑登录 + 粘 Token」，别让人反复白试。
+		out["hint"] = "⚠️ ZCode 的回调是 zcode:// 自定义协议，手机上没有 App 能接，" +
+			"授权完会卡在「登录回调地址无效」那一页，本流程在手机上无法完成。" +
+			"请改在电脑上装 ZCode 客户端登录，再把 API Key 用下面的「粘贴 Token」建账号。"
+		out["needsCode"] = false
+		out["mobileBlocked"] = true
 		return af, out, nil
 
 	case "raccoon":

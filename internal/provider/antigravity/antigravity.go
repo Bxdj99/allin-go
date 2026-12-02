@@ -362,7 +362,13 @@ func ExchangeCode(ctx context.Context, acc *Account, code, verifier, redirect st
 		}
 	}
 
-	load, err := LoadCodeAssist(ctx, acc.Access, "")
+	// 登录时给 loadCodeAssist 单独的宽松超时：实测这个接口 2.3 秒，
+	// 而登录链路的 ctx 常常带着更短的预算，一旦被砍就 project 为空，
+	// 后续聊天又要现拉一次、还要撞 6 秒首字节超时（2026-12-02 实测
+	// 报 http=502 context canceled）。这里用独立 ctx 拿准 project。
+	lctx, lcancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer lcancel()
+	load, err := LoadCodeAssist(lctx, acc.Access, "")
 	if err != nil {
 		return nil // token 有效，只是这次没问到项目
 	}
