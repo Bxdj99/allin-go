@@ -97,10 +97,19 @@ func (s *Server) handleWorkBuddyPoll(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Snapshot()
 	prov := cfg.FindProvider(flow.Provider)
 	if prov == nil {
+		// 新建供应商时不要预填模型名。
+		//
+		// 2026-12-02 修：原来给国际版也塞了国内站的 {"glm-5.3","deepseek-v4.1-flash","hy3"}，
+		// 于是面板上看着「有 3 个模型」，实际全是猜的 —— 国际站的目录端点与国内站
+		// 不同（/v3/config、/console/enterprises/... 都回 404 Route Not Found），
+		// 这几个名字从来没被国际站确认过。预填假模型比空列表更糟：
+		// 用户以为能选，一调就 11128，排查方向全错。
+		//
+		// 正确做法是留空，让用户点「同步模型目录」去拉真实清单；
+		// 拉不到就是拉不到，面板会显示 0 个，一眼看得见。
 		prov = &config.Provider{
 			ID: flow.Provider, Name: "WorkBuddy", Kind: "workbuddy",
 			BaseURL: "https://copilot.tencent.com/v1",
-			Models:  []string{"glm-5.3", "deepseek-v4.1-flash", "hy3"},
 		}
 		if flow.Provider == "workbuddy-ai" {
 			prov.Name = "WorkBuddy 国际版"

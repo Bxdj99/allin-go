@@ -1056,6 +1056,31 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				extraHeaders["X-Allin-Model-Name"] = mn
 				_ = mn
 			}
+			// WorkBuddy 国际站（www.workbuddy.ai）的通道校验比国内站严得多。
+			//
+			// 2026-12-02 实测（读 com.joy4fire.workbuddy2api 的源码定位）：
+			// 国际站有**两道额外硬门槛**，缺任何一道都回 400 code:11128，
+			// 而且文案会精确指出缺什么：
+			//   缺会话 ID 头  → {"code":11128,"msg":"conversation id missing"}
+			//   缺首条 system → {"code":11128,"msg":"first message is not system prompt"}
+			// 补齐后立刻 200 出流（同一账号、同一模型、同一份 body）。
+			//
+			// 所以「国际号用不了」既不是账号问题也不是模型问题，
+			// 更不是之前以为的签名/TLS 指纹问题 —— 是这两个协议要求没满足。
+			//
+			// 只对国际号做：国内站不带这些头一直能跑，乱加可能影响它的会话聚合。
+			isGlobalWB := stepKind == provider.KindWorkBuddy &&
+				workbuddy.IsGlobalRequest(sp.ID, acct.Realm, acct.Domain)
+			if isGlobalWB {
+				// 必须在 BuildRequest 之前改 body —— 改完再构造请求，
+				// 否则发出去的还是旧 body（v1.37 签名重试踩过同一个坑：
+				// 只改局部变量、请求没跟着走，等于白改一次）。
+				if fixed, added := workbuddy.EnsureGlobalSystem(stepBody); added {
+					stepBody = fixed
+					log.Printf("[GLOBAL] 首条补 system（国际站硬要求）")
+				}
+			}
+
 			upreq, err := provider.BuildRequest(stepKind, stepBase, apiPath, acct.Key(), acct, stepBody, extraHeaders)
 			if err != nil {
 				s.fail(w, http.StatusInternalServerError, "构造上游请求失败: "+err.Error())
@@ -1063,6 +1088,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			if (head.Stream || stepKind == provider.KindWorkBuddy || stepKind == provider.KindTrae || stepKind == provider.KindOpenAI) && !needBridge {
 				upreq.Header.Set("Accept", "text/event-stream")
+			}
+			if isGlobalWB {
+				// 会话 ID 复用 sessionKey：同一段对话在官方后台看来是一个会话，
+				// 比每轮随机生成更接近真实客户端行为。
+				convID := sessKey
+				if convID == "" {
+					convID = fp
+				}
+				workbuddy.ApplyGlobalChatHeaders(upreq, convID)
 			}
 			// 单次尝试窗口：取「单次预算」与「剩余总预算」里更小的那个。
 			// 不收紧的话，一个卡死的账号会把整个请求预算吃光。

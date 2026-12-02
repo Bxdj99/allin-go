@@ -68,7 +68,13 @@ type CheckinResult struct {
 
 // checkinSupported 是接了签到的供应商，对齐上游 SUPPORTED。
 var checkinSupported = map[string]bool{
-	"workbuddy":    true,
+	"workbuddy": true,
+	// workbuddy-ai 是国际站（www.workbuddy.ai）。签到接口与国内站同一套路径，
+	// 只是域名不同 —— 漏了它会让国际号被判成「供应商没有已接入的签到接口」。
+	// 实测国际站 /v2/billing/meter/daily-checkin 真实存在：
+	//   {"code":10001,"msg":"签到活动未开启或已过期"}
+	// 这是「活动未开」而不是「没有接口」，属于正常业务返回。
+	"workbuddy-ai": true,
 	"minimax-code": true,
 	"raccoon":      true,
 	"loomy":        true,
@@ -140,7 +146,9 @@ func checkinWithEvidence(ctx context.Context, kind string, acc *AllowanceAccount
 		ev.QueryStatus()
 	}
 	switch k {
-	case "workbuddy":
+	case "workbuddy", "workbuddy-ai":
+		// 两个站共用同一套签到路径，域名差异由 acc.Domain 决定
+		// （checkinWorkBuddy 内部按 Domain 选 origin）。
 		return checkinWorkBuddy(ctx, acc, ev)
 	case "raccoon":
 		return checkinRaccoon(ctx, acc, ev)

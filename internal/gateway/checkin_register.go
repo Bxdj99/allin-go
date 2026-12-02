@@ -77,6 +77,15 @@ func mapWorkBuddyCheckinOutcome(outcome string, credit, streak int, errMsg strin
 	case "failed":
 		res.Outcome = provider.CheckinFailed
 		res.SafeToRetry = true
+	case "inactive":
+		// 这个号没有签到活动（上游 checkin-status 明确 active=false）。
+		// 不是故障，不该标红，也不该反复重试。
+		res.Outcome = provider.CheckinInactive
+		if errMsg != "" {
+			res.Message = "无签到活动：" + errMsg
+		} else {
+			res.Message = "无签到活动（该账号未开启签到）"
+		}
 	case "":
 		res.Outcome = provider.CheckinUnknown
 		res.Message = "上游未给出明确结果"

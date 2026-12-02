@@ -302,6 +302,21 @@ func (s *Server) doCheckin(origin string, a *config.Account) (credit, streak int
 		log.Printf("[CHECKIN] %s ok credit=%d streak=%d", a.ID, env.Data.Credit, env.Data.StreakDays)
 		return env.Data.Credit, env.Data.StreakDays, "ok", nil
 	}
+	// 10001「签到活动未开启或已过期」= 这个号根本没有签到活动，不是故障。
+	//
+	// 2026-12-02 实测（国际号 wb-51f7de3a）：
+	//   POST /v2/billing/meter/daily-checkin      → {"code":10001,"msg":"签到活动未开启或已过期"}
+	//   POST /v2/billing/meter/checkin-status     → {"active":false,"start_time":"","end_time":"",
+	//                                               "activity_name":"","daily_credit":0,...}
+	// 两个接口互相印证：活动本身没开。
+	//
+	// 这种要报 inactive（不是 failed，也不是 unknown）——
+	// 报 failed 会让面板显示红色错误、还会让调度反复重试；
+	// 报 unknown 会让它一直「结果未确认」。事实是「没得签」，一天一次就够。
+	if strings.Contains(env.Msg, "活动未开启") || strings.Contains(env.Msg, "已过期") {
+		log.Printf("[CHECKIN] %s 无签到活动 code=%d msg=%q", a.ID, env.Code, env.Msg)
+		return 0, 0, "inactive", fmt.Errorf("%s", env.Msg)
+	}
 	if strings.Contains(env.Msg, "已签到") || strings.Contains(strings.ToLower(env.Msg), "already") {
 		// 10001「今天已签到，请明天再来」不能直接当成功：
 		// 上游对「今天压根没签过、但状态位已被占」也回这句（实测同一时刻
