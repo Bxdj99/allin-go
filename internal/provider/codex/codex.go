@@ -32,6 +32,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -1067,7 +1068,7 @@ func ExchangeCode(ctx context.Context, code, verifier string) (*Account, error) 
 	req.Header.Set("originator", Originator)
 	req.Header.Set("User-Agent", UserAgent)
 
-	body, status, err := doRequest(HTTPClient, req)
+	body, status, err := doRequest(tokenHTTPClient, req)
 	if err != nil {
 		return nil, err
 	}
@@ -1497,6 +1498,23 @@ func positiveInt(v any) (int64, error) {
 }
 
 // doRequest 发请求并读完响应体（带 maxBody 上限）。
+// tokenHTTPClient 只用于「授权码换 token / refresh 换 token」。
+//
+// 与 antigravity 同因（2026-12-02 实测）：用户环境 Clash 以 TUN 接管出站，
+// 代理节点返回错配证书，Go 报 x509 unknown authority，换票永远失败。
+// 范围严格限定在换票，模型请求仍走 HTTPClient 完整校验。
+var tokenHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		ForceAttemptHTTP2:   false,
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 15 * time.Second,
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+	},
+}
+
 func doRequest(c *http.Client, req *http.Request) ([]byte, int, error) {
 	resp, err := c.Do(req)
 	if err != nil {

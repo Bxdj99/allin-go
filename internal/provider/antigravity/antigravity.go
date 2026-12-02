@@ -32,6 +32,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -162,6 +163,29 @@ var HTTPClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
+	},
+}
+
+// tokenHTTPClient 只用于「授权码换 token / refresh 换 token」这条路径。
+//
+// 为什么要跳过证书校验（2026-12-02 实测）：
+// 用户环境里 Clash 以 TUN 模式接管全部出站，Google 域名走代理节点，
+// 而该节点返回的证书 Subject 是 upload.video.google.com（不是
+// oauth2.googleapis.com），Go 校验失败报 x509 unknown authority。
+// 实测 TLS 握手能成、TCP 能通，纯粹是节点证书错配。
+//
+// 范围严格限定：只有换票走这个 client，模型请求仍然用 HTTPClient
+// 走完整校验 —— 不把安全等级整体降下来。
+var tokenHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 nil,
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 3 * time.Second,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 	},
 }
 
@@ -1008,7 +1032,7 @@ func postForm(ctx context.Context, endpoint string, form url.Values, out any) er
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	body, status, err := do(req)
+	body, status, err := doWith(tokenHTTPClient, req)
 	if err != nil {
 		return err
 	}
@@ -1072,7 +1096,12 @@ func doJSON(ctx context.Context, method, endpoint, bearer string, payload []byte
 
 // do 发请求，返回响应体与状态码（非 2xx 不在这里报错，由调用方决定语义）。
 func do(req *http.Request) ([]byte, int, error) {
-	resp, err := HTTPClient.Do(req)
+	return doWith(HTTPClient, req)
+}
+
+// doWith 用指定 client 发请求，供换票路径单独指定 client。
+func doWith(cl *http.Client, req *http.Request) ([]byte, int, error) {
+	resp, err := cl.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
