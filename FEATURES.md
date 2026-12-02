@@ -1,6 +1,6 @@
 # All In Go 版功能清单
 
-版本：v1.69.0-go（对齐上游 All-in 1.2.160）
+版本：v1.113.0-go（对齐上游 All-in 1.2.160）
 
 ## 协议入口
 - OpenAI：`/v1/chat/completions`、`/v1/models`、`/v1/responses`、`/v1/images/generations`
@@ -35,6 +35,44 @@
 - 「成功」必须有上游明确回执，余额变动不算证据
 - Raccoon 走账单核对：只有 `daily_grant` 记录才算领到
 - Trae 业务码：9074/9095 → ineligible，其它非 0 → rejected
+
+## system 角色折叠（v1.113.0 新增，默认关闭）
+
+转发前把 `messages[]` 里的 `role=system` / `role=developer` 改成 `role=user`，内容不动。
+
+**为什么需要**：WorkBuddy 对「system / developer 角色」的请求会回
+`400 {"code":11128,"msg":"Illegal API invocation from an unapproved channel"}`。
+
+**实测（真机、真实上游，同一份 32KB 请求：8121 字 developer 提示词 + 64 tools + stream=true + reasoning_effort=high）**
+
+| 配置 | 结果 |
+|---|---|
+| 开关关闭 | 400 `code:11128` |
+| 开关开启 | 200 正常出流 |
+
+**角色判定矩阵（同一账号、同一内容，各打 10 次）**
+
+| role | 通过率 |
+|---|---|
+| developer | 0/10（全 400） |
+| system | 10/10 |
+| assistant | 400（`11151 a message has empty content`） |
+| user | 10/10 |
+
+换第二个账号复测结论一致。
+
+**边界（都有单测锁住）**
+
+- 只改 `role`，内容一字不动；`tag` 可选加 `[system] ` 前缀帮模型区分
+- `user` / `assistant` / `tool` 一个都不碰（动了会断工具配对 11148）
+- `tools` 原样透传（改写会打乱前缀缓存，整段从约 10% 计价变全价）
+- 接线在 scrub 之后、提示词注入之后、构造上游请求体之前 ——
+  放注入之前的话，注入新塞的那条 system 又会被上游拒
+- Anthropic 形态不动（system 是顶层字段，折进 messages 会改变整个结构）
+- 与 `refusal.go` 的 `SystemAsUserCandidate` 分工：那个是被动（撞到 400 才改、
+  只认 system、要求只有 role+content 两个键），这个是主动（转发前按配置折）
+
+**面板**：设置 → 系统提示词注入 → 「system 角色折叠」折叠区，两个开关独立保存。
 
 ## 网关中间件（v1.69.0 新增，五项全部生效）
 - **模型映射** `modelMap` / `modelMapByProvider`（在 provider.Resolve 之前生效）
