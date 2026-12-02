@@ -1240,6 +1240,21 @@ func (p *Pool) CreditsOf(pid, aid string) (float64, bool) {
 	return st.remaining, true
 }
 
+// CreditsAge 返回余额快照的年龄，供「按需定向刷新」判断要不要补一次。
+//
+// ok=false 表示从来没有过快照 —— 这种账号最该刷，调用方必须能区分
+// 「刚刷过（年龄很小）」和「压根没刷过（年龄未知）」，
+// 否则无快照的号会被当成永远新鲜，一次都不会去刷。
+func (p *Pool) CreditsAge(pid, aid string) (time.Duration, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.creditsAt.IsZero() {
+		return 0, false
+	}
+	return time.Since(st.creditsAt), true
+}
+
 // ResetSessions 清空会话绑定表。
 // 选号规则改动后调用，避免旧绑定把请求继续钉在原来的账号上。
 func (p *Pool) ResetSessions() {

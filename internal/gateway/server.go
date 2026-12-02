@@ -989,6 +989,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			tried[acct.ID] = true
 			uc.accountID = acct.ID // 按账号记积分消耗
 
+			// 按需定向刷新：这个账号即将承接本请求，它的余额必须够新。
+			//
+			// 后台全量轮询一轮可能几分钟（卡死号单次 9.4 秒），期间余额是冻住的旧数，
+			// 保底判断等于拿过期地图导航。这里只针对「本次真正要用的这一个号」补刷，
+			// 异步执行不阻塞请求 —— 活号实测 0.27 秒，收益在下一轮兑现。
+			s.refreshCreditsOnDemand(sp.ID, acct.ID)
+
 			// 占一个在途名额，并让记账回调把真实 token 数交回调度器。
 			// 两者必须成对：release 在本次请求记账时调用一次，**
 			// 无论成功失败都要释放**，否则名额泄漏会让这个号被永久低估。
