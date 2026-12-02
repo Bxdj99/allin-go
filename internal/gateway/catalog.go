@@ -37,9 +37,9 @@ const syncTimeout = 40 * time.Second
 
 // syncRow 是单个供应商的同步结果，直接进 HTTP 响应。
 type syncRow struct {
-	ProviderID string   `json:"providerId"`
-	Kind       string   `json:"kind,omitempty"`
-	OK         bool     `json:"ok"`
+	ProviderID string `json:"providerId"`
+	Kind       string `json:"kind,omitempty"`
+	OK         bool   `json:"ok"`
 	// Fetched 上游本次下发的模型数。
 	Fetched int `json:"fetched"`
 	// Added 新追加进配置的模型（用户原来没有的）。
@@ -157,6 +157,13 @@ func (s *Server) syncWorkBuddy(ctx context.Context, p *config.Provider) ([]strin
 			origin = "https://copilot.tencent.com"
 		}
 	}
+	// 2026-12-02：baseUrl 是「供应商级」的，但国际号 / 国内号是「账号级」的。
+	// provider 只有一个 baseUrl，混装了两种号时，国际号会被拖去打国内站目录，
+	// 拿回来一堆本站不存在的模型名（调用报 11102 / 11158），或者干脆一个都拉不到。
+	//
+	// 所以这里改成「按账号各自定 origin」：账号有 realm / domain 就听账号的，
+	// 只有账号自己说不出话时才用 provider 的 baseUrl 兜底。
+	// 判断逻辑复用 workbuddy.OriginFor（它已经处理了 realm、domain、/v1 后缀）。
 
 	type seen struct {
 		order []string
@@ -176,7 +183,17 @@ func (s *Server) syncWorkBuddy(ctx context.Context, p *config.Provider) ([]strin
 			// config.Account 目前没有存企业 ID（登录流程也没落盘），
 			// 所以这里不填；个人号本来也不需要这个头。
 		}
-		cr, err := workbuddy.FetchCatalogWithProbes(ctx, origin, acc)
+		// 按账号定 origin：账号明确是国际号就只打国际站，国内号只打国内站。
+		// 账号既没有 realm 也没有 domain 时才退回 provider 的 baseUrl。
+		accOrigin := origin
+		if strings.EqualFold(strings.TrimSpace(a.Realm), "global") ||
+			strings.Contains(strings.ToLower(a.Domain), "workbuddy.ai") {
+			accOrigin = workbuddy.OriginFor("", acc)
+		} else if strings.EqualFold(strings.TrimSpace(a.Realm), "cn") ||
+			strings.Contains(strings.ToLower(a.Domain), "copilot.tencent.com") {
+			accOrigin = workbuddy.OriginFor("", acc)
+		}
+		cr, err := workbuddy.FetchCatalogWithProbes(ctx, accOrigin, acc)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("账号 %s: %v", accountLabel(a), err))
 			continue

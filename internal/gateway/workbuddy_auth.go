@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -110,13 +111,13 @@ func (s *Server) handleWorkBuddyPoll(w http.ResponseWriter, r *http.Request) {
 	var replaced bool
 	for i, a := range prov.Accounts {
 		if a != nil && a.UID == acc.UID {
-			prov.Accounts[i] = wbToConfig(acc)
+			prov.Accounts[i] = wbToConfig(acc, flow.Provider)
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		prov.Accounts = append(prov.Accounts, wbToConfig(acc))
+		prov.Accounts = append(prov.Accounts, wbToConfig(acc, flow.Provider))
 	}
 	if err := s.store.Save(cfg); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "登录成功但保存失败: " + err.Error()})
@@ -132,8 +133,29 @@ func (s *Server) handleWorkBuddyPoll(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func wbToConfig(a *workbuddy.LoginAccount) *config.Account {
+// wbToConfig 把登录结果转成配置账号。
+//
+// realm 必须显式写：国际号只能靠它（或 domain 里的 workbuddy.ai）被认出来。
+//
+// 2026-12-02 修：原来只写 Domain，realm 留空。域名恰好对上时能凑合，
+// 但目录同步拿的 origin 来自 provider 的 baseUrl（优先级高于账号 realm），
+// 一旦国际号落在 baseUrl 是 copilot.tencent.com 的 provider 下，
+// 就会拿国际号去打国内站的目录接口 —— 一个模型都拉不到，表现成「刷不出模型」。
+// 现在两个都写，IsGlobal() 任一路径都能命中。
+func wbToConfig(a *workbuddy.LoginAccount, providerID string) *config.Account {
 	enabled := true
+	realm := "cn"
+	if providerID == "workbuddy-ai" || strings.Contains(strings.ToLower(a.Domain), "workbuddy.ai") {
+		realm = "global"
+	}
+	domain := a.Domain
+	if domain == "" {
+		if realm == "global" {
+			domain = "www.workbuddy.ai"
+		} else {
+			domain = "copilot.tencent.com"
+		}
+	}
 	return &config.Account{
 		ID:      "wb-" + a.UID,
 		Name:    a.Name,
@@ -142,6 +164,7 @@ func wbToConfig(a *workbuddy.LoginAccount) *config.Account {
 		Access:  a.Access,
 		Refresh: a.Refresh,
 		UID:     a.UID,
-		Domain:  a.Domain,
+		Domain:  domain,
+		Realm:   realm,
 	}
 }

@@ -644,7 +644,8 @@
   <div class="card">
     <h2>登录流程（成功后自动写入账号）</h2>
     <div class="btnrow" style="margin-top:0">
-      <button class="btn primary" id="btnWorkBuddyLogin">走 WorkBuddy 登录</button>
+      <button class="btn primary" id="btnWorkBuddyLogin">走 WorkBuddy 登录（国内站）</button>
+      <button class="btn primary" id="btnWorkBuddyAiLogin">走 WorkBuddy 登录（国际站 workbuddy.ai）</button>
       <button class="btn primary" id="btnTraeLogin">走 Trae 登录</button>
       <button class="btn primary" id="btnCopilotLogin">走 GitHub Copilot 登录</button>
       <button class="btn primary" data-authflow="antigravity">走 Antigravity 登录</button>
@@ -4574,18 +4575,25 @@ function flowMsg(html) {
 }
 
 // WorkBuddy：向官方申请 state + authUrl → 用户手机号登录 → 轮询换 token
-async function startWorkBuddyFlow() {
+// provider: 'workbuddy'（国内 copilot.tencent.com）或 'workbuddy-ai'（国际 www.workbuddy.ai）
+//
+// 2026-12-02 修：原来 provider 写死成 'workbuddy'，面板上也没有国际版入口，
+// 于是「想登国际号」的人只能拿国内站的 state 去授权，必然失败。
+// 后端（/api/auth/workbuddy/start）一直支持两个值，是面板漏了。
+async function startWorkBuddyFlow(provider) {
+  const pid = provider === 'workbuddy-ai' ? 'workbuddy-ai' : 'workbuddy';
+  const siteName = pid === 'workbuddy-ai' ? 'WorkBuddy 国际站' : 'WorkBuddy 国内站';
   stopPoll();
   const gen = S.poll.gen;
-  el('flowBox').innerHTML = '<div class="dim" style="font-size:12px">正在向 WorkBuddy 申请登录态…</div>';
+  el('flowBox').innerHTML = '<div class="dim" style="font-size:12px">正在向 ' + siteName + ' 申请登录态…</div>';
   try {
-    const d = await api('/api/auth/workbuddy/start', { method: 'POST', body: { provider: 'workbuddy' } });
+    const d = await api('/api/auth/workbuddy/start', { method: 'POST', body: { provider: pid } });
     if (gen !== S.poll.gen) return;
     const deadlineAt = d.deadline ? d.deadline * 1000 : Date.now() + 300000;
     S.poll.deadlineAt = deadlineAt;
     S.poll.startedAt = Date.now();
     el('flowBox').innerHTML =
-      '<div class="step">1. 用浏览器打开下面的地址，用手机号登录 WorkBuddy：</div>' +
+      '<div class="step">1. 用浏览器打开下面的地址，用手机号登录 ' + esc(siteName) + '：</div>' +
       '<div style="margin:6px 0"><a href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">' + esc(d.url) + '</a></div>' +
       '<div class="step">2. 登录完成后回到这里，页面会自动检测到并写入账号。</div>' +
       '<div class="btnrow" style="margin-top:4px">' +
@@ -4596,11 +4604,11 @@ async function startWorkBuddyFlow() {
     const cp = el('btnCopyWb');
     if (cp) cp.addEventListener('click', () => copyText(d.url));
     bindStop();
-    S.poll.kind = 'workbuddy';
+    S.poll.kind = pid;
     S.poll.start = d;
-    showLoginFloat('WorkBuddy');
-    savePendingLogin('workbuddy', d, deadlineAt);
-    schedulePoll('workbuddy', d, gen, 3000);
+    showLoginFloat(siteName);
+    savePendingLogin(pid, d, deadlineAt);
+    schedulePoll(pid, d, gen, 3000);
   } catch (e) {
     el('flowBox').innerHTML = '<div class="err" style="font-size:12px">创建登录流失败：' + esc(e.message) + '</div>';
     toast(e.message, 'err');
@@ -4687,6 +4695,10 @@ const AUTH_LABELS = {
   antigravity: 'Antigravity', catpaw: 'CatPaw', cline: 'Cline', codex: 'Codex',
   minimax: 'MiniMax', qoder: 'Qoder', raccoon: '小浣熊', wenxin: '文心',
   loomy: '讯飞 Loomy', zcode: '智谱 ZCode',
+  // WorkBuddy 两个站各自一个 label：浮条与「恢复登录」都靠它显示站名，
+  // 混成一个的话国际号登录时浮条会写「WorkBuddy」，看不出打的是哪个站。
+  'workbuddy': 'WorkBuddy 国内站',
+  'workbuddy-ai': 'WorkBuddy 国际站',
 };
 
 function authLabel(v) { return AUTH_LABELS[v] || v; }
@@ -4839,7 +4851,9 @@ async function pollOnce(kind, start, gen, extra) {
     if (kind === 'trae') {
       d = await api('/api/auth/trae/poll?flowId=' + encodeURIComponent(start.flowId));
       retryDelay = 3000;
-    } else if (kind === 'workbuddy') {
+    } else if (kind === 'workbuddy' || kind === 'workbuddy-ai') {
+      // 两个站共用同一个 poll 端点：flowId 就是 state，服务端按 state 找 flow，
+      // 里面记着 provider，所以不需要在 URL 上再区分站。
       d = await api('/api/auth/workbuddy/poll?flowId=' + encodeURIComponent(start.flowId));
       retryDelay = 3000;
     } else if (AUTH_LABELS[kind]) {
@@ -5679,7 +5693,8 @@ on('btnNewKey', 'click', createKey);
 on('btnRefreshKeys', 'click', loadKeys);
 on('btnLoginFloatDone', 'click', finishLoginNow);
 on('btnLoginFloatCancel', 'click', () => { stopPoll(); toast('已取消登录流', 'warn'); });
-on('btnWorkBuddyLogin', 'click', startWorkBuddyFlow);
+on('btnWorkBuddyLogin', 'click', () => startWorkBuddyFlow('workbuddy'));
+on('btnWorkBuddyAiLogin', 'click', () => startWorkBuddyFlow('workbuddy-ai'));
 on('btnTraeLogin', 'click', startTraeFlow);
 on('btnCopilotLogin', 'click', startCopilotFlow);
 // 第二批 8 家（antigravity / catpaw / cline / codex / minimax / qoder / raccoon / wenxin）：
