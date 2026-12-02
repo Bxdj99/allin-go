@@ -4792,15 +4792,17 @@ function renderAuthStart(vendor, d, deadlineAt) {
   let html = '';
   if (d.userCode) {
     const uri = d.verificationUri || d.url || '';
-    html += '<div class="step">1. 打开 <a href="' + esc(uri) + '" target="_blank" rel="noopener noreferrer">' +
-      esc(uri) + '</a></div>' +
+    html += '<div class="step">1. 点下面按钮打开授权页（完成后按返回键回来，账号自动写入）：</div>' +
+      '<div class="btnrow" style="margin:6px 0">' +
+        '<a class="btn primary" style="text-decoration:none;display:inline-block" href="' + esc(uri) + '">前往授权页</a>' +
+      '</div>' +
       '<div class="step">2. 输入下面这个设备码并授权 ' + esc(authLabel(vendor)) + '：</div>' +
       '<div class="code-big">' + esc(d.userCode) + '</div>' +
       '<div class="btnrow" style="margin-top:4px">' +
         '<button class="btn sm" id="btnAuthCopyCode">复制设备码</button>' +
         (d.verificationUriComplete
           ? '<a class="btn sm" style="text-decoration:none;display:inline-block;line-height:1.4" href="' +
-            esc(d.verificationUriComplete) + '" target="_blank" rel="noopener noreferrer">一键授权</a>'
+            esc(d.verificationUriComplete) + '">一键授权</a>'
           : '') +
         '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
       '</div>';
