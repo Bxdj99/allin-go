@@ -1028,10 +1028,6 @@
 </section>
 
 <section class="page" id="page-settings">
-  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
-    <div style="font-size:15px;font-weight:600;color:var(--fg)">常用</div>
-    <div style="font-size:12px;color:var(--dim);margin-top:3px">日常最常调的两项</div>
-  </div>
   <div class="sec"><span class="sec-ico">🔄</span>维护</div>
   <div class="card">
     <h2>版本与更新</h2>
@@ -1110,6 +1106,271 @@
       <button class="btn primary" id="btnSaveListen">保存监听设置</button>
     </div>
     <div class="hint">保存只写配置文件，进程要重启才会换端口（面板会提示是否需要重启）。</div>
+  </div>
+
+<div class="sec"><span class="sec-ico">🔑</span>账号与调度</div>
+  <div class="card">
+    <h2>Token 保活</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">立即续期所有账号</span>
+        <span class="fold-badge" id="kaBadge">—</span>
+        <span class="fold-hint">点开展开</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          对所有带 refresh token 的账号立刻请求一次续期（不等快过期）。
+          自动续期只在到期前才动手，这里是想提前刷新时用。
+        </div>
+        <div class="field">
+          <label>每日自动保活小时（逗号分隔，如 22；留空 = 关闭）</label>
+          <input id="fKeepaliveHours" type="text" placeholder="22" style="width:160px">
+        </div>
+        <div class="btnrow">
+          <button class="btn primary" id="btnKeepalive">立即保活</button>
+          <button class="btn" id="btnKeepaliveSave">保存每日保活</button>
+          <span class="dim" id="kaState" style="font-size:12px"></span>
+        </div>
+        <div id="kaResult" style="margin-top:10px;font-size:12px"></div>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>换号策略</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">换号与保底</span>
+        <span class="fold-badge" id="swBadge">—</span>
+        <span class="fold-hint">点开调整</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          每次换号都会让上游前缀缓存失效（整段输入从约 10% 计价变全价）。
+          长会话里一次换号的代价可能相当于十次请求。
+        </div>
+        <div id="switchPolicyList" class="dim">加载中…</div>
+        <div class="btnrow" style="margin-top:12px">
+          <button class="btn primary" id="btnSwitchSave">保存</button>
+          <button class="btn" id="btnSwitchRefresh">刷新</button>
+          <span class="dim" id="switchState" style="font-size:12px"></span>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>选号规则</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">用哪个账号</span>
+        <span class="fold-badge" id="routeBadge">—</span>
+        <span class="fold-hint">点开选择</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          选号直接决定积分消耗：<b>换号会让上游前缀缓存失效</b>，
+          整段输入从约 10% 计价变全价（实测同一会话 54.9 万 token 差 10 倍）。
+        </div>
+        <div class="field">
+          <label>优先账号（指定后只要可用就一直用它，缓存最稳）</label>
+          <select id="fPreferred"></select>
+        </div>
+        <div class="field">
+          <label>兜底策略（优先账号不可用时按这个选）</label>
+          <select id="fRouteMode">
+            <option value="sticky">会话绑定（推荐）</option>
+            <option value="expiry">到期优先</option>
+            <option value="balance">用量均衡</option>
+            <option value="rotate">轮询（缓存最差）</option>
+          </select>
+        </div>
+        <div id="routeRules" style="margin-top:10px"></div>
+        <div class="btnrow" style="margin-top:12px">
+          <button class="btn primary" id="btnRouteSave">保存</button>
+          <button class="btn" id="btnRouteRefresh">刷新</button>
+          <span class="dim" id="routeState" style="font-size:12px"></span>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="sec"><span class="sec-ico">✂</span>请求处理</div>
+  <div class="card">
+    <h2>历史压缩</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">工具调用摘要</span>
+        <span class="fold-badge" id="compressBadge">—</span>
+        <span class="fold-hint">点开展开设置</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          较早的工具调用（读文件、跑命令等）摘要成一行，只留「调过什么、返回多大」，正文省略。
+          最近几轮工具调用始终保留原文。
+        </div>
+        <div class="field">
+          <label>保留最近的工具调用组数（越大越保守）</label>
+          <input id="fKeepRecent" type="number" min="0" max="200" value="6" style="width:120px">
+        </div>
+        <div class="field">
+          <label>输出 token 上限（0 = 不限制）</label>
+          <input id="fMaxOutput" type="number" min="0" max="2000000" value="0" style="width:160px">
+        </div>
+        <div class="dim" style="font-size:12px;margin:8px 0">
+          <b>有得有失</b>：能显著减小请求体；但改变了 prompt 前缀，
+          <b>可能降低缓存命中率</b>，极端情况下反而更费积分。
+        </div>
+        <div class="btnrow">
+          <button class="btn primary" id="btnCompressToggle">开启压缩</button>
+          <button class="btn" id="btnCompressSave">保存压缩设置</button>
+          <span class="dim" id="compressState" style="font-size:12px"></span>
+        </div>
+        <div class="dim" style="font-size:11px;margin-top:6px">
+          这个开关只管「工具调用摘要」。防上下文超限的<b>裁剪</b>在下面那张卡片里，两者独立。
+        </div>
+      </div>
+    </details>
+
+    <details class="fold">
+      <summary>
+        <span class="fold-title">上下文裁剪预算</span>
+        <span class="fold-badge" id="trimBadge">—</span>
+        <span class="fold-hint">点开展开设置</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          单次请求超过这个 token 数就砍掉较早的历史。<b>0 = 默认 95 万</b>（上游硬上限约 105 万，留余量只在触顶时才裁）。<br>
+          <span style="color:#d29922">注意：这是<b>上限</b>，不是保证装得下。</b></span>
+          实际保留量受两个因素影响：① 中文按 1 字≈1 token 计，比英文占得多；
+          ② 工具定义（tools）会先扣掉一块。<br>
+          实测你当前的长会话被裁到约 <b>52 万 token</b> —— 想留住更多历史，把预算往上调（如 150 万），
+          代价是单次请求更贵。
+        </div>
+        <div class="field">
+          <label>裁剪预算（token，0 = 默认 95 万）</label>
+        <div id="trimPresets" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
+          <button class="btn" data-budget="200000" style="font-size:12px;padding:4px 10px">20 万（省积分）</button>
+          <button class="btn" data-budget="400000" style="font-size:12px;padding:4px 10px">40 万</button>
+          <button class="btn" data-budget="600000" style="font-size:12px;padding:4px 10px">60 万</button>
+          <button class="btn" data-budget="950000" style="font-size:12px;padding:4px 10px">95 万（默认）</button>
+          <button class="btn" data-budget="1500000" style="font-size:12px;padding:4px 10px">150 万</button>
+          <button class="btn" data-budget="0" style="font-size:12px;padding:4px 10px">跟随上游</button>
+        </div>
+          <input id="fTrimBudget" type="number" min="0" max="2000000" value="0" style="width:160px">
+        <div class="dim" id="trimBudgetHint" style="font-size:11px;margin-top:6px"></div>
+        </div>
+        <div class="dim" style="font-size:12px;margin:8px 0">
+          嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。<br>
+          <b>关掉裁剪不影响正确性</b>：上游真报超限时仍会自动重裁救一次，
+          但那次已经白跑了一趟上游。
+        </div>
+          <button class="btn primary" id="btnTrimToggle">关闭裁剪</button>
+        </div>
+        <div class="btnrow">
+          <button class="btn primary" id="btnTrimSave">保存裁剪设置</button>
+          <span class="dim" id="trimState" style="font-size:12px"></span>
+        </div>
+      </div>
+    </details>
+  </div>
+
+<div class="card">
+    <h2>系统提示词注入</h2>
+    <div class="dim" style="font-size:12px;margin-bottom:8px">
+      在这里设置的提示词会在网关层强制注入到每个请求，客户端自己带什么 system 都压得住。
+    </div>
+    <div class="field">
+      <label>模式</label>
+      <select id="promptMode">
+        <option value="passthrough">passthrough — 原样转发，不注入</option>
+        <option value="inject">inject — 插在客户端提示词前面（压过它）</option>
+        <option value="replace">replace — 丢掉客户端自带的，只用自己的</option>
+        <option value="scrub">scrub — 保留客户端的，只剥掉第三方 agent 身份行</option>
+        <option value="inject+scrub">inject+scrub — 先剥身份行，再前置自己的提示词</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>提示词正文 <span class="dim" id="promptLen"></span></label>
+      <textarea id="promptText" rows="10" placeholder="粘贴系统提示词…" style="width:100%;box-sizing:border-box;font-size:12px;line-height:1.5"></textarea>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnSavePrompt">保存</button>
+      <button class="btn" id="btnReloadPrompt">重新加载</button>
+    </div>
+    <div id="promptMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+
+    <details class="fold" style="margin-top:12px">
+      <summary>
+        <span class="fold-title">system 角色折叠</span>
+        <span class="fold-badge" id="foldBadge">—</span>
+        <span class="fold-hint">上游按 role 判第三方客户端时开这个</span>
+      </summary>
+      <div class="fold-body">
+        <div class="dim" style="font-size:12px;margin-bottom:10px">
+          转发前把 <code>messages[]</code> 里的 <code>role=system</code> /
+          <code>role=developer</code> 改成 <code>role=user</code>，内容不动。<br>
+          为什么需要：WorkBuddy 对「system/developer 角色 + agent 类提示词」做第三方客户端指纹识别，
+          直接回 <code>400 code:11-128 Illegal API invocation from an unapproved channel</code>。
+          实测同一段文本 <b>system / developer / assistant 全 400，user 200</b>，
+          与账号、token、配额、限流、并发、请求头、请求大小都无关。<br>
+          <b>默认关闭</b>：折叠会丢掉「这是行为指令、不是用户发言」的语义，
+          模型对 system 的遵循度通常高于 user。没被上游挡住就别开。
+        </div>
+        <div class="field">
+          <label>折叠 system / developer → user</label>
+          <button class="btn" id="btnFoldToggle">状态未知</button>
+        </div>
+        <div class="field">
+          <label>折叠时加 <code>[system] </code> 标记（帮模型区分这段本来是系统设定）</label>
+          <button class="btn" id="btnFoldTagToggle">状态未知</button>
+        </div>
+        <div class="dim" style="font-size:11px;margin-top:6px">
+          只动 OpenAI 形态的 <code>messages[]</code>。<code>user</code> / <code>assistant</code> /
+          <code>tool</code> 一个都不碰（动了会破坏对话结构与工具配对）。
+          Anthropic 形态不动 —— 它的 system 是顶层独立字段，折进 messages 会改变整个请求结构。
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>网关中间件 <span class="dim" id="mwHead"></span></h2>
+    <div class="hint" style="margin-top:0">
+      五类钩子：模型映射 / 参数覆盖 / system 注入 / 思维链标签 / 敏感词。配置整体以 JSON 保存，钩子出错一律原样放行，不会因此让请求失败。<br>
+      <b>注意</b>：总开关是配置里的 <code>"enabled": true</code>；这里的 system 注入与上面「系统提示词注入」是<b>两套独立机制</b>，同时开启会叠加。
+    </div>
+    <div id="mwFeatures" style="margin:8px 0"></div>
+    <div class="field">
+      <label>中间件配置（JSON，保存时整体替换）</label>
+      <textarea id="mwJson" rows="12" placeholder='{"enabled":true,"modelMap":{"gpt-4":"deepseek-v4.1-flash"}}' style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px;line-height:1.5"></textarea>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnMwSave">保存中间件</button>
+      <button class="btn" id="btnMwReload">重新加载</button>
+      <button class="btn" id="btnMwFormat">格式化</button>
+    </div>
+    <div id="mwMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
+  <div class="card">
+    <h2>隐私脱敏 <span class="dim" id="pvHead"></span></h2>
+    <div class="hint" style="margin-top:0">
+      把手机号 / 邮箱 / API Key 等替换成 <code>{{MASK_PHONE_ab12cd34}}</code> 这类占位符。<br>
+      <b>只作用于落盘与面板展示的副本</b>（诊断文件 <code>/data/local/tmp/allin-last-request.json</code>），
+      发往上游的请求体一个字节都不改 —— 改了模型看到的就是占位符，那是功能损坏。
+    </div>
+    <div id="privacyBox"></div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnPrivacySave">保存脱敏设置</button>
+      <button class="btn" id="btnPrivacyReload">重新加载</button>
+    </div>
+    <div id="privacyMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
+  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
+    <div style="font-size:15px;font-weight:600;color:var(--fg)">访问与安全</div>
+    <div style="font-size:12px;color:var(--dim);margin-top:3px">客户端怎么连上来、用什么凭据</div>
   </div>
 </section>
 
@@ -6022,270 +6283,5 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 window.addEventListener('focus', () => { loadHealth(); });
-</script>
-
-  <div class="sec"><span class="sec-ico">🔑</span>账号与调度</div>
-  <div class="card">
-    <h2>Token 保活</h2>
-    <details class="fold">
-      <summary>
-        <span class="fold-title">立即续期所有账号</span>
-        <span class="fold-badge" id="kaBadge">—</span>
-        <span class="fold-hint">点开展开</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          对所有带 refresh token 的账号立刻请求一次续期（不等快过期）。
-          自动续期只在到期前才动手，这里是想提前刷新时用。
-        </div>
-        <div class="field">
-          <label>每日自动保活小时（逗号分隔，如 22；留空 = 关闭）</label>
-          <input id="fKeepaliveHours" type="text" placeholder="22" style="width:160px">
-        </div>
-        <div class="btnrow">
-          <button class="btn primary" id="btnKeepalive">立即保活</button>
-          <button class="btn" id="btnKeepaliveSave">保存每日保活</button>
-          <span class="dim" id="kaState" style="font-size:12px"></span>
-        </div>
-        <div id="kaResult" style="margin-top:10px;font-size:12px"></div>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2>换号策略</h2>
-    <details class="fold">
-      <summary>
-        <span class="fold-title">换号与保底</span>
-        <span class="fold-badge" id="swBadge">—</span>
-        <span class="fold-hint">点开调整</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          每次换号都会让上游前缀缓存失效（整段输入从约 10% 计价变全价）。
-          长会话里一次换号的代价可能相当于十次请求。
-        </div>
-        <div id="switchPolicyList" class="dim">加载中…</div>
-        <div class="btnrow" style="margin-top:12px">
-          <button class="btn primary" id="btnSwitchSave">保存</button>
-          <button class="btn" id="btnSwitchRefresh">刷新</button>
-          <span class="dim" id="switchState" style="font-size:12px"></span>
-        </div>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2>选号规则</h2>
-    <details class="fold">
-      <summary>
-        <span class="fold-title">用哪个账号</span>
-        <span class="fold-badge" id="routeBadge">—</span>
-        <span class="fold-hint">点开选择</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          选号直接决定积分消耗：<b>换号会让上游前缀缓存失效</b>，
-          整段输入从约 10% 计价变全价（实测同一会话 54.9 万 token 差 10 倍）。
-        </div>
-        <div class="field">
-          <label>优先账号（指定后只要可用就一直用它，缓存最稳）</label>
-          <select id="fPreferred"></select>
-        </div>
-        <div class="field">
-          <label>兜底策略（优先账号不可用时按这个选）</label>
-          <select id="fRouteMode">
-            <option value="sticky">会话绑定（推荐）</option>
-            <option value="expiry">到期优先</option>
-            <option value="balance">用量均衡</option>
-            <option value="rotate">轮询（缓存最差）</option>
-          </select>
-        </div>
-        <div id="routeRules" style="margin-top:10px"></div>
-        <div class="btnrow" style="margin-top:12px">
-          <button class="btn primary" id="btnRouteSave">保存</button>
-          <button class="btn" id="btnRouteRefresh">刷新</button>
-          <span class="dim" id="routeState" style="font-size:12px"></span>
-        </div>
-      </div>
-    </details>
-  </div>
-
-  <div class="sec"><span class="sec-ico">✂</span>请求处理</div>
-  <div class="card">
-    <h2>历史压缩</h2>
-    <details class="fold">
-      <summary>
-        <span class="fold-title">工具调用摘要</span>
-        <span class="fold-badge" id="compressBadge">—</span>
-        <span class="fold-hint">点开展开设置</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          较早的工具调用（读文件、跑命令等）摘要成一行，只留「调过什么、返回多大」，正文省略。
-          最近几轮工具调用始终保留原文。
-        </div>
-        <div class="field">
-          <label>保留最近的工具调用组数（越大越保守）</label>
-          <input id="fKeepRecent" type="number" min="0" max="200" value="6" style="width:120px">
-        </div>
-        <div class="field">
-          <label>输出 token 上限（0 = 不限制）</label>
-          <input id="fMaxOutput" type="number" min="0" max="2000000" value="0" style="width:160px">
-        </div>
-        <div class="dim" style="font-size:12px;margin:8px 0">
-          <b>有得有失</b>：能显著减小请求体；但改变了 prompt 前缀，
-          <b>可能降低缓存命中率</b>，极端情况下反而更费积分。
-        </div>
-        <div class="btnrow">
-          <button class="btn primary" id="btnCompressToggle">开启压缩</button>
-          <button class="btn" id="btnCompressSave">保存压缩设置</button>
-          <span class="dim" id="compressState" style="font-size:12px"></span>
-        </div>
-        <div class="dim" style="font-size:11px;margin-top:6px">
-          这个开关只管「工具调用摘要」。防上下文超限的<b>裁剪</b>在下面那张卡片里，两者独立。
-        </div>
-      </div>
-    </details>
-
-    <details class="fold">
-      <summary>
-        <span class="fold-title">上下文裁剪预算</span>
-        <span class="fold-badge" id="trimBadge">—</span>
-        <span class="fold-hint">点开展开设置</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          单次请求超过这个 token 数就砍掉较早的历史。<b>0 = 默认 95 万</b>（上游硬上限约 105 万，留余量只在触顶时才裁）。<br>
-          <span style="color:#d29922">注意：这是<b>上限</b>，不是保证装得下。</b></span>
-          实际保留量受两个因素影响：① 中文按 1 字≈1 token 计，比英文占得多；
-          ② 工具定义（tools）会先扣掉一块。<br>
-          实测你当前的长会话被裁到约 <b>52 万 token</b> —— 想留住更多历史，把预算往上调（如 150 万），
-          代价是单次请求更贵。
-        </div>
-        <div class="field">
-          <label>裁剪预算（token，0 = 默认 95 万）</label>
-        <div id="trimPresets" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px">
-          <button class="btn" data-budget="200000" style="font-size:12px;padding:4px 10px">20 万（省积分）</button>
-          <button class="btn" data-budget="400000" style="font-size:12px;padding:4px 10px">40 万</button>
-          <button class="btn" data-budget="600000" style="font-size:12px;padding:4px 10px">60 万</button>
-          <button class="btn" data-budget="950000" style="font-size:12px;padding:4px 10px">95 万（默认）</button>
-          <button class="btn" data-budget="1500000" style="font-size:12px;padding:4px 10px">150 万</button>
-          <button class="btn" data-budget="0" style="font-size:12px;padding:4px 10px">跟随上游</button>
-        </div>
-          <input id="fTrimBudget" type="number" min="0" max="2000000" value="0" style="width:160px">
-        <div class="dim" id="trimBudgetHint" style="font-size:11px;margin-top:6px"></div>
-        </div>
-        <div class="dim" style="font-size:12px;margin:8px 0">
-          嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。<br>
-          <b>关掉裁剪不影响正确性</b>：上游真报超限时仍会自动重裁救一次，
-          但那次已经白跑了一趟上游。
-        </div>
-          <button class="btn primary" id="btnTrimToggle">关闭裁剪</button>
-        </div>
-        <div class="btnrow">
-          <button class="btn primary" id="btnTrimSave">保存裁剪设置</button>
-          <span class="dim" id="trimState" style="font-size:12px"></span>
-        </div>
-      </div>
-    </details>
-  </div>
-
-<div class="card">
-    <h2>系统提示词注入</h2>
-    <div class="dim" style="font-size:12px;margin-bottom:8px">
-      在这里设置的提示词会在网关层强制注入到每个请求，客户端自己带什么 system 都压得住。
-    </div>
-    <div class="field">
-      <label>模式</label>
-      <select id="promptMode">
-        <option value="passthrough">passthrough — 原样转发，不注入</option>
-        <option value="inject">inject — 插在客户端提示词前面（压过它）</option>
-        <option value="replace">replace — 丢掉客户端自带的，只用自己的</option>
-        <option value="scrub">scrub — 保留客户端的，只剥掉第三方 agent 身份行</option>
-        <option value="inject+scrub">inject+scrub — 先剥身份行，再前置自己的提示词</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>提示词正文 <span class="dim" id="promptLen"></span></label>
-      <textarea id="promptText" rows="10" placeholder="粘贴系统提示词…" style="width:100%;box-sizing:border-box;font-size:12px;line-height:1.5"></textarea>
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnSavePrompt">保存</button>
-      <button class="btn" id="btnReloadPrompt">重新加载</button>
-    </div>
-    <div id="promptMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
-
-    <details class="fold" style="margin-top:12px">
-      <summary>
-        <span class="fold-title">system 角色折叠</span>
-        <span class="fold-badge" id="foldBadge">—</span>
-        <span class="fold-hint">上游按 role 判第三方客户端时开这个</span>
-      </summary>
-      <div class="fold-body">
-        <div class="dim" style="font-size:12px;margin-bottom:10px">
-          转发前把 <code>messages[]</code> 里的 <code>role=system</code> /
-          <code>role=developer</code> 改成 <code>role=user</code>，内容不动。<br>
-          为什么需要：WorkBuddy 对「system/developer 角色 + agent 类提示词」做第三方客户端指纹识别，
-          直接回 <code>400 code:11-128 Illegal API invocation from an unapproved channel</code>。
-          实测同一段文本 <b>system / developer / assistant 全 400，user 200</b>，
-          与账号、token、配额、限流、并发、请求头、请求大小都无关。<br>
-          <b>默认关闭</b>：折叠会丢掉「这是行为指令、不是用户发言」的语义，
-          模型对 system 的遵循度通常高于 user。没被上游挡住就别开。
-        </div>
-        <div class="field">
-          <label>折叠 system / developer → user</label>
-          <button class="btn" id="btnFoldToggle">状态未知</button>
-        </div>
-        <div class="field">
-          <label>折叠时加 <code>[system] </code> 标记（帮模型区分这段本来是系统设定）</label>
-          <button class="btn" id="btnFoldTagToggle">状态未知</button>
-        </div>
-        <div class="dim" style="font-size:11px;margin-top:6px">
-          只动 OpenAI 形态的 <code>messages[]</code>。<code>user</code> / <code>assistant</code> /
-          <code>tool</code> 一个都不碰（动了会破坏对话结构与工具配对）。
-          Anthropic 形态不动 —— 它的 system 是顶层独立字段，折进 messages 会改变整个请求结构。
-        </div>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2>网关中间件 <span class="dim" id="mwHead"></span></h2>
-    <div class="hint" style="margin-top:0">
-      五类钩子：模型映射 / 参数覆盖 / system 注入 / 思维链标签 / 敏感词。配置整体以 JSON 保存，钩子出错一律原样放行，不会因此让请求失败。<br>
-      <b>注意</b>：总开关是配置里的 <code>"enabled": true</code>；这里的 system 注入与上面「系统提示词注入」是<b>两套独立机制</b>，同时开启会叠加。
-    </div>
-    <div id="mwFeatures" style="margin:8px 0"></div>
-    <div class="field">
-      <label>中间件配置（JSON，保存时整体替换）</label>
-      <textarea id="mwJson" rows="12" placeholder='{"enabled":true,"modelMap":{"gpt-4":"deepseek-v4.1-flash"}}' style="width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:12px;line-height:1.5"></textarea>
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnMwSave">保存中间件</button>
-      <button class="btn" id="btnMwReload">重新加载</button>
-      <button class="btn" id="btnMwFormat">格式化</button>
-    </div>
-    <div id="mwMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
-  </div>
-
-  <div class="card">
-    <h2>隐私脱敏 <span class="dim" id="pvHead"></span></h2>
-    <div class="hint" style="margin-top:0">
-      把手机号 / 邮箱 / API Key 等替换成 <code>{{MASK_PHONE_ab12cd34}}</code> 这类占位符。<br>
-      <b>只作用于落盘与面板展示的副本</b>（诊断文件 <code>/data/local/tmp/allin-last-request.json</code>），
-      发往上游的请求体一个字节都不改 —— 改了模型看到的就是占位符，那是功能损坏。
-    </div>
-    <div id="privacyBox"></div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnPrivacySave">保存脱敏设置</button>
-      <button class="btn" id="btnPrivacyReload">重新加载</button>
-    </div>
-    <div id="privacyMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
-  </div>
-
-  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
-    <div style="font-size:15px;font-weight:600;color:var(--fg)">访问与安全</div>
-    <div style="font-size:12px;color:var(--dim);margin-top:3px">客户端怎么连上来、用什么凭据</div>
-  </div></body>
+</script></body>
 </html>
