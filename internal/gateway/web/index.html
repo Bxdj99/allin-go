@@ -678,6 +678,7 @@
       <button class="btn primary" data-authflow="raccoon">走 小浣熊 登录</button>
       <button class="btn primary" data-authflow="wenxin">走 文心 登录</button>
       <button class="btn primary" data-authflow="zcode">走 智谱 ZCode 登录</button>
+      <button class="btn primary" id="btnDoubaoScroll">豆包工作（贴 Cookie）</button>
     </div>
     <div class="flow" id="flowBox"></div>
   </div>
@@ -724,53 +725,36 @@
   </details>
 <div style="font-weight:600;margin-bottom:8px;font-size:14px">或者：粘贴 Token / Cookie 直接建账号</div>
     <div class="dim" style="font-size:12px;margin-bottom:10px">
-      小浣熊网页版已登录时，浏览器里就有可用的凭据，贴进来即可，不必再走授权流程。
-      <b>整段 Cookie 和单独 token 都支持</b>，会自动识别。
+      浏览器里已经登录过的话，直接把凭据贴进来即可，不必再走授权流程。
+      <b>整段 Cookie 和单独 token 都支持</b>，选好供应商后会自动识别格式。
+    </div>
+    <div class="field">
+      <label>供应商</label>
+      <select id="fPasteVendor" style="width:100%">
+        <option value="auto">自动识别</option>
+        <option value="raccoon">小浣熊（xiaohuanxiong.com）</option>
+        <option value="doubao-work">豆包工作（doubao.com）</option>
+      </select>
     </div>
     <div class="hint" style="margin-bottom:12px">
-      <b>方式一（最简单）</b>：登录 <code>xiaohuanxiong.com</code> 后按 F12 → Console，执行下面这行，把整段结果粘贴进来：<br>
-      <code style="font-size:11px;word-break:break-all">document.cookie</code><br>
-      <b>方式二</b>：Application → Cookies → <code>xiaohuanxiong.com</code>，找 <code>xhx_token</code> 那一行，复制它的值。
+      <b>小浣熊</b>：登录 <code>xiaohuanxiong.com</code> → F12 → Console → <code>document.cookie</code>，
+      或 Application → Cookies 里找 <code>xhx_token</code> 的值。<br>
+      <b>豆包工作</b>：登录 <code>https://www.doubao.com/chat/</code>（不是游客）→ F12 → Console →
+      <code>document.cookie</code>，<b>必须含</b> <code>sessionid</code> 或 <code>sessionid_ss</code>。<br>
+      手机端没有 F12 的话，用 Via/Kiwi 等支持开发者工具的浏览器。
     </div>
     <div class="field">
       <label>Cookie 或 access token（两样都行，自动识别）</label>
-      <textarea id="fRaccoonToken" rows="4" style="width:100%;font-family:ui-monospace,monospace;font-size:12px" placeholder="整段 cookie（xhx_token=eyJ...; user_id=...）或直接贴 eyJhbGciOi..."></textarea>
+      <textarea id="fRaccoonToken" rows="4" style="width:100%;font-family:ui-monospace,monospace;font-size:12px"
+        placeholder="整段 cookie（xhx_token=eyJ...; user_id=...）或直接贴 eyJhbGciOi...，豆包则贴 sessionid=xxx; ..."></textarea>
     </div>
     <div class="field" style="margin-bottom:0">
-      <label>账号名称（可空，默认取 token 里的名字）</label>
+      <label>账号名称（可空，默认取上游返回的名字）</label>
       <input id="fRaccoonName" autocomplete="off">
     </div>
     <div class="btnrow">
       <button class="btn primary" id="btnRaccoonToken">验证并保存</button>
       <span class="dim" id="raccoonTokenMsg" style="font-size:12px"></span>
-    </div>
-
-    <hr style="border:none;border-top:1px solid rgba(128,128,128,.25);margin:18px 0">
-
-    <div style="font-weight:600;margin-bottom:8px;font-size:14px">豆包工作（doubao-work）</div>
-    <div class="dim" style="font-size:12px;margin-bottom:10px">
-      豆包<b>没有扫码/OAuth</b>，只能在浏览器登录后把 Cookie 复制过来。
-      校验通过才会保存，校验失败不落盘。
-    </div>
-    <div class="hint" style="margin-bottom:12px">
-      <b>步骤</b>：<br>
-      1. 手机或电脑浏览器打开 <code>https://www.doubao.com/chat/</code> 并<b>登录</b>（不是游客）<br>
-      2. 电脑端按 F12 → <b>Console</b>，执行 <code>document.cookie</code>，复制整段输出<br>
-      3. 手机端可用 Via/Kiwi 等支持开发者工具的浏览器，或在「设置→网站数据」里找<br>
-      <b>必须包含</b> <code>sessionid</code> 或 <code>sessionid_ss</code>，否则一定是没登录成功。
-    </div>
-    <div class="field">
-      <label>豆包 Cookie（整段，可带 "Cookie:" 前缀）</label>
-      <textarea id="fDoubaoToken" rows="4" style="width:100%;font-family:ui-monospace,monospace;font-size:12px"
-        placeholder="sessionid=xxx; sessionid_ss=xxx; ttwid=xxx; ..."></textarea>
-    </div>
-    <div class="field" style="margin-bottom:0">
-      <label>账号名称（可空，默认取豆包昵称）</label>
-      <input id="fDoubaoName" autocomplete="off">
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnDoubaoToken">校验并保存</button>
-      <span class="dim" id="doubaoTokenMsg" style="font-size:12px"></span>
     </div>
   </div>
 
@@ -4231,57 +4215,67 @@ on('btnLogRefresh', 'click', loadLogs);
 
 /* ===================== 粘贴 Token 建账号 ===================== */
 
+// 「豆包工作」按钮：滚到下面的粘贴区并预选供应商（豆包没有授权流程，只能贴 Cookie）
+on('btnDoubaoScroll', 'click', () => {
+  const sel = el('fPasteVendor');
+  if (sel) sel.value = 'doubao-work';
+  const box = el('fRaccoonToken');
+  if (box) {
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    box.focus();
+  }
+  toast('豆包没有扫码登录，请在下方粘贴 Cookie', 'ok');
+});
+
 on('btnRaccoonToken', 'click', async (e) => {
   const btn = e.currentTarget;
-  const token = el('fRaccoonToken').value.trim();
-  if (!token) { toast('先粘贴 token', 'err'); return; }
+  const raw = el('fRaccoonToken').value.trim();
+  const name = el('fRaccoonName').value.trim();
+  const msg = el('raccoonTokenMsg');
+  if (!raw) { toast('先粘贴 Cookie 或 token', 'err'); return; }
+
+  // 供应商：选了就听选的，没选就按内容猜
+  let vendor = el('fPasteVendor').value;
+  if (vendor === 'auto') {
+    // 豆包特征：sessionid / sessionid_ss / ttwid
+    if (/(^|;\s*)(sessionid|sessionid_ss|ttwid)\s*=/.test(raw)) vendor = 'doubao-work';
+    else vendor = 'raccoon';
+  }
+
+  // 豆包没有 sessionid 一定没登录成功，前端先拦一道
+  if (vendor === 'doubao-work' &&
+      !raw.includes('sessionid=') && !raw.includes('sessionid_ss=')) {
+    msg.innerHTML = '<span class="err">Cookie 里没有 sessionid / sessionid_ss，一定是没登录成功或复制不全</span>';
+    return;
+  }
+
   btn.disabled = true;
-  el('raccoonTokenMsg').innerHTML = '<span class="dim">正在验证 token…</span>';
+  msg.innerHTML = '<span class="dim">正在验证…</span>';
   try {
-    const r = await api('/api/auth/raccoon/token', {
-      method: 'POST',
-      body: { token: token, name: el('fRaccoonName').value.trim(), verify: true },
-    });
-    el('raccoonTokenMsg').innerHTML = '<span class="ok">已保存：' + esc(r.name || r.account) +
-      (r.verified ? '（验证通过）' : '') + '</span>';
-    toast('小浣熊账号已添加', 'ok');
+    let r, label;
+    if (vendor === 'doubao-work') {
+      r = await api('/api/auth/doubao-work/token', {
+        method: 'POST',
+        body: { cookie: raw, name: name },
+      });
+      label = '豆包工作';
+    } else {
+      r = await api('/api/auth/raccoon/token', {
+        method: 'POST',
+        body: { token: raw, name: name, verify: true },
+      });
+      label = '小浣熊';
+    }
+    const who = r.name || r.account || '';
+    const extra = r.uid ? '（UID ' + esc(r.uid) + '）' : '';
+    msg.innerHTML = '<span class="ok">已保存：' + esc(who) + extra + '</span>';
+    toast(label + '账号已添加', 'ok');
     el('fRaccoonToken').value = '';
     el('fRaccoonName').value = '';
     await loadProviders();
     loadOverview();
   } catch (err) {
-    el('raccoonTokenMsg').innerHTML = '<span class="err">' + esc(err.message) + '</span>';
-    toast('添加失败：' + err.message, 'err');
-  } finally {
-    btn.disabled = false;
-  }
-});
-
-on('btnDoubaoToken', 'click', async (e) => {
-  const btn = e.currentTarget;
-  const cookie = el('fDoubaoToken').value.trim();
-  if (!cookie) { toast('先粘贴豆包 Cookie', 'err'); return; }
-  // 前端先自查一遍，省一次往返
-  if (!cookie.includes('sessionid=') && !cookie.includes('sessionid_ss=')) {
-    el('doubaoTokenMsg').innerHTML = '<span class="err">Cookie 里没有 sessionid / sessionid_ss，一定是没登录成功或复制不全</span>';
-    return;
-  }
-  btn.disabled = true;
-  el('doubaoTokenMsg').innerHTML = '<span class="dim">正在校验 Cookie…</span>';
-  try {
-    const r = await api('/api/auth/doubao-work/token', {
-      method: 'POST',
-      body: { cookie: cookie, name: el('fDoubaoName').value.trim() },
-    });
-    el('doubaoTokenMsg').innerHTML = '<span class="ok">已保存：' + esc(r.name || r.account) +
-      '（UID ' + esc(r.uid || '') + (r.botId ? '，bot ' + esc(r.botId) : '') + '）</span>';
-    toast('豆包工作账号已添加', 'ok');
-    el('fDoubaoToken').value = '';
-    el('fDoubaoName').value = '';
-    await loadProviders();
-    loadOverview();
-  } catch (err) {
-    el('doubaoTokenMsg').innerHTML = '<span class="err">' + esc(err.message) + '</span>';
+    msg.innerHTML = '<span class="err">' + esc(err.message) + '</span>';
     toast('添加失败：' + err.message, 'err');
   } finally {
     btn.disabled = false;
