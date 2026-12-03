@@ -171,6 +171,12 @@
 
   /* ==================== 供应商卡片 ==================== */
   /* 供应商分组做成 details 时，summary 去掉默认三角、保持原来的卡片头样式 */
+  /* 「账号（按供应商分组）」这张卡的折叠样式 */
+  details.foldcard2 > summary::-webkit-details-marker { display:none; }
+  details.foldcard2 > summary { padding:2px 0; user-select:none; }
+  details.foldcard2[open] > summary { border-bottom:1px solid var(--line); padding-bottom:10px; }
+  details.foldcard2 > summary h2 { display:inline-flex; }
+
   details.pcard > summary::-webkit-details-marker { display:none; }
   details.pcard > summary { user-select:none; }
   details.pcard > summary:hover { background:rgba(255,255,255,.03); }
@@ -639,10 +645,14 @@
 
 
 
-  <div class="card">
-    <h2>账号（按供应商分组）</h2>
-    <div id="accountGroups"><div class="dim">加载中…</div></div>
-  </div>
+  <details class="card foldcard2" id="accGroupsFold">
+    <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px">
+      <h2 style="margin:0">账号（按供应商分组）</h2>
+      <span class="dim" id="accGroupsCount" style="font-size:11px;margin-left:auto"></span>
+      <span class="dim" style="font-size:11px">点开展开</span>
+    </summary>
+    <div id="accountGroups" style="margin-top:10px"><div class="dim">加载中…</div></div>
+  </details>
 
 
 
@@ -3113,26 +3123,27 @@ function renderAccountGroups() {
           '</div>';
       }).join('')
       : '<div class="empty" style="padding:10px 12px">无账号</div>';
-    // 整个供应商分组做成可折叠的 <details>：
-    // 号多的家（WorkBuddy 13 个）展开后会把别的家全挤到屏幕外，
-    // 收起来只留标题行，一眼看全所有供应商。
-    // 折叠状态记在 S._provOpen，重渲染后保持。
-    const provOpen = (S._provOpen && S._provOpen[p.id]) === true;
-    return '<details class="pcard" data-pid="' + esc(p.id) + '"' + (provOpen ? ' open' : '') + '>' +
-      '<summary class="phead" style="padding:9px 12px;cursor:pointer;list-style:none">' +
+    return '<div class="pcard">' +
+      '<div class="phead" style="padding:9px 12px">' +
         '<div class="pline"><div class="pname">' + esc(p.name || p.id) + '</div>' +
         '<span class="tag">' + esc(p.kind || 'openai') + '</span>' +
-        '<span class="dim" style="font-size:11px">' + accounts.length + ' 个</span>' +
-        '<span class="dim" style="font-size:11px;margin-left:auto">' + (provOpen ? '收起' : '展开') + '</span></div>' +
-      '</summary>' +
+        '<span class="dim" style="font-size:11px">' + accounts.length + ' 个</span></div>' +
+      '</div>' +
       '<div class="accs">' + rows +
         (accounts.length > ACC_LIMIT
           ? '<div style="padding:8px 12px"><button class="btn sm" data-act="accs-toggle" data-pid="' + esc(p.id) + '">' +
             (accOpen ? '收起账号' : '还有 ' + (accounts.length - ACC_LIMIT) + ' 个账号') + '</button></div>'
           : '') +
-        '</div></details>';
+        '</div></div>';
   }).join('');
   box.innerHTML = groups;
+  // 折叠标题上显示总账号数，收起状态也能看到概览
+  const cnt = el('accGroupsCount');
+  if (cnt) {
+    const total = S.providers.reduce((n, p) => n + ((p.accounts || []).length), 0);
+    const provN = S.providers.filter((p) => (p.accounts || []).length > 0).length;
+    cnt.textContent = provN + ' 家 · ' + total + ' 个账号';
+  }
 }
 
 /* ---------- 供应商卡片上的事件（事件委托） ---------- */
