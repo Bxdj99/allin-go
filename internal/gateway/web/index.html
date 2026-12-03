@@ -1016,7 +1016,8 @@
 </section>
 
 <section class="page" id="page-settings">
-  <div class="sec"><span class="sec-ico">🔄</span>维护</div>
+
+<div class="sec"><span class="sec-ico">🔄</span>维护</div>
   <div class="card">
     <h2>版本与更新</h2>
     <details class="fold">
@@ -1039,61 +1040,6 @@
         </div>
       </div>
     </details>
-  </div>
-
-  <div class="sec"><span class="sec-ico">⚙</span>网关基础</div>
-  <div class="card">
-    <h2>基本信息</h2>
-    <div class="kv"><span>配置文件</span><code id="cfgPath">-</code></div>
-    <div class="kv"><span>监听地址</span><code id="cfgListen">-</code></div>
-    <div class="kv"><span>端点</span><code id="cfgEndpoint">-</code></div>
-    <div class="kv"><span>口令来源</span><span id="cfgKeyOrigin" class="dim">-</span></div>
-  </div>
-
-  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
-    <div style="font-size:15px;font-weight:600;color:var(--fg)">上下文与提示词</div>
-    <div style="font-size:12px;color:var(--dim);margin-top:3px">决定模型看到多少历史、以及它被要求怎么回答</div>
-  </div>
-  <div class="card">
-    <h2>客户端 API Key</h2>
-    <div class="dim" style="font-size:12px;margin-bottom:8px">
-      给客户端用的调用凭据，可以给不同设备各发一把、单独吊销。主网关口令本身也能直接当 key 用。
-    </div>
-    <div class="btnrow" style="margin-top:0">
-      <button class="btn primary" id="btnNewKey">生成新 Key</button>
-      <button class="btn" id="btnRefreshKeys">刷新列表</button>
-    </div>
-    <div id="keyNewBox" style="margin-top:10px"></div>
-    <div id="keyList" style="margin-top:10px"><span class="dim">加载中…</span></div>
-  </div>
-
-  <div class="card">
-    <h2>修改网关口令</h2>
-    <div class="field" style="margin-bottom:0">
-      <label>新口令（留空表示不修改，当前口令不会回显）</label>
-      <input id="fNewKey" placeholder="输入新口令" autocomplete="off" autocapitalize="off" spellcheck="false">
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnSaveKey">保存口令</button>
-      <button class="btn" id="btnClearKey">清除本机保存的口令</button>
-    </div>
-    <div class="hint">保存后本页会自动记住新口令；客户端那边也要同步改 <code>Authorization: Bearer</code>。</div>
-  </div>
-
-  <div class="card">
-    <h2>监听地址（改端口需重启网关）</h2>
-    <div class="field">
-      <label>host（0.0.0.0 表示局域网可访问）</label>
-      <input id="fHost" placeholder="127.0.0.1" autocomplete="off" autocapitalize="off" spellcheck="false">
-    </div>
-    <div class="field" style="margin-bottom:0">
-      <label>port</label>
-      <input id="fPort" inputmode="numeric" placeholder="6868" autocomplete="off">
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnSaveListen">保存监听设置</button>
-    </div>
-    <div class="hint">保存只写配置文件，进程要重启才会换端口（面板会提示是否需要重启）。</div>
   </div>
 
 <div class="sec"><span class="sec-ico">🔑</span>账号与调度</div>
@@ -1183,7 +1129,7 @@
     </details>
   </div>
 
-  <div class="sec"><span class="sec-ico">✂</span>请求处理</div>
+<div class="sec"><span class="sec-ico">✂</span>请求处理</div>
   <div class="card">
     <h2>历史压缩</h2>
     <details class="fold">
@@ -1356,9 +1302,55 @@
     <div id="privacyMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
   </div>
 
-  <div class="grp-head" style="margin:18px 0 8px;padding:8px 0;border-top:1px solid var(--line)">
-    <div style="font-size:15px;font-weight:600;color:var(--fg)">访问与安全</div>
-    <div style="font-size:12px;color:var(--dim);margin-top:3px">客户端怎么连上来、用什么凭据</div>
+<div class="sec"><span class="sec-ico">⚙</span>网关基础</div>
+  <div class="card">
+    <h2>基本信息</h2>
+    <div class="kv"><span>配置文件</span><code id="cfgPath">-</code></div>
+    <div class="kv"><span>监听地址</span><code id="cfgListen">-</code></div>
+    <div class="kv"><span>端点</span><code id="cfgEndpoint">-</code></div>
+    <div class="kv"><span>口令来源</span><span id="cfgKeyOrigin" class="dim">-</span></div>
+  </div>
+
+  <div class="card">
+    <h2>客户端 API Key</h2>
+    <div class="dim" style="font-size:12px;margin-bottom:8px">
+      给客户端用的调用凭据，可以给不同设备各发一把、单独吊销。主网关口令本身也能直接当 key 用。
+    </div>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn primary" id="btnNewKey">生成新 Key</button>
+      <button class="btn" id="btnRefreshKeys">刷新列表</button>
+    </div>
+    <div id="keyNewBox" style="margin-top:10px"></div>
+    <div id="keyList" style="margin-top:10px"><span class="dim">加载中…</span></div>
+  </div>
+
+  <div class="card">
+    <h2>修改网关口令</h2>
+    <div class="field" style="margin-bottom:0">
+      <label>新口令（留空表示不修改，当前口令不会回显）</label>
+      <input id="fNewKey" placeholder="输入新口令" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnSaveKey">保存口令</button>
+      <button class="btn" id="btnClearKey">清除本机保存的口令</button>
+    </div>
+    <div class="hint">保存后本页会自动记住新口令；客户端那边也要同步改 <code>Authorization: Bearer</code>。</div>
+  </div>
+
+  <div class="card">
+    <h2>监听地址（改端口需重启网关）</h2>
+    <div class="field">
+      <label>host（0.0.0.0 表示局域网可访问）</label>
+      <input id="fHost" placeholder="127.0.0.1" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field" style="margin-bottom:0">
+      <label>port</label>
+      <input id="fPort" inputmode="numeric" placeholder="6868" autocomplete="off">
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnSaveListen">保存监听设置</button>
+    </div>
+    <div class="hint">保存只写配置文件，进程要重启才会换端口（面板会提示是否需要重启）。</div>
   </div>
 </section>
 
@@ -2930,13 +2922,28 @@ function exposedOf(p) {
   return Array.isArray(p.exposed) ? p.exposed.slice() : (p.models || []).slice();
 }
 
-// 卡片上那条模型标签行：勾中的亮色 + ✓，勾掉的灰条划线
+// 卡片上那条模型标签行：勾中的亮色 + ✓，勾掉的灰条划线。
+//
+// 一个供应商可能有 20+ 个模型，全铺开会把卡片撑得很长、把账号按钮挤下去。
+// 默认只显示前 6 个，其余收进「还有 N 个」——点一下展开。
+// 展开状态记在 S._mtagsOpen 里，重渲染后保持。
+const MODEL_TAG_LIMIT = 6;
+
 function modelTagsHtml(p, models) {
   if (!models.length) return '<span class="dim" style="font-size:11px">未配置模型</span>';
   const ex = exposedOf(p);
-  return models.map((m) => (ex.indexOf(m) >= 0
+  const open = (S._mtagsOpen && S._mtagsOpen[p.id]) === true;
+  const show = open ? models : models.slice(0, MODEL_TAG_LIMIT);
+  let html = show.map((m) => (ex.indexOf(m) >= 0
     ? '<span class="tag on">' + esc(m) + '</span>'
     : '<span class="tag" style="text-decoration:line-through;opacity:.65">' + esc(m) + '</span>')).join('');
+  const rest = models.length - show.length;
+  if (models.length > MODEL_TAG_LIMIT) {
+    html += '<button class="btn sm" data-act="mtags-toggle" data-pid="' + esc(p.id) + '" ' +
+      'style="padding:1px 8px;font-size:11px">' +
+      (open ? '收起' : '还有 ' + rest + ' 个') + '</button>';
+  }
+  return html;
 }
 
 // 展开后的筛选面板：复选框 + 全选/全不选 + 保存筛选
@@ -3131,6 +3138,15 @@ on('providerList', 'click', async (e) => {
   }
   if (act === 'model-save') {
     saveExposedModels(id);
+    return;
+  }
+  if (act === 'mtags-toggle') {
+    // 模型标签「还有 N 个 / 收起」：只重渲染这一行，不动整个列表
+    if (!S._mtagsOpen) S._mtagsOpen = {};
+    S._mtagsOpen[id] = !S._mtagsOpen[id];
+    const p = (S.providers || []).find((x) => x.id === id);
+    const box = el('mtags-' + id);
+    if (p && box) box.innerHTML = modelTagsHtml(p, p.models || []);
     return;
   }
   if (act === 'prov-expand') {
