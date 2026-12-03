@@ -381,7 +381,14 @@ type ScheduleConfig struct {
 	// 用指针是为了区分「未配置」与「显式关闭」——未配置时默认开启。
 	AutoCheckin *bool `json:"autoCheckin,omitempty"`
 	// CheckinHours 是每天执行的小时（默认 9 点与 21 点）。
+	// 传空数组 = 关闭自动签到（面板上留空即可）。
 	CheckinHours []int `json:"checkinHours,omitempty"`
+	// CheckinIntervalMin 是自动签到的检查间隔（分钟），默认 10。
+	//
+	// 这个值只影响「多久看一眼时钟」，不影响实际签到次数 ——
+	// 小时槽去重保证同一小时只签一次。调小只是更准点触发，
+	// 调大更省电。允许 1~60。
+	CheckinIntervalMin *int `json:"checkinIntervalMin,omitempty"`
 
 	// KeepaliveHours 是每天做 Token 全量保活的小时，默认 [22]（对齐 wb2api）。
 	//
@@ -392,6 +399,28 @@ type ScheduleConfig struct {
 	// 加了 omitempty 会把空数组整个丢掉，写盘后字段消失，
 	// 下次读回来是 nil，又回落成默认 [22] —— 用户关不掉（2026-12-03 实测）。
 	KeepaliveHours *[]int `json:"keepaliveHours"`
+}
+
+// CheckinIntervalValue 返回自动签到的检查间隔，默认 30 分钟，限制 1~180。
+//
+// 为什么是 30 而不是 10：签到一天只要跑一两次（checkinHours 里配的小时），
+// 10 分钟看一眼时钟纯属空转。30 分钟足够在目标小时内触发，
+// 又不会一小时白转 6 次。想更准点可以调到 5。
+//
+// 注意这个值只影响「多久看一眼」，不影响签到次数 ——
+// 小时槽去重保证同一小时只签一次。
+func (sc ScheduleConfig) CheckinIntervalValue() int {
+	if sc.CheckinIntervalMin == nil {
+		return 30
+	}
+	v := *sc.CheckinIntervalMin
+	if v < 1 {
+		return 1
+	}
+	if v > 180 {
+		return 180
+	}
+	return v
 }
 
 // KeepaliveHoursValue 返回每日保活小时，默认 [22]。

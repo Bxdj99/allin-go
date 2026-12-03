@@ -22,6 +22,7 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 			"ok":             true,
 			"autoCheckin":    cfg.Schedule.AutoCheckinEnabled(),
 			"checkinHours":   cfg.Schedule.Hours(),
+			"checkinIntervalMin": cfg.Schedule.CheckinIntervalValue(),
 			"keepaliveHours": cfg.Schedule.KeepaliveHoursValue(),
 			"hint":           "自动跑 WorkBuddy 全套任务（签到/连登/出行/抽奖），改完即时生效",
 		})
@@ -31,6 +32,7 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			AutoCheckin    *bool `json:"autoCheckin"`
 			CheckinHours   []int `json:"checkinHours"`
+			CheckinIntervalMin *int `json:"checkinIntervalMin"`
 			KeepaliveHours []int `json:"keepaliveHours"`
 		}
 		if err := decodeJSON(r, &body); err != nil {
@@ -64,6 +66,16 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 			}
 			next.CheckinHours = hours
 		}
+		if body.CheckinIntervalMin != nil {
+			v := *body.CheckinIntervalMin
+			if v < 1 {
+				v = 1
+			}
+			if v > 180 {
+				v = 180
+			}
+			next.CheckinIntervalMin = &v
+		}
 		if body.KeepaliveHours != nil {
 			seen := map[int]bool{}
 			// 必须是空切片而不是 nil：nil 切片取地址后序列化成 null，
@@ -90,6 +102,7 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 			"autoCheckin":    next.AutoCheckinEnabled(),
 			"checkinHours":   next.Hours(),
 			"keepaliveHours": next.KeepaliveHoursValue(),
+			"checkinIntervalMin": next.CheckinIntervalValue(),
 			"message":        "已保存，30 秒内生效",
 		})
 		return

@@ -369,6 +369,16 @@
       <div>
         <div style="font-size:13px">自动任务</div>
         <div class="dim" style="font-size:11px">每天 <span id="autoHours">09:00 / 21:00</span> 自动跑全套 10 项：上报 → 签到 → 连登 → 赠礼 → 补偿 → 补签 → 领养 → 出行 → 抽奖</div>
+        <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <span class="dim" style="font-size:11px">执行时间</span>
+          <input id="ckHoursInput" type="text" placeholder="9,21" style="width:90px;font-size:12px;padding:2px 6px" title="逗号分隔的小时，留空=关闭自动签到">
+          <span class="dim" style="font-size:11px">点</span>
+          <span class="dim" style="font-size:11px;margin-left:8px">检查间隔</span>
+          <input id="ckIntervalInput" type="number" min="1" max="60" placeholder="10" style="width:60px;font-size:12px;padding:2px 6px" title="多久看一眼时钟（分钟），1~60">
+          <span class="dim" style="font-size:11px">分钟</span>
+          <button class="btn sm" id="btnCkScheduleSave">保存</button>
+          <span class="dim" id="ckScheduleState" style="font-size:11px"></span>
+        </div>
       </div>
       <label style="position:relative;display:inline-block;width:48px;height:26px;flex-shrink:0">
         <input type="checkbox" id="autoCheckinToggle" style="opacity:0;width:0;height:0">
@@ -2400,7 +2410,38 @@ async function loadSchedule() {
     paintToggle(t.checked);
     const hrs = (d.checkinHours || []).map(h => String(h).padStart(2,'0') + ':00').join(' / ');
     el('autoHours').textContent = hrs || '09:00 / 21:00';
+    const hi = el('ckHoursInput');
+    if (hi) hi.value = (d.checkinHours || []).join(',');
+    const ii = el('ckIntervalInput');
+    if (ii) ii.value = d.checkinIntervalMin || 30;
   } catch (e) { /* 未填口令时静默 */ }
+}
+
+// 保存「执行时间 + 检查间隔」。执行时间留空 = 关闭自动签到。
+async function saveCheckinSchedule() {
+  const st = el('ckScheduleState');
+  const hi = el('ckHoursInput'), ii = el('ckIntervalInput');
+  if (!hi || !ii) return;
+  const raw = String(hi.value || '').trim();
+  const hours = raw === '' ? [] : raw.split(/[,，\s]+/).map(x => parseInt(x, 10))
+    .filter(x => Number.isFinite(x) && x >= 0 && x <= 23);
+  const interval = Math.max(1, Math.min(180, parseInt(ii.value, 10) || 30));
+  if (raw !== '' && hours.length === 0) {
+    if (st) st.textContent = '小时填 0~23 的数字，逗号分隔';
+    return;
+  }
+  try {
+    if (st) st.textContent = '保存中…';
+    await api('/api/schedule', {
+      method: 'POST',
+      body: { autoCheckin: hours.length > 0, checkinHours: hours, checkinIntervalMin: interval },
+    });
+    if (st) st.textContent = hours.length ? '已保存，立即生效' : '已关闭自动签到';
+    toast(hours.length ? '自动签到：' + hours.join(',') + ' 点' : '已关闭自动签到', 'ok');
+    loadSchedule();
+  } catch (e) {
+    if (st) st.textContent = '保存失败：' + e.message;
+  }
 }
 
 function paintToggle(on) {
@@ -5559,6 +5600,7 @@ function renderCheckinResultInline(d) {
 
 on('btnCkAllRefresh', 'click', loadCheckinStatus);
 on('btnCkAllRun', 'click', runCheckinAllHere);
+on('btnCkScheduleSave', 'click', saveCheckinSchedule);
 
 // ---------- 凭据到期预警 ----------
 function fmtDays(d) {

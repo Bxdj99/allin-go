@@ -228,6 +228,9 @@ func (s *Server) Start(ctx context.Context) {
 	}
 	s.startTokenRefresher(ctx)
 	s.startCreditsRefresher(ctx)
+	// 自动签到：面板上的 autoCheckin/checkinHours 之前没有任何代码消费，
+	// 开关是摆设。这里补上真正的调度。
+	s.startAutoCheckinScheduler(ctx)
 	// 账号用量：启动时从磁盘恢复，之后定期落盘
 	s.loadAccountUsage()
 	s.startAccountUsageSaver(ctx)

@@ -46,8 +46,6 @@ func (s *Server) startTokenRefresher(ctx context.Context) {
 		}
 
 		lastKeepaliveSlot := ""
-		ticker := time.NewTicker(tokenRefreshInterval)
-		defer ticker.Stop()
 		for {
 			// 每日全量保活：判断「当前小时命中 keepaliveHours 且今天这小时还没跑过」
 			if s.maybeDailyKeepalive(ctx, &lastKeepaliveSlot) {
@@ -56,10 +54,18 @@ func (s *Server) startTokenRefresher(ctx context.Context) {
 				s.refreshExpiringTokens(ctx)
 			}
 
+			// 不再用固定 10 分钟 ticker：改为按「最近的到期时间」算下一次该什么时候醒。
+			//
+			// 为什么要改：扫一遍只是比较 Expires-now，本身不发请求、开销微秒级，
+			// 但每 10 分钟醒一次毫无意义 —— token 有效期常是 7 天，
+			// 大部分时间根本没有账号接近到期窗口。
+			// 现在没有快过期的账号时直接睡到「最早那个账号进入提前刷新窗口」，
+			// 最长不超过 tokenRefreshInterval（保留兜底，防止配置变化后不重算）。
+			d := s.nextRefreshDelay()
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-time.After(d):
 			}
 		}
 	}()
@@ -214,3 +220,51 @@ type skipRefreshErr struct{}
 func (skipRefreshErr) Error() string { return "该供应商不支持自动刷新" }
 
 var errSkipRefresh = skipRefreshErr{}
+
+// nextRefreshDelay 算下一次该多久之后醒来扫一遍。
+//
+// 逻辑：找出所有「有 refresh、还没进提前刷新窗口」的账号里最早的到期时间，
+// 睡到那一刻正好进入窗口。没有任何账号接近到期时，睡满 tokenRefreshInterval。
+//
+// 这样 token 有效期 7 天的常态下，一天只醒几次而不是 144 次。
+func (s *Server) nextRefreshDelay() time.Duration {
+	cfg := s.store.Snapshot()
+	if cfg == nil {
+		return tokenRefreshInterval
+	}
+	now := time.Now().UnixMilli()
+	lead := tokenRefreshLead.Milliseconds()
+
+	earliest := int64(0)
+	for _, p := range cfg.Providers {
+		if p == nil || !p.IsEnabled() {
+			continue
+		}
+		for _, a := range p.Accounts {
+			if a == nil || !a.IsEnabled() || a.Refresh == "" || a.Expires <= 0 {
+				continue
+			}
+			// 已经进窗口的：现在就得扫，别等
+			if a.Expires-now <= lead {
+				return tokenRefreshInterval
+			}
+			// 记录「还要多久进入窗口」
+			if earliest == 0 || a.Expires < earliest {
+				earliest = a.Expires
+			}
+		}
+	}
+	if earliest == 0 {
+		// 没有带过期时间的账号：按兜底间隔
+		return tokenRefreshInterval
+	}
+	// 睡到「最早那个账号进入提前刷新窗口」的时刻，再多留 30 秒余量
+	d := time.Duration(earliest-now-lead) * time.Millisecond
+	if d < 30*time.Second {
+		d = 30 * time.Second
+	}
+	if d > tokenRefreshInterval {
+		d = tokenRefreshInterval
+	}
+	return d
+}

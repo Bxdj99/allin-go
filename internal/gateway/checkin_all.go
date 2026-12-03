@@ -27,6 +27,13 @@ import (
 const checkinRunAllTimeout = 3 * time.Minute
 
 // handleCheckinRunAll 跑一遍所有支持签到的供应商。
+// checkinJob 是一个待签到的账号。
+type checkinJob struct {
+	providerID string
+	accountID  string
+	acc        *provider.AllowanceAccount
+}
+
 func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 POST"})
@@ -34,12 +41,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.store.Snapshot()
 
-	type job struct {
-		providerID string
-		accountID  string
-		acc        *provider.AllowanceAccount
-	}
-	var jobs []job
+	var jobs []checkinJob
 	for _, p := range cfg.Providers {
 		if p == nil || !supportsCheckinFor(p) {
 			continue
@@ -52,7 +54,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 			if av == nil {
 				continue
 			}
-			jobs = append(jobs, job{providerID: p.ID, accountID: a.ID, acc: av.acc})
+			jobs = append(jobs, checkinJob{providerID: p.ID, accountID: a.ID, acc: av.acc})
 		}
 	}
 	if len(jobs) == 0 {
@@ -63,10 +65,25 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), checkinRunAllTimeout)
 	defer cancel()
 
-	type row struct {
-		Provider  string                  `json:"provider"`
-		AccountID string                  `json:"accountId"`
-		Result    *provider.CheckinResult `json:"result"`
+	rows := s.runCheckinJobs(ctx, jobs)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": rows})
+}
+
+// CheckinRow 是一条签到结果（面板与调度器共用）。
+type CheckinRow struct {
+	Provider  string                  `json:"provider"`
+	AccountID string                  `json:"accountId"`
+	Result    *provider.CheckinResult `json:"result"`
+}
+
+// runCheckinJobs 并发跑一批签到任务，返回逐条结果。
+//
+// 抽出来是为了让「手动点立即签到」和「定时自动签到」走完全相同的逻辑 ——
+// 之前只有 handler 里有实现，调度器根本没接（autoCheckin 开关是摆设）。
+func (s *Server) runCheckinJobs(ctx context.Context, jobs []checkinJob) []CheckinRow {
+	type row = CheckinRow
+	if len(jobs) == 0 {
+		return nil
 	}
 	rows := make([]row, len(jobs))
 	var wg sync.WaitGroup
@@ -74,7 +91,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 
 	for i, j := range jobs {
 		wg.Add(1)
-		go func(i int, j job) {
+		go func(i int, j checkinJob) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
@@ -107,8 +124,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 		}(i, j)
 	}
 	wg.Wait()
-
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "results": rows})
+	return rows
 }
 
 // checkinKeyFor 把供应商归一成 provider.CheckinKinds() 里的键。
