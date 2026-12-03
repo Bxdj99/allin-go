@@ -17,6 +17,7 @@ import (
 	"allin/internal/provider/cline"
 	"allin/internal/provider/codex"
 	"allin/internal/provider/copilot"
+	"allin/internal/provider/doubaowork"
 	"allin/internal/provider/loomy"
 	"allin/internal/provider/minimax"
 	"allin/internal/provider/qoder"
@@ -101,6 +102,8 @@ func allowanceClientFor(kind string) *http.Client {
 		return trae.HTTPClient
 	case KindZCode:
 		return zcode.HTTPClient
+	case KindDoubaoWork:
+		return allowanceHTTP
 	}
 	ensureAllowanceTransport()
 	return allowanceHTTP
@@ -158,6 +161,8 @@ func FetchAllowance(ctx context.Context, kind string, acc *AllowanceAccount) (*A
 		return fetchAllowanceTrae(ctx, acc, now)
 	case KindZCode:
 		return fetchAllowanceZCode(ctx, acc, now)
+	case KindDoubaoWork:
+		return fetchAllowanceDoubaoWork(ctx, acc, now)
 	}
 	return nil, ErrAllowanceUnsupported
 }
@@ -166,7 +171,8 @@ func FetchAllowance(ctx context.Context, kind string, acc *AllowanceAccount) (*A
 func SupportsAllowance(kind string) bool {
 	switch NormalizeKind(kind) {
 	case KindWorkBuddy, KindCodex, KindCline, KindCopilot, KindCatPaw,
-		KindQoder, KindRaccoon, KindMiniMax, KindLoomy, KindTrae, "trae-cn", KindZCode:
+		KindQoder, KindRaccoon, KindMiniMax, KindLoomy, KindTrae, "trae-cn", KindZCode,
+		KindDoubaoWork:
 		return true
 	}
 	return false
@@ -804,3 +810,61 @@ func fetchAllowanceWorkBuddy(ctx context.Context, acc *AllowanceAccount, now int
 
 // kind 常量别名，避免本文件直接依赖字符串拼写。
 var _ = strings.TrimSpace
+
+// fetchAllowanceDoubaoWork 查豆包工作的额度。
+//
+// 归一化逻辑全在 doubaowork.FetchAllowance 里（四类数据源合并），
+// 这里只负责把 config.Account 转成该包的 Account 再翻译结果。
+func fetchAllowanceDoubaoWork(ctx context.Context, acc *AllowanceAccount, now int64) (*Allowance, error) {
+	if acc == nil {
+		return nil, ErrAllowanceUnsupported
+	}
+	cookie := acc.Access
+	if cookie == "" {
+		cookie = acc.Token
+	}
+	da := &doubaowork.Account{
+		Cookie: cookie,
+		BotID:  acc.Domain,
+	}
+	res, err := doubaowork.FetchAllowance(ctx, da)
+	if err != nil {
+		return nil, err
+	}
+	out := &Allowance{
+		Kind: res.Kind, Scope: res.Scope, Unit: res.Unit,
+		ObservedAt: res.ObservedAt,
+	}
+	if res.Remaining > 0 || res.Total > 0 {
+		rem := res.Remaining
+		out.Remaining = &rem
+	}
+	for _, w := range res.Windows {
+		item := AllowanceWindow{
+			Name:  w.Name,
+			Unit:  w.Unit,
+			Aside: w.Aside,
+		}
+		// 只有真读到数字才填指针（区分「明确 0」与「上游没给」）
+		if w.Remaining > 0 || w.Total > 0 {
+			rem := w.Remaining
+			item.Remaining = &rem
+		}
+		if w.Total > 0 {
+			tot := w.Total
+			item.Total = &tot
+		}
+		if w.RemainingPercent > 0 || w.Total > 0 {
+			pct := w.RemainingPercent
+			item.RemainingPercent = &pct
+		}
+		// 重置/到期时间：有就用毫秒时间戳
+		if w.ResetAt > 0 {
+			item.ResetAt = w.ResetAt
+		} else if w.RunsOutAt > 0 {
+			item.ResetAt = w.RunsOutAt
+		}
+		out.Windows = append(out.Windows, item)
+	}
+	return out, nil
+}
