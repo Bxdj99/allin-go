@@ -20,6 +20,8 @@ type Account struct {
 	Cookie string
 	// BotID 是上游 bot 标识，空则用 FallbackBot。
 	BotID string
+	// Country 是账号国家（登录时从 launch 拿），空则不带 region 参数。
+	Country string
 	// BaseURL 覆盖默认站点（测试用）。
 	BaseURL string
 }
@@ -38,13 +40,30 @@ func BuildURL(acct *Account, path string) string {
 }
 
 // standardHeaders 是上游要求的请求头。
+//
+// 两个容易漏但必须有的（2026-12-03 实测）：
+//
+//	Agw-Js-Conv: str   —— 豆包网关的转换标记，缺了 /alice/* 一律回
+//	                       710010702 系统错误或 common invalid param，
+//	                       看起来像「参数不对」，其实是缺头。
+//	Accept-Encoding     —— 普通请求用 gzip（响应要自己解压），
+//	                       流式必须 identity（否则整条回答攒完才 flush）。
 func standardHeaders(acct *Account, accept string) http.Header {
 	h := http.Header{}
 	h.Set("User-Agent", UA)
 	h.Set("Accept", accept)
 	h.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	h.Set("Agw-Js-Conv", "str")
 	h.Set("Origin", acct.origin())
-	h.Set("Referer", acct.origin()+"/chat/")
+	h.Set("Referer", acct.origin()+"/")
+	// 只对流式设 identity；普通请求不设，交给 Go 自动加 gzip 并自动解压。
+	//
+	// 踩过的坑：手动 Set("Accept-Encoding","gzip") 会让 Go 认为「调用方自己管解压」，
+	// 于是它不再自动解压，返回的是一堆二进制 —— 表现为「解析失败」，
+	// 看起来像上游返回了脏数据，其实是自己把解压关掉了。
+	if accept == "text/event-stream" {
+		h.Set("Accept-Encoding", "identity")
+	}
 	if acct != nil && acct.Cookie != "" {
 		h.Set("Cookie", acct.Cookie)
 	}
@@ -75,7 +94,7 @@ func Chat(ctx context.Context, acct *Account, p *Prepared, modelKey string, effo
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 180 * time.Second}
+	client := HTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("豆包请求失败: %w", err)

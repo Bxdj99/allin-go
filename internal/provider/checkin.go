@@ -190,6 +190,8 @@ func CheckinStatus(ctx context.Context, kind string, acc *AllowanceAccount) (*Ch
 		return traeCheckinStatus(ctx, acc)
 	case "qoder_cn":
 		return qoderCampaignStatus(ctx, acc)
+	case "doubao-work":
+		return doubaoWorkCheckinStatus(ctx, acc)
 	}
 	// 其余家没有独立的状态接口
 	return &CheckinResult{
@@ -974,5 +976,36 @@ func checkinDoubaoWork(ctx context.Context, acc *AllowanceAccount, ev *CheckinEv
 		Outcome: CheckinClaimed,
 		Message: res.Message,
 		Credit:  res.Points,
+	}, nil
+}
+
+// doubaoWorkCheckinStatus 只查豆包的签到状态，不领取。
+//
+// 与 checkinDoubaoWork 的区别：这里绝不提交领取请求，
+// 面板「签到状态」页刷新时用，避免误触。
+func doubaoWorkCheckinStatus(ctx context.Context, acc *AllowanceAccount) (*CheckinResult, error) {
+	cookie := acc.Access
+	if cookie == "" {
+		cookie = acc.Token
+	}
+	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain}
+	st, err := doubaowork.QueryCheckinStatus(ctx, da)
+	if err != nil {
+		return &CheckinResult{Outcome: CheckinUnknown, Message: err.Error()}, nil
+	}
+	if st == nil || !st.Found {
+		return &CheckinResult{Outcome: CheckinIneligible, Message: "账号没有可签到的活动"}, nil
+	}
+	if st.Claimed {
+		return &CheckinResult{
+			Outcome: CheckinDone,
+			Message: fmt.Sprintf("今天已签到（连签 %d 天）", st.Streak),
+			Credit:  st.Points,
+		}, nil
+	}
+	return &CheckinResult{
+		Outcome: CheckinAvailable,
+		Message: fmt.Sprintf("今天未签到，可领 %d 分（连签 %d 天）", st.Points, st.Streak),
+		Credit:  st.Points,
 	}, nil
 }

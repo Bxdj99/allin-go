@@ -332,7 +332,7 @@ func putToTOS(ctx context.Context, host, storeURI, auth string, acct *Account, i
 		req.Header.Set("X-Storage-U", uid)
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := HTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("图片上传至 TOS 失败: %w", err)
@@ -395,7 +395,7 @@ func imagexCall(ctx context.Context, tok uploadToken, host, action string, extra
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := HTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -524,7 +524,13 @@ func pctEncode(s string) string {
 }
 
 // apiJSON 带 cookie 调一个 JSON API。
-func apiJSON(ctx context.Context, acct *Account, url string, body []byte) ([]byte, error) {
+//
+// pathOrURL 可以是路径（会拼上公共查询参数）或完整 URL。
+func apiJSON(ctx context.Context, acct *Account, pathOrURL string, body []byte) ([]byte, error) {
+	url := pathOrURL
+	if strings.HasPrefix(pathOrURL, "/") {
+		url = buildURL(acct, pathOrURL, nil)
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -540,7 +546,7 @@ func apiJSON(ctx context.Context, acct *Account, url string, body []byte) ([]byt
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := HTTPClient
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

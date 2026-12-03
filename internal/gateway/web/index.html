@@ -5415,8 +5415,18 @@ async function pollOnce(kind, start, gen, extra) {
     schedulePoll(kind, start, gen, retryDelay);
   } catch (e) {
     if (gen !== S.poll.gen) return;
-    // 单次失败不放弃（网络抖动很常见），继续轮询并在界面提示
-    flowMsg('<span class="warn">查询状态出错：' + esc(e.message) + '，' + Math.round(retryDelay / 1000) + ' 秒后重试…</span>');
+    const msg = String(e && e.message || '');
+    // 「登录流不存在/已过期」是终态，不是网络抖动 —— 继续轮询只会每 3 秒
+    // 刷一条同样的错误（实测用户看到的就是这个）。直接停掉并提示重新发起。
+    if (msg.indexOf('登录流不存在') >= 0 || msg.indexOf('已过期') >= 0) {
+      flowMsg('<span class="err">' + esc(msg) +
+        '<br>网关重启会清掉登录流，请点上面的「走 豆包工作 登录」重新发起。</span>');
+      clearPendingLogin();
+      hideLoginFloat();
+      return;
+    }
+    // 其它失败（网络抖动很常见）继续轮询并在界面提示
+    flowMsg('<span class="warn">查询状态出错：' + esc(msg) + '，' + Math.round(retryDelay / 1000) + ' 秒后重试…</span>');
     schedulePoll(kind, start, gen, retryDelay);
   }
 }

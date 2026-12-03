@@ -54,7 +54,10 @@ func Checkin(ctx context.Context, acct *Account) CheckinResult {
 		return CheckinResult{Status: "failed", Message: "查签到状态失败: " + err.Error()}
 	}
 	if before == nil || !before.Found {
-		return CheckinResult{Status: "skipped", Message: "账号没有可签到的活动"}
+		// 实测：有些账号的 ug_campaign_info.campaign_group_code 是空的，
+		// 表示这个账号当前没有参与任何签到活动 —— 此时 detail 接口回
+		// code=1 invalid param 是正常的，不是路径错。
+		return CheckinResult{Status: "skipped", Message: "账号当前没有可签到的活动（上游 campaign_group_code 为空）"}
 	}
 	if before.Claimed {
 		return CheckinResult{
@@ -170,4 +173,13 @@ func asMapRaw(raw []byte) map[string]any {
 		return nil
 	}
 	return m
+}
+
+// QueryCheckinStatus 只查签到状态，不领取（供面板状态页调用）。
+//
+// 命名带 Query 前缀，避免与 CheckinStatus 结构体撞名。
+func QueryCheckinStatus(ctx context.Context, acct *Account) (*CheckinStatus, error) {
+	origin := acct.origin()
+	group := campaignGroupOf(acct)
+	return fetchCheckinDetail(ctx, acct, origin, group)
 }

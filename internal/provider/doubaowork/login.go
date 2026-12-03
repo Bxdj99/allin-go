@@ -47,9 +47,15 @@ func LoginWithCookie(ctx context.Context, rawCookie, preferredName string) (*Log
 	if err != nil {
 		return nil, fmt.Errorf("Cookie 校验失败: %w", err)
 	}
-	var identity map[string]any
-	if err := json.Unmarshal(raw, &identity); err != nil {
+	var envelope map[string]any
+	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("账号信息格式无效: %w", err)
+	}
+	// 上游多套了一层 data：{"data":{"user_id":...,"screen_name":...},"message":"success"}
+	// 直接在顶层找 user_id 会永远拿不到（2026-12-03 实测踩到）。
+	identity := envelope
+	if d, ok := envelope["data"].(map[string]any); ok {
+		identity = d
 	}
 
 	uid := strOr(identity["user_id_str"], "")
