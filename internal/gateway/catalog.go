@@ -221,10 +221,18 @@ func (s *Server) syncWorkBuddy(ctx context.Context, p *config.Provider) ([]strin
 			}
 		}
 		for _, mi := range cr.Models {
-			if id := strings.TrimSpace(mi.ID); id != "" && !agg.set[id] {
-				agg.set[id] = true
-				agg.order = append(agg.order, id)
+			id := strings.TrimSpace(mi.ID)
+			if id == "" || agg.set[id] {
+				continue
 			}
+			// 图片/视频模型从文本 chat 目录里排除（上游 1.2.190 的口径）。
+			// 它们不走 chat completions，混进来会让目录出现「能选但用不了」的模型；
+			// 图片模型由 /v1/images/* 独立路由处理。
+			if workbuddy.IsMediaModel(id) {
+				continue
+			}
+			agg.set[id] = true
+			agg.order = append(agg.order, id)
 		}
 	}
 

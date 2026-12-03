@@ -250,6 +250,10 @@ type sseInspector struct {
 	tools       *provider.ToolCompletionTracker
 	finish      string
 	toolsBroken bool
+
+	// onFrame 是可选的逐帧回调，用来采集 WorkBuddy 的工具签名。
+	// 为 nil 表示不采集（绝大多数请求）。
+	onFrame func(data string)
 }
 
 // feed 处理一块字节。
@@ -291,6 +295,9 @@ func (s *sseInspector) settle() {
 			s.usage.add(u)
 		}
 		s.observeTools(s.data)
+		if s.onFrame != nil {
+			s.onFrame(string(s.data))
+		}
 	}
 	s.data = s.data[:0]
 	s.isData = false
@@ -340,6 +347,12 @@ type usageCtx struct {
 
 	// latencyMS 记录本次上游耗时，写进逐请求明细。
 	latencyMS int64
+
+	// traeToken / traeSession 供 Trae 的会话账单结算使用。
+	// 账单接口要 Cloud-IDE-JWT + session_id 才能查。
+	// 只在 Trae 路径上赋值，其它供应商留空。
+	traeToken   string
+	traeSession string
 
 	// onSpent 把本次估算的积分消耗喂给账号池，用于在两次余额轮询之间
 	// 维护一个「已花掉多少」的估计值。
@@ -577,4 +590,15 @@ func creditSource(u usageTokens) string {
 		return ""
 	}
 	return "（估算）"
+}
+
+// settlementKey 返回结算用的会话键。
+//
+// 键里必须带账号，否则同一段对话换号后会拿上一个号的账单做基线，
+// 增量算出来必然对不上，白标记一次 unsafe。
+func (u *usageCtx) settlementKey() string {
+	if u == nil || u.traeSession == "" || u.accountID == "" {
+		return ""
+	}
+	return u.accountID + ":" + u.traeSession
 }

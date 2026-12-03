@@ -85,11 +85,20 @@ type Server struct {
 	// 元数据只在写盘那一步需要，用一个进程内暂存最省事。
 	// 写盘后立刻 Delete，避免下一次同步读到过期数据。
 	pendingModelMeta sync.Map
+
+	// traeSettlement 按「账号:会话」跟踪 Trae 的账单基线，
+	// 用来补齐流内缺失的缓存命中与已结算积分。
+	traeSettlement *trae.Settlement
+
+	// wbChatSig 记住 WorkBuddy 每轮工具调用的 extra_fields（签名），
+	// 下一轮请求进来时补回去 —— 客户端会把这个非标准字段丢掉，
+	// 导致续轮被判「签名缺失」直接拒。
+	wbChatSig *workbuddy.ChatSignatures
 }
 
 // New 构造网关。
 func New(store *config.Store) *Server {
-	s := &Server{store: store, pool: provider.NewPool(), mux: http.NewServeMux(), started: time.Now(), ttft: newTTFTBuffer(), instanceID: newInstanceID()}
+	s := &Server{store: store, pool: provider.NewPool(), mux: http.NewServeMux(), started: time.Now(), ttft: newTTFTBuffer(), instanceID: newInstanceID(), traeSettlement: trae.NewSettlement(), wbChatSig: workbuddy.NewChatSignatures()}
 	s.routes()
 	return s
 }
@@ -119,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/messages", s.withAuth(s.handleMessages))
 	s.mux.HandleFunc("/v1/responses", s.withAuth(s.handleResponses))
 	s.mux.HandleFunc("/v1/images/generations", s.withAuth(s.handleImages))
+	s.mux.HandleFunc("/v1/images/edits", s.withAuth(s.handleImagesEdits))
 
 	// 管理接口
 	s.mux.HandleFunc("/api/status", s.withAuth(s.handleStatus))
@@ -367,11 +377,37 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 			if s.handleImagesCodex(w, r, body) {
 				return
 			}
+			if s.handleImagesWorkBuddy(w, r, body, false) {
+				return
+			}
 			// 还回去给 forward 读
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
 	}
 	s.forward(w, r, "/images/generations", protocolOpenAI)
+}
+
+// handleImagesEdits 处理 /v1/images/edits（改图）。
+//
+// 目前只有 WorkBuddy 支持改图（上游 1.2.174 新增），
+// 其它供应商没有对应端点，直接明确报错比让它走到 forward 里报 404 更清楚。
+func (s *Server) handleImagesEdits(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 POST"})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
+	_ = r.Body.Close()
+	if err != nil {
+		s.fail(w, http.StatusBadRequest, "读取请求体失败: "+err.Error())
+		return
+	}
+	if s.handleImagesWorkBuddy(w, r, body, true) {
+		return
+	}
+	s.fail(w, http.StatusBadRequest,
+		"改图目前只支持 WorkBuddy（模型 hunyuan-image-alpha-edit / hy-image-3.5）；"+
+			"请把 model 换成这几个之一")
 }
 
 // forward 是核心：改写 model → 选账号 → 必要时转换协议 → 发上游 → 失败换号重试。
@@ -646,6 +682,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			upstreamBody = prepared
 		} else {
 			log.Printf("WorkBuddy 请求预处理失败（按原样发送）: %v", perr)
+		}
+		// 补回上一轮工具调用的签名（extra_fields）。
+		// 客户端不认识这个非标准字段，回传历史时会丢掉，
+		// 上游就判「签名缺失」拒掉续轮。这里按 tool_call id 集合找回来。
+		if scope := wbSignatureScope(p, realModel, sessionFingerprint(body)); scope != "" {
+			if restored, changed := s.wbChatSig.Restore(scope, upstreamBody); changed {
+				upstreamBody = restored
+				log.Printf("WorkBuddy 签名恢复: 已补回历史工具调用的 extra_fields")
+			}
 		}
 		// 历史压缩：把较早的工具调用组换成摘要。
 		//
@@ -1086,6 +1131,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				}
 				extraHeaders["X-Allin-Model-Name"] = mn
 				_ = mn
+				// 结算要用的凭据与会话：账单接口按 session 查，
+				// 用账号 token 鉴权。这里存进 uc，relayTrae 里取。
+				uc.traeToken = acct.Access
+				uc.traeSession = trae.SessionOf(stepBody)
 			}
 			// WorkBuddy 国际站（www.workbuddy.ai）的通道校验比国内站严得多。
 			//
@@ -1512,12 +1561,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				s.switches.Add(1)
 			}
 			s.pool.Success(sp.ID, acct.ID)
+			// 签名采集只对 WorkBuddy 系有意义，其它供应商留空。
+			sigScope := ""
+			if sp.Kind == provider.KindWorkBuddy {
+				sigScope = wbSignatureScope(sp, step.Model, sessionFingerprint(body))
+			}
 			if kind == provider.KindTrae {
 				// Trae 的流式转换要知道请求里声明了哪些工具
 				s.relayTrae(w, resp, head.Stream, needBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
 				return
 			}
-			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, sp.ID, r.Context(), uc)
+			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, sp.ID, r.Context(), uc, sigScope)
 			return
 		}
 
@@ -1569,7 +1623,8 @@ func hasOtherProviderAfter(chain []fallback.Step, cur fallback.Step, skip map[st
 //
 // providerID 是真正提供服务的供应商（换号换模型后可能与请求最初选中的不同），
 // uc 是这条客户端请求的记账上下文。
-func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, clientCtx context.Context, uc *usageCtx) {
+// sigScope 非空时，逐帧采集 WorkBuddy 的工具签名（见 wbSignatureScope）。
+func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
 	// 关闭传播：客户端断开后，上游读取要跟着退出。
 	//
 	// 之前这里是 `ctx, cancel := context.WithCancel(...)` 然后把 ctx 用 _ 丢掉，
@@ -1594,7 +1649,19 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(resp.StatusCode)
 		insp := &sseInspector{}
+		// WorkBuddy 的工具签名只在这一家需要采集，其它供应商 sigScope 为空。
+		var tap *workbuddy.Tap
+		if sigScope != "" {
+			tap = s.wbChatSig.NewTap(sigScope)
+			if tap != nil {
+				insp.onFrame = tap.Feed
+			}
+		}
 		flushCopy(w, resp.Body, insp.feed)
+		// 流结束后落库：只有完整的一轮工具调用 + 带签名才记。
+		if tap != nil {
+			tap.Finish()
+		}
 		// 工具调用完整性（upstream_failure.go 的 ToolCompletionTracker）。
 		// 流已经发完了，改不了内容，但必须让用户和统计知道 ——
 		// 否则表现是「模型说要调工具，客户端什么都没发生」，无从排查。
@@ -1675,6 +1742,12 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 // Trae 上游只会回它自己的 SSE（event/data 帧），必须逐帧转换后写给客户端，
 // 不能像其他供应商那样直接透传字节流；客户端要非流式时用 ConvertStream 整条聚合。
 func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, tools []trae.ToolSpec, providerID string, uc *usageCtx) {
+	// 会话账单结算：补流内缺失的缓存命中与已结算积分。
+	// token 与 session 从 uc 里取（由调用方在发请求时写入）。
+	settle := s.traeSettlement.Begin(uc.settlementKey())
+	// 无论成功失败都要 Close：没走到 Finish 就关说明这轮没结算成功，
+	// Close 会把它标记 unsafe，避免下一轮拿错基线。
+	defer settle.Close()
 	defer resp.Body.Close()
 
 	// 上游明确报错时回的是普通 JSON（不是事件流），原样转出去让客户端看清原因。
@@ -1706,6 +1779,8 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 			return
 		}
 		u := usageFromJSON(out) // 聚合结果里带着上游 token_usage 帧累加出来的 usage
+		// 用会话账单补齐缓存命中与已结算积分（流内这两项常常缺失）。
+		u = s.settleTraeUsage(uc, settle, u, out)
 		if needBridge {
 			converted, cerr := bridge.OpenAIToAnthropic(out, model)
 			if cerr != nil {
@@ -1769,7 +1844,7 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 			return
 		}
 		if st.Terminal {
-			uc.record(providerID, model, true, insp.result())
+			uc.record(providerID, model, true, s.settleTraeUsage(uc, settle, insp.result(), nil))
 			return
 		}
 	}
@@ -1786,7 +1861,7 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 		return
 	}
 	send(frames)
-	uc.record(providerID, model, true, insp.result())
+	uc.record(providerID, model, true, s.settleTraeUsage(uc, settle, insp.result(), nil))
 }
 
 // relayQoder 把 Qoder 的上游事件流转成标准 OpenAI 响应。
@@ -2167,4 +2242,117 @@ func bodyIntField(body []byte, keys ...string) int {
 		}
 	}
 	return 0
+}
+
+// settleTraeUsage 用会话账单补齐 Trae 的用量。
+//
+// 只补流内缺失的缓存命中与已结算积分，不改 In/Out（那两个流内是准的）。
+// 任何一步失败都原样返回 —— 结算只是锦上添花，不能影响主流程。
+//
+// body 非空时（非流式聚合结果）把补齐后的用量写回响应体，
+// 否则客户端看到的仍是缺缓存的那个数。
+func (s *Server) settleTraeUsage(uc *usageCtx, settle *trae.Turn, u usageTokens, body []byte) usageTokens {
+	if settle == nil || uc == nil || uc.traeToken == "" || uc.traeSession == "" {
+		return u
+	}
+	token, session := uc.traeToken, uc.traeSession
+
+	// 把结构体折成结算模块认的 map 形状（它按 OpenAI 字段名判等）。
+	asMap := map[string]any{
+		"prompt_tokens":     int64(u.In),
+		"completion_tokens": int64(u.Out),
+	}
+	enriched := settle.Finish(asMap, func() *trae.Reading {
+		// 账单接口是独立一次请求，给 1 秒足够；超时就当拿不到。
+		return trae.FetchSettlement(context.Background(), token, session, time.Second)
+	})
+	if enriched == nil {
+		return u
+	}
+
+	// 缓存命中：只在原来没有、账单给了正值时补。
+	if details, ok := enriched["prompt_tokens_details"].(map[string]any); ok {
+		if cached, ok := toInt64Loose(details["cached_tokens"]); ok && cached >= 0 {
+			if !u.hasCacheRead {
+				u.CacheRead, u.hasCacheRead = cached, true
+			}
+		}
+	}
+	// 已结算积分
+	if credits, ok := toFloatLoose(enriched["credits"]); ok && credits >= 0 {
+		u.Credit = credits
+	}
+
+	// 非流式：把补齐后的用量写回响应体
+	if len(body) > 0 {
+		if patched := patchResponseUsage(body, u); patched != nil {
+			copy(body[:0], patched)
+		}
+	}
+	return u
+}
+
+func toInt64Loose(v any) (int64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	}
+	return 0, false
+}
+
+func toFloatLoose(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int64:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+// patchResponseUsage 把用量写回非流式响应体的 JSON。
+func patchResponseUsage(body []byte, u usageTokens) []byte {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return nil
+	}
+	if _, ok := m["usage"]; !ok {
+		return nil
+	}
+	usage := map[string]any{
+		"prompt_tokens":     u.In,
+		"completion_tokens": u.Out,
+		"total_tokens":      u.Total,
+	}
+	if u.hasCacheRead {
+		usage["prompt_tokens_details"] = map[string]any{"cached_tokens": u.CacheRead}
+	}
+	raw, err := json.Marshal(usage)
+	if err != nil {
+		return nil
+	}
+	m["usage"] = raw
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
+// wbSignatureScope 生成 WorkBuddy 签名缓存的隔离 scope。
+//
+// 隔离维度：供应商 + 模型 + 会话指纹。
+// 必须带供应商和模型 —— 同一个会话换到别的模型后，签名对不上，
+// 复用只会让上游判「历史被篡改」。会话指纹保证不同对话互不污染。
+func wbSignatureScope(p *config.Provider, model, sessionFingerprint string) string {
+	if p == nil || sessionFingerprint == "" {
+		return ""
+	}
+	return p.ID + "\x00" + model + "\x00" + sessionFingerprint
 }
