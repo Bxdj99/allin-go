@@ -19,6 +19,8 @@ MODDIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 RUNDIR=/data/local/tmp/allin-run
 STAGE="$RUNDIR/stage"
 MODDATA="$MODDIR/data"
+# 网关写下的配置中转文件（uid 2000 可写；模块目录被 SELinux 挡住）
+CFG_STAGING=/data/local/tmp/allin-config.pending
 RUNDATA="$RUNDIR/data"
 LOG="$MODDIR/allin.log"
 GWLOG="$MODDIR/gateway.log"
@@ -75,6 +77,20 @@ flush_runlog() {
 }
 
 sync_back() {
+    # 优先搬网关写下的「待落地」文件。
+    #
+    # 为什么需要这个：网关以 uid 2000 运行，写不了 root:root 600 的
+    # $MODDATA/config.json。所以面板每次保存时会同时在模块目录写下
+    # config.json.pending（644，uid 2000 可写），由这里以 root 身份搬正。
+    # 这样「面板改完 → 权威盘同步」是秒级的，不再依赖 10 分钟一轮的轮询，
+    # 也就不会出现「这 10 分钟内重启就回退」。
+    if [ -f "$CFG_STAGING" ]; then
+        if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
+            chmod 600 "$MODDATA/config.json" 2>/dev/null
+            rm -f "$CFG_STAGING" 2>/dev/null
+            log "已应用面板写入的配置（staging → 权威盘）"
+        fi
+    fi
     if [ -f "$RUNDATA/config.json" ]; then
         cp -f "$RUNDATA/config.json" "$MODDATA/config.json" 2>/dev/null
     fi
@@ -230,6 +246,16 @@ while true; do
     if ! port_up; then
         log "网关掉线，重拉"
         start_gateway
+    fi
+
+    # 每轮都检查「面板刚写的配置」，不等 10 分钟。
+    # 面板改完到权威盘落地必须尽快完成，否则这中间重启就会回退。
+    if [ -f "$CFG_STAGING" ]; then
+        if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
+            chmod 600 "$MODDATA/config.json" 2>/dev/null
+            rm -f "$CFG_STAGING" 2>/dev/null
+            log "已应用面板写入的配置（staging → 权威盘）"
+        fi
     fi
 
     if [ $((ticks % 10)) -eq 0 ]; then

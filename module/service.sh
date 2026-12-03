@@ -32,6 +32,8 @@ RUNDIR=/data/local/tmp/allin-run
 # STAGE 是「网关 → root」的交接目录：网关往里放 zip，本脚本以 root 消费。
 STAGE="$RUNDIR/stage"
 MODDATA="$MODDIR/data"
+# 网关写下的配置中转文件（uid 2000 可写；模块目录被 SELinux 挡住）
+CFG_STAGING=/data/local/tmp/allin-config.pending
 RUNDATA="$RUNDIR/data"
 LOG="$MODDIR/allin.log"
 GWLOG="$MODDIR/gateway.log"
@@ -105,6 +107,17 @@ prepare() {
     chmod 755 "$RUNDIR/allin"
 
     mkdir -p "$MODDATA" 2>/dev/null
+
+    # 先应用网关写下的「待落地」配置（见 guard.sh 的 sync_back 说明）。
+    # 必须在下面的「权威盘 → 运行目录」覆盖之前做，否则会用旧配置盖掉新的。
+    if [ -f "$CFG_STAGING" ]; then
+        if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
+            chmod 600 "$MODDATA/config.json" 2>/dev/null
+            rm -f "$CFG_STAGING" 2>/dev/null
+            log "已应用面板写入的配置（staging → 权威盘）"
+        fi
+    fi
+
     if [ -f "$MODDATA/config.json" ] && { [ ! -f "$RUNDATA/config.json" ] || [ "$MODDATA/config.json" -nt "$RUNDATA/config.json" ]; }; then
         # 覆盖前先比一下「信息量」：权威盘明显更少就不覆盖。
         #

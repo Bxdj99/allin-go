@@ -679,14 +679,36 @@ func (s *Store) saveLocked() error {
 	}
 	// 同步写影子路径：失败不阻塞主保存（主文件已经落盘），
 	// 但要留痕 —— 两份不一致时，下一次重启就会回退，属于必须能排查的问题。
+	//
+	// 注意权限现实：网关以 uid 2000 运行，而 /data/adb/modules/allin/data 的
+	// SELinux 上下文是 system_file —— 目录权限看着是 777，实际 uid 2000
+	// 连在里面新建文件都被拒（实测 Permission denied）。
+	// 所以中转文件写在 /data/local/tmp 下（uid 2000 完全可写），
+	// 由 guard.sh / service.sh 以 root 身份搬进模块目录。
 	if s.mirror != "" && s.mirror != s.path {
-		if err := writeFileAtomic(s.mirror, raw, 0o600); err != nil {
-			log.Printf("影子配置写入失败（%s）: %v；权威盘可能落后，下次重启会回退", s.mirror, err)
+		pending := mirrorStagingPath(s.mirror)
+		if err := writeFileAtomic(pending, raw, 0o644); err != nil {
+			log.Printf("配置中转文件写入失败（%s）: %v；权威盘可能落后，下次重启会回退", pending, err)
 		}
 	}
 	// 哨兵文件不是主配置，写失败不能影响保存结果（旧版脚本还能靠回退跑）。
 	_ = s.writeScheduleStateLocked()
 	return nil
+}
+
+// ConfigStagingPath 是配置中转文件的固定路径。
+//
+// 为什么不用模块目录：见 saveLocked 里的说明，SELinux 挡住 uid 2000。
+// /data/local/tmp 两边都能写，guard.sh 以 root 搬过去。
+const ConfigStagingPath = "/data/local/tmp/allin-config.pending"
+
+// mirrorStagingPath 返回影子路径对应的中转文件路径。
+//
+// 当前只有模块化部署会设 mirror，统一用固定中转路径；
+// 其它场景（单文件部署）mirror 为空，走不到这里。
+func mirrorStagingPath(mirror string) string {
+	_ = mirror
+	return ConfigStagingPath
 }
 
 // writeFileAtomic 原子写一个文件（先写 .tmp 再 rename），必要时建父目录。

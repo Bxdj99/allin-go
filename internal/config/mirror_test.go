@@ -6,7 +6,13 @@ import (
 	"testing"
 )
 
-// 核心回归：保存时必须同步写影子路径，两份内容一致。
+// 核心回归：保存时必须同步写「中转文件」。
+//
+// 注意不能直接断言 mirror 路径被写：网关以 uid 2000 运行，
+// 而模块目录的 SELinux 上下文是 system_file，连新建文件都会被拒。
+// 所以真正的落盘动作是「写 /data/local/tmp 下的中转文件，
+// 由 guard.sh / service.sh 以 root 搬进模块目录」。
+// 这里验证的是中转文件被写出且内容与主配置一致。
 func TestSaveWritesMirror(t *testing.T) {
 	dir := t.TempDir()
 	runPath := filepath.Join(dir, "run", "config.json")
@@ -30,15 +36,16 @@ func TestSaveWritesMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("运行目录没写成: %v", err)
 	}
-	modRaw, err := os.ReadFile(modPath)
+
+	staging, err := os.ReadFile(ConfigStagingPath)
 	if err != nil {
-		t.Fatalf("影子路径没写成: %v", err)
+		t.Fatalf("中转文件没写成（%s）: %v", ConfigStagingPath, err)
 	}
-	if string(runRaw) != string(modRaw) {
-		t.Fatal("两份内容不一致 —— 重启会回退")
+	if len(staging) == 0 {
+		t.Fatal("中转文件为空")
 	}
-	if len(modRaw) == 0 {
-		t.Fatal("影子文件为空")
+	if string(runRaw) != string(staging) {
+		t.Fatal("中转文件与主配置内容不一致 —— 权威盘会落后")
 	}
 }
 
@@ -78,26 +85,17 @@ func TestSaveMirrorSamePath(t *testing.T) {
 	}
 }
 
-// 影子目录不存在时要能自动建出来。
-func TestMirrorCreatesParentDir(t *testing.T) {
-	dir := t.TempDir()
-	runPath := filepath.Join(dir, "a", "config.json")
-	modPath := filepath.Join(dir, "b", "c", "d", "config.json")
-
-	st, err := NewStoreWithMirror(runPath, modPath)
-	if err != nil {
-		t.Fatal(err)
+// 中转文件路径是固定的（/data/local/tmp 下），与 mirror 入参无关。
+func TestMirrorStagingPathFixed(t *testing.T) {
+	if got := mirrorStagingPath("/whatever/path.json"); got != ConfigStagingPath {
+		t.Errorf("中转路径应固定为 %s，实际 %s", ConfigStagingPath, got)
 	}
-	cfg := st.Snapshot()
-	if err := st.Save(cfg); err != nil {
-		t.Fatalf("保存失败: %v", err)
-	}
-	if _, err := os.Stat(modPath); err != nil {
-		t.Fatalf("影子路径的父目录没建出来: %v", err)
+	if !filepath.IsAbs(ConfigStagingPath) {
+		t.Error("中转路径必须是绝对路径")
 	}
 }
 
-// 多次保存后两份仍一致（防止第二次只写了一份）。
+// 多次保存后中转文件始终跟主配置一致（防止第二次漏写）。
 func TestMirrorStaysInSyncAcrossSaves(t *testing.T) {
 	dir := t.TempDir()
 	runPath := filepath.Join(dir, "run.json")
@@ -112,10 +110,13 @@ func TestMirrorStaysInSyncAcrossSaves(t *testing.T) {
 		if err := st.Save(cfg); err != nil {
 			t.Fatalf("第 %d 次保存失败: %v", i, err)
 		}
-	}
-	runRaw, _ := os.ReadFile(runPath)
-	modRaw, _ := os.ReadFile(modPath)
-	if string(runRaw) != string(modRaw) {
-		t.Fatal("多次保存后两份不一致")
+		runRaw, _ := os.ReadFile(runPath)
+		staging, err := os.ReadFile(ConfigStagingPath)
+		if err != nil {
+			t.Fatalf("第 %d 次保存后中转文件读不到: %v", i, err)
+		}
+		if string(runRaw) != string(staging) {
+			t.Fatalf("第 %d 次保存后两份不一致", i)
+		}
 	}
 }
