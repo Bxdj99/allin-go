@@ -66,7 +66,9 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.KeepaliveHours != nil {
 			seen := map[int]bool{}
-			var hrs []int
+			// 必须是空切片而不是 nil：nil 切片取地址后序列化成 null，
+			// 读回来是 nil 指针 → 回落默认 [22]，用户永远关不掉每日保活。
+			hrs := make([]int, 0, len(body.KeepaliveHours))
 			for _, h := range body.KeepaliveHours {
 				if h < 0 || h > 23 || seen[h] {
 					continue

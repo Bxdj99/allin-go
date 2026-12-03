@@ -388,7 +388,10 @@ type ScheduleConfig struct {
 	// 为什么需要它：自动续期只在「快到期」时才动手，token 可能刚好在
 	// 某个请求边界过期。每天固定时刻全量续一遍，token 始终新鲜。
 	// 传空数组表示关闭每日保活（只保留 10 分钟巡检兜底）。
-	KeepaliveHours *[]int `json:"keepaliveHours,omitempty"`
+	// 注意：不能加 omitempty。空数组是「关闭每日保活」的有效表达，
+	// 加了 omitempty 会把空数组整个丢掉，写盘后字段消失，
+	// 下次读回来是 nil，又回落成默认 [22] —— 用户关不掉（2026-12-03 实测）。
+	KeepaliveHours *[]int `json:"keepaliveHours"`
 }
 
 // KeepaliveHoursValue 返回每日保活小时，默认 [22]。

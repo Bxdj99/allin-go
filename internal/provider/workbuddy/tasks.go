@@ -382,6 +382,12 @@ func (c Customer) billing(ctx context.Context, method, path string, body any) (j
 	return c.call(ctx, c.billingBase(), method, path, body, false)
 }
 
+// billingWithPlatform 与 billing 相同，但可指定 mp=true 走小程序平台头。
+// 部分成长任务（Sequential_Tasks_*）只认小程序侧调用。
+func (c Customer) billingWithPlatform(ctx context.Context, method, path string, body any, mp bool) (json.RawMessage, error) {
+	return c.call(ctx, c.billingBase(), method, path, body, mp)
+}
+
 // decodeData 把 data 段解到 v；data 为空/null/{} 直接返回 nil。
 func decodeData(raw json.RawMessage, v any) error {
 	s := strings.TrimSpace(string(raw))
@@ -957,6 +963,11 @@ type TaskOptions struct {
 	TravelWait time.Duration
 	// QuestGap 各步骤之间的间隔，防风控。零值用 800ms。
 	QuestGap time.Duration
+	// SkipGrowth 跳过成长任务（做任务领积分那 16 项）。
+	// 这些任务要多发十几次请求，耗时约 30~60 秒，不需要时关掉。
+	SkipGrowth bool
+	// Global 标记国际版账号：国际版不支持成长任务写入。
+	Global bool
 }
 
 // Gap 是带 ctx 感知的等待：ctx 取消立刻返回，别把超时请求拖成两分钟。
@@ -1042,6 +1053,15 @@ func RunAllTasks(ctx context.Context, c Customer, opts TaskOptions) []TaskResult
 	Gap(ctx, opts.QuestGap)
 
 	record("lottery", RunLottery(ctx, c))
+
+	// 成长任务（做任务领积分）：16 项，一天能多拿 1000+ 分。
+	// 放在最后跑，即使前面的步骤失败也不影响拿这部分积分。
+	if !opts.SkipGrowth {
+		Gap(ctx, opts.QuestGap)
+		for _, tr := range RunGrowthTasks(ctx, c, opts.Global, opts.QuestGap) {
+			results = append(results, tr)
+		}
+	}
 
 	return results
 }

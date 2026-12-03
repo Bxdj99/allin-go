@@ -3036,8 +3036,13 @@ function renderAccountGroups() {
   }
   const groups = S.providers.map((p) => {
     const accounts = p.accounts || [];
-    const rows = accounts.length
-      ? accounts.map((a) => {
+    // 一个供应商常有 13+ 个账号，全铺开一屏看不完。
+    // 默认只显示前 5 个，其余收进「还有 N 个账号」。
+    const ACC_LIMIT = 5;
+    const accOpen = (S._accOpen && S._accOpen[p.id]) === true;
+    const shown = accOpen ? accounts : accounts.slice(0, ACC_LIMIT);
+    const rows = shown.length
+      ? shown.map((a) => {
         const on = a.enabled !== false;
         return '<div class="acc' + (on ? '' : ' off') + '">' +
           '<div class="main">' +
@@ -3060,7 +3065,12 @@ function renderAccountGroups() {
         '<span class="tag">' + esc(p.kind || 'openai') + '</span>' +
         '<span class="dim" style="font-size:11px">' + accounts.length + ' 个</span></div>' +
       '</div>' +
-      '<div class="accs">' + rows + '</div></div>';
+      '<div class="accs">' + rows +
+        (accounts.length > ACC_LIMIT
+          ? '<div style="padding:8px 12px"><button class="btn sm" data-act="accs-toggle" data-pid="' + esc(p.id) + '">' +
+            (accOpen ? '收起账号' : '还有 ' + (accounts.length - ACC_LIMIT) + ' 个账号') + '</button></div>'
+          : '') +
+        '</div></div>';
   }).join('');
   box.innerHTML = groups;
 }
@@ -3138,6 +3148,12 @@ on('providerList', 'click', async (e) => {
   }
   if (act === 'model-save') {
     saveExposedModels(id);
+    return;
+  }
+  if (act === 'accs-toggle') {
+    if (!S._accOpen) S._accOpen = {};
+    S._accOpen[id] = !S._accOpen[id];
+    renderAccountGroups();
     return;
   }
   if (act === 'mtags-toggle') {
