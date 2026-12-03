@@ -420,7 +420,7 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 	maxAttempts := s.maxAccountAttempts()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		acct := s.pool.PickForSession(p, tried, sessKey)
-		uc.accountID = acct.ID
+		// 先判空再取 ID：顺序反了会在账号池为空时空指针 panic。
 		if acct == nil {
 			if attempt == 0 {
 				uc.fail(p.ID, realModel)
@@ -429,6 +429,7 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 			}
 			break
 		}
+		uc.accountID = acct.ID
 		if attempt > 0 {
 			s.switches.Add(1)
 			log.Printf("换号重试: %s/%s（第 %d 次）", p.ID, acct.ID, attempt+1)

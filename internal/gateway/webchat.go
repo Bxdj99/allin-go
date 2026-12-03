@@ -92,7 +92,9 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 	maxAttempts := s.maxAccountAttempts()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		acct := s.pool.PickForSession(p, tried, sessKey)
-		uc.accountID = acct.ID
+		// 必须先判空再取 ID —— 顺序反了会在「账号池为空」时空指针崩溃，
+		// 整个进程 panic 掉（实测：豆包没可用账号时网关直接崩，
+		// 客户端只看到 RemoteDisconnected）。
 		if acct == nil {
 			uc.fail(p.ID, realModel)
 			if attempt == 0 {
@@ -102,6 +104,7 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 			}
 			return
 		}
+		uc.accountID = acct.ID
 		if attempt > 0 {
 			s.switches.Add(1)
 			log.Printf("换号重试: %s/%s（第 %d 次）", p.ID, acct.ID, attempt+1)
@@ -276,7 +279,18 @@ func (g *streamGate) Write(p []byte) (int, error) {
 //  2. 发 /chat/completion，拿 patch 式 SSE
 //  3. 按客户端要的形式转出（流式逐帧 / 非流式聚合）
 func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body []byte, dst io.Writer, stream bool) error {
-	prepared, err := doubaowork.Prepare(body, model)
+	// 先剥「供应商/」前缀，再传给 Prepare。
+	//
+	// 踩过的坑：Prepare 用 resolvedModel 覆盖请求体里的 model，
+	// 传 "doubao-work/Aoe" 进去，上游收到的就是带前缀的非法值，
+	// 豆包把请求当页面访问返回整个 SSR HTML（HTTP 200 但内容是网页）。
+	// 探针直连（传 "Aoe"）能出流、走网关不行，差异就在这里。
+	modelKey := model
+	if i := strings.LastIndex(modelKey, "/"); i >= 0 {
+		modelKey = modelKey[i+1:]
+	}
+
+	prepared, err := doubaowork.Prepare(body, modelKey)
 	if err != nil {
 		return err
 	}
@@ -284,14 +298,7 @@ func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body
 	da := &doubaowork.Account{
 		Cookie:        acct.Key(),
 		BotID:         acct.Domain, // Domain 存的就是 botId（登录时写入）
-		Country:       acct.UID,    // 占位，下面用 Realm 覆盖
 		CampaignGroup: acct.Realm,
-	}
-
-	// 模型名带「供应商/」前缀时剥掉，剩下的当上游 model_key。
-	modelKey := model
-	if i := strings.LastIndex(modelKey, "/"); i >= 0 {
-		modelKey = modelKey[i+1:]
 	}
 
 	// 档位：prepared.Effort 是名字，要转成数字级别

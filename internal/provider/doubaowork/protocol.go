@@ -82,6 +82,11 @@ func Prepare(input []byte, resolvedModel string) (*Prepared, error) {
 	}
 
 	model := resolvedModel
+	// 兜底：即使调用方漏了剥前缀，这里也剥一次 ——
+	// 带前缀的 model 发给上游会被当成页面请求，返回 SSR HTML。
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
+	}
 	if strings.TrimSpace(model) == "" {
 		var m string
 		_ = json.Unmarshal(req["model"], &m)

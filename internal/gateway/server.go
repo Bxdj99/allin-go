@@ -601,7 +601,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 网页版私有协议三家（妙手 / 文心 / Antigravity）整条链路自己走：请求拼装、会话机、
 	// 信封、HTTP/1.1 约束都在各自包里，套不进下面「BuildRequest + 透传/桥接」的框架。
 	switch kind {
-	case provider.KindCatPaw, provider.KindWenxin, provider.KindAntigravity:
+	case provider.KindCatPaw, provider.KindWenxin, provider.KindAntigravity, provider.KindDoubaoWork:
+		// 豆包也是网页版私有协议（单 prompt + patch 式 SSE），
+		// 必须走 forwardWebChat。之前漏了它 —— 请求掉进下面的通用转发，
+		// 原样发给 doubao.com 拿到 SSR HTML 直接透传，
+		// 客户端看到的是「HTTP 200 + 一堆网页」，也就是「假成功」。
 		s.forwardWebChat(w, r, p, kind, realModel, body, head.Stream, proto, uc)
 		return
 	}
