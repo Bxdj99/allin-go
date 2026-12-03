@@ -744,6 +744,34 @@
       <button class="btn primary" id="btnRaccoonToken">验证并保存</button>
       <span class="dim" id="raccoonTokenMsg" style="font-size:12px"></span>
     </div>
+
+    <hr style="border:none;border-top:1px solid rgba(128,128,128,.25);margin:18px 0">
+
+    <div style="font-weight:600;margin-bottom:8px;font-size:14px">豆包工作（doubao-work）</div>
+    <div class="dim" style="font-size:12px;margin-bottom:10px">
+      豆包<b>没有扫码/OAuth</b>，只能在浏览器登录后把 Cookie 复制过来。
+      校验通过才会保存，校验失败不落盘。
+    </div>
+    <div class="hint" style="margin-bottom:12px">
+      <b>步骤</b>：<br>
+      1. 手机或电脑浏览器打开 <code>https://www.doubao.com/chat/</code> 并<b>登录</b>（不是游客）<br>
+      2. 电脑端按 F12 → <b>Console</b>，执行 <code>document.cookie</code>，复制整段输出<br>
+      3. 手机端可用 Via/Kiwi 等支持开发者工具的浏览器，或在「设置→网站数据」里找<br>
+      <b>必须包含</b> <code>sessionid</code> 或 <code>sessionid_ss</code>，否则一定是没登录成功。
+    </div>
+    <div class="field">
+      <label>豆包 Cookie（整段，可带 "Cookie:" 前缀）</label>
+      <textarea id="fDoubaoToken" rows="4" style="width:100%;font-family:ui-monospace,monospace;font-size:12px"
+        placeholder="sessionid=xxx; sessionid_ss=xxx; ttwid=xxx; ..."></textarea>
+    </div>
+    <div class="field" style="margin-bottom:0">
+      <label>账号名称（可空，默认取豆包昵称）</label>
+      <input id="fDoubaoName" autocomplete="off">
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnDoubaoToken">校验并保存</button>
+      <span class="dim" id="doubaoTokenMsg" style="font-size:12px"></span>
+    </div>
   </div>
 
 
@@ -4223,6 +4251,37 @@ on('btnRaccoonToken', 'click', async (e) => {
     loadOverview();
   } catch (err) {
     el('raccoonTokenMsg').innerHTML = '<span class="err">' + esc(err.message) + '</span>';
+    toast('添加失败：' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+on('btnDoubaoToken', 'click', async (e) => {
+  const btn = e.currentTarget;
+  const cookie = el('fDoubaoToken').value.trim();
+  if (!cookie) { toast('先粘贴豆包 Cookie', 'err'); return; }
+  // 前端先自查一遍，省一次往返
+  if (!cookie.includes('sessionid=') && !cookie.includes('sessionid_ss=')) {
+    el('doubaoTokenMsg').innerHTML = '<span class="err">Cookie 里没有 sessionid / sessionid_ss，一定是没登录成功或复制不全</span>';
+    return;
+  }
+  btn.disabled = true;
+  el('doubaoTokenMsg').innerHTML = '<span class="dim">正在校验 Cookie…</span>';
+  try {
+    const r = await api('/api/auth/doubao-work/token', {
+      method: 'POST',
+      body: { cookie: cookie, name: el('fDoubaoName').value.trim() },
+    });
+    el('doubaoTokenMsg').innerHTML = '<span class="ok">已保存：' + esc(r.name || r.account) +
+      '（UID ' + esc(r.uid || '') + (r.botId ? '，bot ' + esc(r.botId) : '') + '）</span>';
+    toast('豆包工作账号已添加', 'ok');
+    el('fDoubaoToken').value = '';
+    el('fDoubaoName').value = '';
+    await loadProviders();
+    loadOverview();
+  } catch (err) {
+    el('doubaoTokenMsg').innerHTML = '<span class="err">' + esc(err.message) + '</span>';
     toast('添加失败：' + err.message, 'err');
   } finally {
     btn.disabled = false;

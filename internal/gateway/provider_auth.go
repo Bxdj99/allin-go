@@ -13,12 +13,12 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
-	"log"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,6 +32,7 @@ import (
 	"allin/internal/provider/catpaw"
 	"allin/internal/provider/cline"
 	"allin/internal/provider/codex"
+	"allin/internal/provider/doubaowork"
 	"allin/internal/provider/loomy"
 	"allin/internal/provider/minimax"
 	"allin/internal/provider/qoder"
@@ -227,14 +228,14 @@ type codeWaiter struct {
 	// 2026-12-02 教训：授权成功后用户停在回调页回不了面板，
 	// 轮询已断，账号迟迟不落盘；等用户手动回来黄花菜都凉了。
 	onCode func(code, state string)
-	mu    sync.Mutex
-	code  string
-	state string
-	err   error
-	done  bool
-	ln    net.Listener
-	ln6   net.Listener
-	once  sync.Once
+	mu     sync.Mutex
+	code   string
+	state  string
+	err    error
+	done   bool
+	ln     net.Listener
+	ln6    net.Listener
+	once   sync.Once
 }
 
 // startCodeWaiter 在指定端口上挂一个只认 path 的一次性回调接收器。
@@ -1317,6 +1318,12 @@ func (s *Server) handleAuthToken(w http.ResponseWriter, r *http.Request, vendor 
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 POST"})
 		return
 	}
+	// 支持「贴凭据」的供应商：raccoon（token）、doubao-work（cookie）。
+	// 其余家都有 OAuth/扫码流程，走 /start。
+	if vendor == "doubao-work" {
+		s.handleDoubaoWorkCookie(w, r)
+		return
+	}
 	if vendor != "raccoon" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
 			"ok": false, "error": "该供应商不支持直接粘贴 token，请走 " + vendor + "/start",
@@ -1410,3 +1417,118 @@ func (s *Server) saveRaccoonAccount(acc *raccoon.Account) error {
 	target.AddedAt = acc.AddedAt
 	return s.store.Save(cfg)
 }
+
+// handleDoubaoWorkCookie 处理豆包工作的「贴 Cookie 登录」。
+//
+// 豆包没有 OAuth/扫码，只能让用户浏览器登录后复制 Cookie。
+// 这里做三件事：校验 Cookie 有效性 → 拉用户信息 → 写进配置。
+// 校验不通过就不落盘，避免存一个用不了的账号。
+func (s *Server) handleDoubaoWorkCookie(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		// Cookie 是整段 cookie 串（可带 "Cookie:" 前缀）。
+		Cookie string `json:"cookie"`
+		// Token 是兼容字段（前端可能叫 token）。
+		Token string `json:"token"`
+		Name  string `json:"name"`
+	}
+	if err := decodeJSON(r, &in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON 解析失败: " + err.Error()})
+		return
+	}
+	rawCookie := strings.TrimSpace(in.Cookie)
+	if rawCookie == "" {
+		rawCookie = strings.TrimSpace(in.Token)
+	}
+	if rawCookie == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": "缺少 cookie",
+			"hint": "浏览器打开 https://www.doubao.com/chat/ 登录后，" +
+				"开发者工具 → Network → 任一请求 → 复制完整 Cookie（必须含 sessionid）",
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+
+	info, err := doubaowork.LoginWithCookie(ctx, rawCookie, in.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok":    false,
+			"error": err.Error(),
+			"hint":  "确认已登录 www.doubao.com（不是游客），且 Cookie 复制完整（含 sessionid 或 sessionid_ss）",
+		})
+		return
+	}
+
+	if err := s.saveDoubaoWorkAccount(info); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存失败: " + err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"account":       "doubao_" + info.UID,
+		"name":          info.Name,
+		"uid":           info.UID,
+		"botId":         info.BotID,
+		"country":       info.Country,
+		"campaignGroup": info.CampaignGroup,
+		"verified":      true,
+		"note":          "Cookie 校验通过，账号已保存",
+	})
+}
+
+// saveDoubaoWorkAccount 把豆包账号写进配置（同 UID 覆盖）。
+//
+// 字段映射：
+//
+//	Access  ← Cookie（鉴权就靠它）
+//	UID     ← user_id
+//	Domain  ← "campaign:<group>"（复用 Domain 存 campaignGroup，
+//	          因为签到要按 group 查，而 config.Account 没有专门的字段）
+func (s *Server) saveDoubaoWorkAccount(info *doubaowork.LoginInfo) error {
+	cfg := s.store.Snapshot()
+	p := cfg.FindProvider(doubaowork.ProviderID)
+	if p == nil {
+		p = &config.Provider{
+			ID:   doubaowork.ProviderID,
+			Name: "豆包工作",
+			Kind: doubaowork.ProviderID,
+		}
+		cfg.Providers = append(cfg.Providers, p)
+	}
+
+	accountID := "doubao_" + info.UID
+	var target *config.Account
+	for _, a := range p.Accounts {
+		if a == nil {
+			continue
+		}
+		if a.ID == accountID || (info.UID != "" && a.UID == info.UID) {
+			target = a
+			break
+		}
+	}
+	if target == nil {
+		target = &config.Account{ID: accountID, AddedAt: time.Now().UnixMilli()}
+		p.Accounts = append(p.Accounts, target)
+	}
+
+	target.Name = info.Name
+	target.Access = info.Cookie
+	target.UID = info.UID
+	target.Type = "cookie"
+	target.Enabled = boolPtrAuth(true)
+	if info.CampaignGroup != "" {
+		target.Domain = "campaign:" + info.CampaignGroup
+	}
+	target.AddedAt = time.Now().UnixMilli()
+	return s.store.Save(cfg)
+}
+
+// boolPtrAuth 返回布尔指针（config.Account.Enabled 是 *bool）。
+//
+// 命名带 Auth 后缀避免与测试文件里的 boolPtr 撞名。
+func boolPtrAuth(v bool) *bool { return &v }
