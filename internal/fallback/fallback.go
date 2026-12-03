@@ -140,6 +140,13 @@ func IsContextTooLarge(body string) bool {
 		"request too large",
 		"payload too large",
 		`"code":11148`,
+		// Trae 的 4026（HTTP 429）实测不是限流，是「请求体太大，流到一半被掐」：
+		//   4,181,226 字节全 200；6,293,279 字节 7 次全 4026，且每次都先 200 再断流。
+		// 上游文案写的是「请求频率或额度已达限制」，纯属误导 ——
+		// 同一个号紧接着发 240KB 请求立刻 200，额度没动。
+		// 所以这里把它当「上下文过大」处理，交给重裁逻辑救一次。
+		`"code":4026`,
+		`"code": 4026`,
 	} {
 		if contains(low, kw) {
 			return true

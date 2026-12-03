@@ -25,7 +25,7 @@ func (s *Server) handleCompressGet(w http.ResponseWriter, r *http.Request) {
 		"reserveStrict": cfg.Server.CreditReserveStrictEnabled(),
 		"trimEnabled":   cfg.Server.TrimEnabledOn(),
 		"trimBudget":    cfg.Server.TrimBudgetValue(),
-		"note":          "enabled=历史压缩（改前缀，可能降缓存命中）；trimBudget=上下文裁剪预算 token，0=默认95万，调低能省积分但模型会忘事",
+		"note":          "enabled=历史压缩（改前缀，可能降缓存命中）；trimBudget=上下文裁剪预算 token，0=默认95万，调低能省积分但模型会忘事。压缩与裁剪对所有供应商生效（含 Trae / loomy / raccoon / copilot 等），并另有一道 4MiB 字节硬闸兜底",
 	})
 }
 

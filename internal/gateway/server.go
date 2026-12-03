@@ -656,6 +656,31 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			upstreamBody = workbuddy.CapMaxTokens(upstreamBody, eff)
 		}
 
+		// WorkBuddy 只接受流式：上游一律 stream:true，客户端要非流式时本地聚合
+		if forced, ferr := workbuddy.ForceStream(upstreamBody); ferr == nil {
+			upstreamBody = forced
+		}
+	}
+
+	// 历史压缩 + 上下文裁剪：对所有供应商生效。
+	//
+	// 2026-12-03 修：这两段原来写在 if kind == KindWorkBuddy 块里，
+	// 结果只有 WorkBuddy 系享受得到，Trae / loomy / raccoon / copilot 等
+	// 一次都不裁。实测证据（gateway.log）：
+	//   - 12-02 workbuddy/deepseek-v4.1-flash size=6334060
+	//     → 「上下文裁剪：丢弃 3276 条历史，1830550 → 511358 tokens」→ 上游 200
+	//   - 12-03 trae-cn/deepseek-v4.1-flash size=6293279
+	//     → 零裁剪记录 → 流到一半被 4026（HTTP 429）掐断，重试 7 次全败
+	// 同一天同一个体积，一个裁了能过，一个没裁全挂。
+	//
+	// 为什么敢对所有供应商开：压缩与裁剪都是「结构化改写 + 配对修复」，
+	// 不依赖任何供应商私有字段，只认 OpenAI / Anthropic 两套通用消息形态
+	// （trim.go 里 isAnthropicMessages 自动识别，两套配对规则各自修）。
+	// 改写失败一律原样放行，绝不因为裁剪把请求搞坏。
+	//
+	// 例外：Codex 走 Responses 协议、DeepSeekW / CatPaw / Wenxin / Antigravity
+	// 走各自私有协议，都已在上面提前 return，到不了这里。
+	{
 		if cfg.Server.HistoryCompressEnabled() {
 			opts := workbuddy.CompressOptions{
 				KeepRecentGroups: cfg.Server.CompressKeepRecentGroups(),
@@ -685,16 +710,21 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 裁剪预算可配：0 表示用默认阈值（95 万）。
 		// 用户嫌积分花得快时，把预算调低能立刻降低单次成本，
 		// 代价是被砍掉的历史模型就看不见了。
-		trimBudget := cfg.Server.TrimBudgetValue()
+		trimBudget = cfg.Server.TrimBudgetValue()
 		var tr *workbuddy.TrimResult
 		var terr error
 		if cfg.Server.TrimEnabledOn() {
-			tr, terr = workbuddy.TrimContextTo(upstreamBody, trimBudget)
+			// 字节闸始终生效：token 估算偏乐观时靠它兜底。
+			// 实测 Trae 上游 4.18MB 能过、6.29MB 必被 4026 掐断，
+			// 而 6.29MB 按 token 估算只有约 157 万，配 200 万预算时
+			// token 闸根本不会触发 —— 只有字节闸能拦住。
+			tr, terr = workbuddy.TrimToBodyBytes(upstreamBody, trimBudget, workbuddy.DefaultBodyByteCeiling)
 		}
 		if tr != nil && terr == nil {
 			if tr.Trimmed {
-				log.Printf("上下文裁剪：丢弃 %d 条历史，%d → %d tokens",
-					tr.Dropped, tr.Before, tr.Estimated)
+				log.Printf("上下文裁剪：丢弃 %d 条历史，%d → %d tokens（%d → %d 字节，%s）",
+					tr.Dropped, tr.Before, tr.Estimated,
+					len(upstreamBody), len(tr.Body), kind)
 				// 裁掉中段历史同样会打乱前缀。裁剪是「必须做」的（不裁请求会失败），
 				// 所以这里不阻止，只提示代价。
 				logCachePrefixRisk("上下文裁剪", tr.Before, tr.Estimated, "超出预算，必须裁")
@@ -703,10 +733,6 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				quality.RecordTrim(tr.Before, tr.Estimated)
 			}
 			upstreamBody = tr.Body
-		}
-		// WorkBuddy 只接受流式：上游一律 stream:true，客户端要非流式时本地聚合
-		if forced, ferr := workbuddy.ForceStream(upstreamBody); ferr == nil {
-			upstreamBody = forced
 		}
 	}
 
@@ -1449,14 +1475,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					}
 					trimBudget = next
 					trimRounds++
-					tr, terr := workbuddy.TrimContextTo(preTrimBody, trimBudget)
+					// 重裁同样走字节闸：上游可能只回「太大」不给数字，
+					// 这时光靠 token 预算压不准，必须按实际字节收。
+					tr, terr := workbuddy.TrimToBodyBytes(preTrimBody, trimBudget, workbuddy.DefaultBodyByteCeiling)
 					if terr != nil {
 						lastErrMsg = "重新裁剪失败: " + terr.Error()
 						continue
 					}
 					stepBody = tr.Body
-					log.Printf("上游嫌请求过大，第 %d 轮重裁：上游报 %d/%d tokens，预算 %d，%d → %d tokens",
-						trimRounds, requested, limit, trimBudget, tr.Before, tr.Estimated)
+					log.Printf("上游嫌请求过大，第 %d 轮重裁：上游报 %d/%d tokens，预算 %d，%d → %d tokens（%d → %d 字节）",
+						trimRounds, requested, limit, trimBudget, tr.Before, tr.Estimated,
+						len(preTrimBody), len(tr.Body))
 					quality.RecordTrim(tr.Before, tr.Estimated)
 					// 用同一账号、同一个 attempt 重发，不消耗换号次数
 					attempt--

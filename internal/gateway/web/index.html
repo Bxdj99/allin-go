@@ -1201,7 +1201,9 @@
           <span class="dim" id="compressState" style="font-size:12px"></span>
         </div>
         <div class="dim" style="font-size:11px;margin-top:6px">
-          这个开关只管「工具调用摘要」。防上下文超限的<b>裁剪</b>在下面那张卡片里，两者独立。
+          这个开关只管「工具调用摘要」。防上下文超限的<b>裁剪</b>在下面那张卡片里，两者独立。<br>
+          <b>两者对所有供应商生效</b>（WorkBuddy / Trae / loomy / raccoon / copilot / cline 等），
+          不只 WorkBuddy。
         </div>
       </div>
     </details>
@@ -1219,7 +1221,9 @@
           实际保留量受两个因素影响：① 中文按 1 字≈1 token 计，比英文占得多；
           ② 工具定义（tools）会先扣掉一块。<br>
           实测你当前的长会话被裁到约 <b>52 万 token</b> —— 想留住更多历史，把预算往上调（如 150 万），
-          代价是单次请求更贵。
+          代价是单次请求更贵。<br>
+          <span style="color:#3fb950">另有一道 <b>4 MiB 字节硬闸</b>：请求体超过 4MB 会自动压到线下，
+          与预算配置无关。这是实测出来的线 —— 4.18MB 的请求上游能收，6.29MB 的必被掐断。</span>
         </div>
         <div class="field">
           <label>裁剪预算（token，0 = 默认 95 万）</label>
@@ -1237,7 +1241,8 @@
         <div class="dim" style="font-size:12px;margin:8px 0">
           嫌积分花得快可以调低——代价是<b>模型会忘事</b>，砍掉的是真实历史。<br>
           <b>关掉裁剪不影响正确性</b>：上游真报超限时仍会自动重裁救一次，
-          但那次已经白跑了一趟上游。
+          但那次已经白跑了一趟上游。<br>
+          注意：4 MiB 字节硬闸不受这个开关控制，永远生效。
         </div>
           <button class="btn primary" id="btnTrimToggle">关闭裁剪</button>
         </div>

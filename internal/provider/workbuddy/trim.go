@@ -126,7 +126,18 @@ func TrimContextTo(body []byte, budget int) (*TrimResult, error) {
 	if t, ok := m["tools"]; ok {
 		toolsChars = len(t)
 	}
-	est := msgTokens + toolsChars/toolsCharsPerToken
+	// Anthropic 形态：system 是顶层独立字段，不在 messages 里。
+	// 必须单独计入总量，否则「顶层 system 巨大 + messages 不多」的请求
+	// 会被判成没超预算，原样发给上游后照样被拒。
+	topSystemTokens := 0
+	if sys, has := m["system"]; has {
+		topSystemTokens = estimateRawTokens(sys)
+	}
+	// anth 决定后面用哪套工具配对与角色规则：
+	//   OpenAI     assistant.tool_calls[]      ↔ tool.tool_call_id
+	//   Anthropic  assistant.content[tool_use] ↔ user.content[tool_result]
+	anth := isAnthropicMessages(msgs) || topSystemTokens > 0
+	est := msgTokens + toolsChars/toolsCharsPerToken + topSystemTokens
 	if est <= limit {
 		return &TrimResult{Body: body, Estimated: est, Before: est}, nil
 	}
@@ -153,7 +164,7 @@ func TrimContextTo(body []byte, budget int) (*TrimResult, error) {
 	// toolsChars 在上面整体估算时已取过，这里复用
 	budgetChars := (limit - 50_000) * charsPerToken // 再留 5万 token 给输出
 	// 工具按更高权重折算成等效字符数，从预算里扣掉
-	availChars := budgetChars - sysChars - toolsChars*charsPerToken/toolsCharsPerToken
+	availChars := budgetChars - sysChars - topSystemTokens*charsPerToken - toolsChars*charsPerToken/toolsCharsPerToken
 
 	// 先取「开头锚点」：最早的若干条用户消息。
 	//
@@ -269,6 +280,12 @@ func TrimContextTo(body []byte, budget int) (*TrimResult, error) {
 	// 统一处理：遍历一遍，只保留「调用与结果双双存在」的完整组。
 	// 任何残缺的 tool 消息或悬空的 tool_calls 一律清理掉。
 	kept = sanitizeToolPairs(kept)
+	// Anthropic 要求 user / assistant 严格交替，且第一条不能是 assistant。
+	// 裁剪按条丢弃，很容易造出「连续两条 user」或「开头是 assistant」，
+	// 上游直接 400（roles must alternate）。这里做最小修复。
+	if anth {
+		kept = fixAnthropicAlternation(kept)
+	}
 
 	// 单条巨型消息兜底。
 	//
@@ -369,6 +386,9 @@ func ContextLimitError(upstreamMsg string) string {
 //
 // 返回新切片，不修改入参。
 func sanitizeToolPairs(msgs []json.RawMessage) []json.RawMessage {
+	if isAnthropicMessages(msgs) {
+		return sanitizeAnthropicPairs(msgs)
+	}
 	type parsed struct {
 		role    string
 		callIDs []string // assistant 的 tool_calls id 列表
@@ -511,6 +531,14 @@ func shrinkMessage(raw json.RawMessage, limit int) (json.RawMessage, bool) {
 		isArray = true
 		var joined string
 		for _, p := range parts {
+			// 含 tool_use / tool_result / image 等非文本块时整体放弃截断：
+			// 重写会把它们压成一段纯文本，等于把工具调用与图片丢掉 ——
+			// 上游要么 400（配对断裂），要么模型答非所问。
+			var typ string
+			_ = json.Unmarshal(p["type"], &typ)
+			if typ != "" && typ != "text" {
+				return raw, false
+			}
 			var t string
 			if json.Unmarshal(p["text"], &t) == nil {
 				joined += t
@@ -679,4 +707,337 @@ func CapMaxTokens(body []byte, cap int) []byte {
 		return body
 	}
 	return out
+}
+
+// isAnthropicMessages 判断 messages[] 是不是 Anthropic 形态。
+//
+// 判据：出现 role=user 且 content 里带 tool_result block，或
+// role=assistant 且 content 里带 tool_use block。
+// 只要见到一处就认定是 Anthropic 形态 —— OpenAI 形态不可能出现这两种 block。
+func isAnthropicMessages(msgs []json.RawMessage) bool {
+	for _, raw := range msgs {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		if m.Role != "user" && m.Role != "assistant" {
+			continue
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_use" || b.Type == "tool_result" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sanitizeAnthropicPairs 保证 Anthropic 形态下 tool_use 与 tool_result 严格配对。
+//
+// 规则：
+//   - assistant 里的 tool_use block 必须有对应的 tool_result（在后续 user 消息里）；
+//     缺任何一个 → 该 tool_use block 从 content 里删掉
+//   - user 里的 tool_result block 必须对应前面声明过的 tool_use；
+//     找不到 → 该 tool_result block 删掉
+//   - 一条消息的 content 被删空时，整条消息丢掉（Anthropic 不接受空 content）
+//
+// 与 OpenAI 形态的 sanitizeToolPairs 目标一致，只是 block 位置不同。
+func sanitizeAnthropicPairs(msgs []json.RawMessage) []json.RawMessage {
+	type block struct {
+		Type      string          `json:"type"`
+		ID        string          `json:"id"`
+		ToolUseID string          `json:"tool_use_id"`
+		Raw       json.RawMessage `json:"-"`
+	}
+
+	// 第一遍：收集所有被声明的 tool_use id 与所有出现的 tool_result id
+	declared := map[string]bool{}
+	answered := map[string]bool{}
+	for _, raw := range msgs {
+		var m struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		var blocks []struct {
+			Type      string `json:"type"`
+			ID        string `json:"id"`
+			ToolUseID string `json:"tool_use_id"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			switch b.Type {
+			case "tool_use":
+				if b.ID != "" {
+					declared[b.ID] = true
+				}
+			case "tool_result":
+				if b.ToolUseID != "" {
+					answered[b.ToolUseID] = true
+				}
+			}
+		}
+	}
+	// 只有「声明了且有结果」的才算真正可用
+	live := map[string]bool{}
+	for id := range declared {
+		if answered[id] {
+			live[id] = true
+		}
+	}
+
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, raw := range msgs {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(raw, &m) != nil {
+			out = append(out, raw)
+			continue
+		}
+		craw, ok := m["content"]
+		if !ok {
+			out = append(out, raw)
+			continue
+		}
+		var blocks []map[string]json.RawMessage
+		if json.Unmarshal(craw, &blocks) != nil {
+			// content 是字符串，不参与配对
+			out = append(out, raw)
+			continue
+		}
+
+		keptBlocks := make([]map[string]json.RawMessage, 0, len(blocks))
+		for _, b := range blocks {
+			var typ, id, toolUseID string
+			_ = json.Unmarshal(b["type"], &typ)
+			_ = json.Unmarshal(b["id"], &id)
+			_ = json.Unmarshal(b["tool_use_id"], &toolUseID)
+			switch typ {
+			case "tool_use":
+				if !live[id] {
+					continue // 声明了但没结果 → 丢掉，否则上游报配对断裂
+				}
+			case "tool_result":
+				if !live[toolUseID] {
+					continue // 结果找不到对应声明 → 丢掉
+				}
+			}
+			keptBlocks = append(keptBlocks, b)
+		}
+		if len(keptBlocks) == 0 {
+			// content 被清空：整条丢掉（Anthropic 不接受空 content）
+			continue
+		}
+		if len(keptBlocks) == len(blocks) {
+			out = append(out, raw)
+			continue
+		}
+		nb, err := json.Marshal(keptBlocks)
+		if err != nil {
+			out = append(out, raw)
+			continue
+		}
+		m["content"] = nb
+		merged, err := json.Marshal(m)
+		if err != nil {
+			out = append(out, raw)
+			continue
+		}
+		out = append(out, merged)
+	}
+	return out
+}
+
+// fixAnthropicAlternation 修 Anthropic 的「角色必须交替」约束。
+//
+// 上游要求：第一条不是 assistant，相邻两条 role 不能相同。
+// 裁剪按条丢弃必然破坏这两条，必须补回来，否则整份请求 400。
+//
+// 修法（最小改动，不改内容）：
+//   - 开头若是 assistant：丢掉（没有对应用户提问的回复毫无意义）
+//   - 相邻同 role：把后一条合并进前一条的 content 数组
+func fixAnthropicAlternation(msgs []json.RawMessage) []json.RawMessage {
+	type item struct {
+		role   string
+		blocks []map[string]json.RawMessage
+		str    *string // content 是纯字符串时走这里
+		raw    json.RawMessage
+	}
+	items := make([]item, 0, len(msgs))
+	for _, raw := range msgs {
+		var m struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &m) != nil {
+			continue
+		}
+		it := item{role: m.Role, raw: raw}
+		var blocks []map[string]json.RawMessage
+		if json.Unmarshal(m.Content, &blocks) == nil {
+			it.blocks = blocks
+		} else {
+			var s string
+			if json.Unmarshal(m.Content, &s) == nil {
+				it.str = &s
+			}
+		}
+		items = append(items, it)
+	}
+
+	// 丢掉开头的 assistant
+	for len(items) > 0 && items[0].role == "assistant" {
+		items = items[1:]
+	}
+
+	merged := make([]item, 0, len(items))
+	for _, it := range items {
+		if n := len(merged); n > 0 && merged[n-1].role == it.role {
+			prev := &merged[n-1]
+			// 统一成 block 数组再拼
+			if prev.blocks == nil {
+				if prev.str != nil && *prev.str != "" {
+					prev.blocks = []map[string]json.RawMessage{
+						{"type": json.RawMessage(`"text"`), "text": mustJSON(*prev.str)},
+					}
+				} else {
+					prev.blocks = []map[string]json.RawMessage{}
+				}
+				prev.str = nil
+			}
+			if it.blocks != nil {
+				prev.blocks = append(prev.blocks, it.blocks...)
+			} else if it.str != nil && *it.str != "" {
+				prev.blocks = append(prev.blocks, map[string]json.RawMessage{
+					"type": json.RawMessage(`"text"`), "text": mustJSON(*it.str),
+				})
+			}
+			prev.raw = nil // 标记需要重新序列化
+			continue
+		}
+		merged = append(merged, it)
+	}
+
+	out := make([]json.RawMessage, 0, len(merged))
+	for _, it := range merged {
+		if it.raw != nil {
+			out = append(out, it.raw)
+			continue
+		}
+		m := map[string]json.RawMessage{"role": mustJSON(it.role)}
+		if it.blocks != nil {
+			nb, err := json.Marshal(it.blocks)
+			if err != nil {
+				continue
+			}
+			m["content"] = nb
+		} else if it.str != nil {
+			m["content"] = mustJSON(*it.str)
+		} else {
+			m["content"] = json.RawMessage(`""`)
+		}
+		nb, err := json.Marshal(m)
+		if err != nil {
+			continue
+		}
+		out = append(out, nb)
+	}
+	return out
+}
+
+// mustJSON 把任意值序列化成 json.RawMessage；失败时返回空字符串字面量。
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return json.RawMessage(`""`)
+	}
+	return b
+}
+
+// DefaultBodyByteCeiling 是请求体的字节级安全线（4 MiB）。
+//
+// 为什么 token 预算之外还要一道字节闸：
+// token 估算是「按字符密度推」的近似值，遇到 JSON 转义、base64 图片、
+// 大量短键名时明显偏低。实测证据（Trae 上游，2026-12-03）：
+//   - 4,181,226 字节的请求全部 200
+//   - 6,293,279 字节的请求 7 次全部被 4026（HTTP 429）中途掐断
+//
+// 而 6.29MB 按 estimateTextTokens 只估出约 157 万 token ——
+// 若用户把 trimBudget 配到 200 万，token 闸根本不会触发，请求照样发出去送死。
+// 所以补一道只看字节的硬闸，与预算配置无关。
+const DefaultBodyByteCeiling = 4 << 20
+
+// minBodyTrimBudget 是字节闸重裁时的预算下限。
+// 比 gateway 的 minTrimBudget 更保守：字节闸已经确定超线，
+// 宁可多丢历史也要把请求塞进上游能吃下的体积。
+const minBodyTrimBudget = 120_000
+
+// TrimToBodyBytes 在 token 预算裁剪之外，再按字节上限兜底收紧。
+//
+// 流程：
+//  1. 先按 token 预算裁一次（原有逻辑）
+//  2. 结果仍超过 maxBytes 时，按「实际字节 / 上限」的比例压预算重裁，
+//     最多 8 轮，直到进线或预算触底
+//
+// maxBytes<=0 表示不设字节闸，直接返回 token 裁剪结果。
+//
+// 返回的 TrimResult.Estimated 是最后一次估算值；Trimmed 表示是否动过请求体。
+func TrimToBodyBytes(body []byte, budget int, maxBytes int) (*TrimResult, error) {
+	res, err := TrimContextTo(body, budget)
+	if err != nil || res == nil {
+		return res, err
+	}
+	if maxBytes <= 0 || len(res.Body) <= maxBytes {
+		return res, nil
+	}
+
+	// 字节超线：按比例压预算重裁。
+	// 每次都从「原始 body」出发，不在已裁产物上二次裁 ——
+	// 二次裁会把锚点与近期窗口越切越碎，模型直接看不到任务目标。
+	cur := res
+	curBudget := budget
+	if curBudget <= 0 {
+		curBudget = DefaultPromptBudget()
+	}
+	for round := 0; round < 8 && len(cur.Body) > maxBytes; round++ {
+		ratio := float64(maxBytes) / float64(len(cur.Body))
+		// 留 10% 余量给「压缩比与预算不成正比」的非线性
+		next := int(float64(curBudget) * ratio * 9 / 10)
+		if next < minBodyTrimBudget {
+			next = minBodyTrimBudget
+		}
+		if next >= curBudget && curBudget > minBodyTrimBudget {
+			break
+		}
+		curBudget = next
+		nr, nerr := TrimContextTo(body, curBudget)
+		if nerr != nil || nr == nil {
+			break
+		}
+		// 没进一步变小就别再转了
+		if len(nr.Body) >= len(cur.Body) {
+			cur = nr
+			break
+		}
+		cur = nr
+	}
+	// 标记：即便 token 估算说没裁，只要字节闸动过手就要算「已裁剪」
+	if len(cur.Body) < len(body) {
+		cur.Trimmed = true
+		if cur.Before == 0 {
+			cur.Before = estimateRawTokens(body)
+		}
+	}
+	return cur, nil
 }
