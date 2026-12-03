@@ -217,7 +217,19 @@ func (p *Pool) AdmissibleNow(pid, aid string) bool {
 		// 在这里拦会让「余额接口临时故障」直接变成「全部账号不可用」。
 		return true
 	}
-	return p.effRemainingLocked(st) > p.creditFloor()
+	floor := p.creditFloor()
+	// 快照本身（未扣 spentSinceSnap）就够 → 直接放行。
+	//
+	// 为什么要这一条：spentSinceSnap 是「上次快照之后又花掉多少」的估算值，
+	// 它只能在没有新快照时用。如果估算偏高（历史累积、单位不一致、
+	// 或某些家返回的 token 数被当成了积分），effRemaining 会被压到负数，
+	// 于是明明有 5000 积分的号被判「低于保底 10」拒绝派活
+	// （2026-12-03 实测 loomy：remaining=5000，却报「低于保底值 10.0」）。
+	// 快照是硬数据，估算只是辅助 —— 两者冲突时信快照。
+	if st.remaining > floor {
+		return true
+	}
+	return p.effRemainingLocked(st) > floor
 }
 
 // creditUnknown 判断余额快照是否「过期或不存在」。
@@ -247,7 +259,13 @@ func (p *Pool) shouldSwitchAway(st *acctState, now time.Time) bool {
 		if !st.creditsSupported {
 			return false
 		}
-		// 支持查但本轮还没查到：严格模式宁可不动，非严格放行。
+		// 有快照但已过期：先看快照本身够不够 —— 够就放行，别因为
+		// 「快照旧了」把一个明明有 5000 积分的号拒掉。
+		// （2026-12-03 实测 loomy：remaining=5000 却被判「低于保底 10」。）
+		if st.remaining > p.creditFloor() {
+			return false
+		}
+		// 快照也不够且已过期：严格模式宁可不动，非严格放行。
 		return p.reserveActive() && p.reserveIsStrict()
 	}
 	// 用 <= 而不是 <：用户明确要求「到 5 及以下就换号，别烧到 0」。
@@ -316,6 +334,8 @@ func (p *Pool) Pick(prov *config.Provider, exclude map[string]bool) *config.Acco
 // 返回的账号已经过：冷却过滤 → 余额过滤 → 策略排序。
 func (p *Pool) PickForSession(prov *config.Provider, exclude map[string]bool, sessionKey string) *config.Account {
 	if prov == nil {
+		log.Printf("[PICK-NIL] %s 无可用账号（候选 %d，模式 %s，排除 %d）",
+			prov.ID, len(prov.Accounts), prov.RouteModeOrDefault(), len(exclude))
 		return nil
 	}
 

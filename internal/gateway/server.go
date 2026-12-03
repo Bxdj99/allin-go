@@ -1596,6 +1596,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 
 	uc.fail("")
 	if reserveBlocked {
+		// 只有确认是「保底拦住」才这么说。
+		// 之前这里不看 lastErrMsg —— 上游超时/网络失败也会显示
+		// 「剩余积分低于保底」，误导性极强（实测 loomy 明明 5000 积分，
+		// 因为上游 http2 timeout 被报成「余额低于保底 10」）。
+		if lastErrMsg != "" {
+			s.failUpstream(w, http.StatusBadGateway,
+				"所有账号与模型均失败，最后一次错误: "+lastErrMsg+
+					"（保底门槛 "+formatCreditsShort(cfg.Server.CreditReserveValue())+
+					"，可在「用量」页调整）", 0, lastErrMsg)
+			return
+		}
 		s.fail(w, http.StatusServiceUnavailable, fmt.Sprintf(
 			"所有账号的剩余积分都已低于保底值 %.1f，严格模式拒绝派活。"+
 				"可在「用量」页关闭切号保底或调低保底值。", cfg.Server.CreditReserveValue()))
@@ -2392,4 +2403,12 @@ func traeSessionID(sessKey string) string {
 	sum := sha256.Sum256([]byte(sessKey))
 	// 取前 16 字节转 hex，32 字符，够唯一也远低于 128 上限。
 	return "allin-" + hex.EncodeToString(sum[:16])
+}
+
+// formatCreditsShort 把积分格式化成简短字符串（错误文案用）。
+func formatCreditsShort(v float64) string {
+	if v == float64(int64(v)) {
+		return fmt.Sprintf("%.0f", v)
+	}
+	return fmt.Sprintf("%.1f", v)
 }
