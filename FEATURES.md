@@ -111,3 +111,23 @@
 - 401/403 连续 3 次 → `needRelogin`，冷却 7 天
 - `needRelogin` 的账号：不参与选号、不进冷却兜底、不解绑后复用、不刷额度
 - 这是「网关一直失败」的根因修复
+
+## v1.160.0 失败自动禁用 + 修模型检测假通过
+
+### 失败自动禁用
+- 配置：`server.switchPolicy.failDisableOnFailure`（默认 true）、`failDisableMinutes`（默认 60，1-1440）
+- 接口：`GET/POST /api/fail-disable`，action = set / clear / clearAll
+- 面板：路由页「失败自动禁用」卡片，可开关、调时长、看剩余时间与原因、单条或全部解除
+- 键：`groupID|provider/model`，裸调用用 `*` 通配
+- 只排到链尾，不删除：全部候选被禁时仍按原顺序照打
+- 实测：降级链 6 步 → 4 步，耗时 7.3s → 1.3s
+
+### 修模型检测假通过（两个 bug 叠加）
+1. `probeBusinessCode` 对整段 SSE 做 json.Unmarshal 必失败（invalid character 'd'），
+   流里的 14018/11158 读不到 → 新增 `probeSSEBusinessCode` 逐帧扫描
+2. `streamHasContent` 把「只有 role 空帧」当通过 → 改为必须有
+   content/reasoning/tool_calls 或 finish_reason
+
+实测：workbuddy-ai 三模型准确报 14018 / 11128；trae-cn 正常模型照常可用。
+测试：`model_probe_sse_test.go`（9 个）+ `fail_disable_test.go`（5 个）
+
