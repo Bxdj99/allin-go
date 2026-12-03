@@ -860,6 +860,11 @@ var markers = []string{
 	"<antml:function_calls", "</antml:function_calls",
 	"<invoke", "<antml:invoke", "</antml:invoke",
 	"<function=",
+	"<｜DSML｜function_calls", "<|DSML|function_calls",
+	"<｜DSML｜invoke", "<|DSML|invoke",
+	"</｜DSML｜function_calls>", "</|DSML|function_calls>",
+	"</｜DSML｜invoke>", "</|DSML|invoke>",
+	"</｜DSML｜parameter>", "</|DSML|parameter>",
 	"<｜DSML｜", "<|DSML|", "</｜DSML｜", "</|DSML|",
 }
 
@@ -869,17 +874,35 @@ var xmlMarkers = map[string]struct{}{
 	"<invoke":               {},
 	"<antml:invoke":         {},
 	"<function=":            {},
+	"<｜DSML｜function_calls": {},
+	"<|DSML|function_calls":  {},
+	"<｜DSML｜invoke":         {},
+	"<|DSML|invoke":          {},
 }
 
 // closers 是工具块收尾标记（出现在正文位置时原样当正文吐出）。
 var closers = []string{
 	"</antml:function_calls>", "</function_calls>", "</antml:invoke>", "</invoke>",
+	"</｜DSML｜function_calls>", "</|DSML|function_calls>",
+	"</｜DSML｜invoke>", "</|DSML|invoke>",
+	"</｜DSML｜parameter>", "</|DSML|parameter>",
+	"</tool_call>", "</toolcall>",
 }
 
 // leftovers 是工具调用解析完后紧跟的多余收尾标记，需要静默吃掉。
 var leftovers = []string{
 	"</tool_call>", "</toolcall>", "</invoke>", "</antml:invoke>",
 	"</function>", "</function_calls>", "</antml:function_calls>",
+	"</｜DSML｜invoke>", "</|DSML|invoke>",
+	"</｜DSML｜function_calls>", "</|DSML|function_calls>",
+}
+
+// xmlWrappers 是工具调用的外层包装前缀（按长度从长到短匹配前先试全量）。
+var xmlWrappers = []string{
+	"<antml:function_calls>",
+	"<｜DSML｜function_calls>",
+	"<|DSML|function_calls>",
+	"<function_calls>",
 }
 
 func isXMLMarker(marker string) bool { _, ok := xmlMarkers[marker]; return ok }
@@ -901,7 +924,14 @@ func (st *StreamState) drainText(out *[]string, last bool) error {
 		var marker string
 		for _, m := range markers {
 			x := strings.Index(s, m)
-			if x >= 0 && (pos < 0 || x < pos) {
+			if x < 0 {
+				continue
+			}
+			// 同一位置命中多个标记时取最长的那个。
+			// 必须这样：markers 里有 "<｜DSML｜" 和 "<｜DSML｜function_calls" 这类
+			// 前缀包含关系，取短的会导致 marker 认不出来（进而不被
+			// isXMLMarker 认作 XML 起点），整段工具调用被当正文。
+			if pos < 0 || x < pos || (x == pos && len(m) > len(marker)) {
 				pos, marker = x, m
 			}
 		}
@@ -1170,16 +1200,17 @@ func isSpace(c byte) bool { return c == ' ' || c == '\n' || c == '\r' || c == '\
 // ---------------------------------------------------------------------------
 
 var (
-	invokeOpenRe    = regexp.MustCompile(`^<(?:antml:)?invoke\s+name\s*=\s*"([^"<>]+)"\s*>`)
+	invokeOpenRe    = regexp.MustCompile(`^<(?:antml:|[｜|]DSML[｜|])?invoke\s+name\s*=\s*"([^"<>]+)"\s*>`)
 	functionOpenRe  = regexp.MustCompile(`^<function=([^\s<>]+?)\s*>`)
-	invokeCloseRe   = regexp.MustCompile(`</(?:antml:)?invoke\s*>`)
+	invokeCloseRe   = regexp.MustCompile(`<\/(?:antml:|[｜|]DSML[｜|])?invoke\s*>`)
 	functionCloseRe = regexp.MustCompile(`</function\s*>`)
-	nextXMLRe       = regexp.MustCompile(`<(?:antml:)?invoke\s+name\s*=|<function=`)
-	waitXMLRe       = regexp.MustCompile(`^<(?:antml:)?(?:invoke\s|function=)[^<>]{0,300}$`)
-	paramOpenRe     = regexp.MustCompile(`<parameter(?:\s+name\s*=\s*"([^"]+)"|=([^\s>]+))\s*>`)
+	nextXMLRe       = regexp.MustCompile(`<(?:antml:|[｜|]DSML[｜|])?invoke\s+name\s*=\s*|<function=`)
+	waitXMLRe       = regexp.MustCompile(`^<(?:(?:antml:|[｜|]DSML[｜|])?invoke\s|function=)[^<>]{0,300}$`)
+	paramOpenRe     = regexp.MustCompile(`<parameter(?:\s+([^<>]*)|=([^\s<>]+))\s*>`)
+	paramAttrNameRe = regexp.MustCompile(`\bname\s*=\s*"([^"]+)"`)
 	parameterAnyRe  = regexp.MustCompile(`<parameter\b`)
-	antmlParamRe    = regexp.MustCompile(`<(/?)(?:antml:)?parameter\b`)
-	invokePartialRe = regexp.MustCompile(`^<(?:antml:)?invoke\s[^<>]*$`)
+	antmlParamRe    = regexp.MustCompile(`<(\/?)(?:antml:|[｜|]DSML[｜|])?parameter\b`)
+	invokePartialRe = regexp.MustCompile(`^<(?:antml:|[｜|]DSML[｜|])?invoke\s[^<>]*$`)
 	// GLM 风格的 <tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>
 	glmCallRe = regexp.MustCompile(`(?s)^([^\s<]+)\s*((?:<arg_key>.*?</arg_value>\s*)+)$`)
 	glmKVRe   = regexp.MustCompile(`(?s)<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>`)
@@ -1187,18 +1218,27 @@ var (
 
 // xmlPartial 判断这个标签是不是「还没写全」。
 func xmlPartial(s string) bool {
-	for _, t := range []string{"<function_calls>", "<antml:function_calls>", "<function="} {
+	for _, t := range []string{
+		"<function_calls>", "<antml:function_calls>",
+		"<｜DSML｜function_calls>", "<|DSML|function_calls>",
+		"<function=",
+	} {
 		if strings.HasPrefix(t, s) {
 			return true
 		}
 	}
-	return invokePartialRe.MatchString(s) || s == "<invoke" || s == "<antml:invoke"
+	return invokePartialRe.MatchString(s) ||
+		s == "<invoke" || s == "<antml:invoke" ||
+		strings.HasPrefix("<｜DSML｜invoke ", s) ||
+		strings.HasPrefix("<|DSML|invoke ", s)
 }
 
 // xmlStarts 判断 s 是不是 <invoke ... / <antml:invoke ... / <function= 的开头。
 func xmlStarts(s string) bool {
 	return strings.HasPrefix("<invoke ", s) ||
 		strings.HasPrefix("<antml:invoke ", s) ||
+		strings.HasPrefix("<｜DSML｜invoke ", s) ||
+		strings.HasPrefix("<|DSML|invoke ", s) ||
 		strings.HasPrefix("<function=", s)
 }
 
@@ -1212,11 +1252,15 @@ type xmlResult struct {
 
 // xmlCall 读 Anthropic 的 <function_calls> 包装或 Qwen 的 <function=…>。
 func (st *StreamState) xmlCall(s string, last bool) (xmlResult, error) {
+	// 包装前缀：Anthropic 的 <function_calls> / <antml:function_calls>，
+	// 以及 DeepSeek 的 DSML 变体 <｜DSML｜function_calls> / <|DSML|function_calls>。
+	// 上游实测 DeepSeek 系模型会吐 DSML 形态，漏认就会把整段工具调用当正文发给客户端。
 	w := 0
-	if strings.HasPrefix(s, "<function_calls>") {
-		w = len("<function_calls>")
-	} else if strings.HasPrefix(s, "<antml:function_calls>") {
-		w = len("<antml:function_calls>")
+	for _, p := range xmlWrappers {
+		if strings.HasPrefix(s, p) {
+			w = len(p)
+			break
+		}
 	}
 	if w > 0 {
 		rest := s[w:]
@@ -1270,9 +1314,24 @@ func (st *StreamState) xmlInvoke(s string, last bool) (xmlResult, error) {
 	whole := closeEnd >= 0
 
 	region := body[:stop]
-	// <antml:parameter ...> 与 <parameter ...> 同样处理。
+	// 上游 1.2.174 加的一道防误判：模型在讲「怎么调用工具」时会把示例
+	// <invoke name="read_file">...</invoke> 写进正文，那不是真调用。
+	// 判据：真调用的内容要么是 JSON 对象（{ 开头），要么是 GLM 的
+	// <arg_key> 键值对；两者都不是就整段当正文吐出去，不执行。
+	// 先把各种参数前缀归一化成 <parameter，判据和解析都按归一化后的形式看。
 	// 注意：Go 的 $1parameter 会被当成变量名「1parameter」，必须写成 ${1}。
 	region = antmlParamRe.ReplaceAllString(region, "<${1}parameter")
+
+	// 上游 1.2.174 加的一道防误判：模型在讲「怎么调用工具」时会把示例
+	// <invoke name="read_file">...</invoke> 写进正文，那不是真调用。
+	// 判据：真调用的内容要么是 JSON 对象（{ 开头），要么是 GLM 的
+	// <arg_key> 键值对，要么是 <parameter> 参数；都不是就整段当正文吐出去。
+	if trimmed := strings.TrimSpace(region); trimmed != "" &&
+		!strings.HasPrefix(trimmed, "{") &&
+		!strings.Contains(trimmed, "<arg_key>") &&
+		!parameterAnyRe.MatchString(region) {
+		return xmlResult{isText: true}, nil
+	}
 
 	args := map[string]any{}
 	closed, err := st.paramArgs(region, declared, args)
@@ -1335,8 +1394,14 @@ func (st *StreamState) paramArgs(region, name string, args map[string]any) (bool
 	spans := paramOpenRe.FindAllStringSubmatchIndex(region, -1)
 	keys := make([]string, len(spans))
 	for i, m := range spans {
+		// 第 1 组是完整的属性串（<parameter 后面那段），第 2 组是无属性写法
+		// 的 <parameter=NAME>。属性串形态要再从里面抠 name="..." ——
+		// 上游还可能出现 <parameter name="k" string="true">，多一个 string 属性。
 		if m[2] >= 0 {
-			keys[i] = region[m[2]:m[3]]
+			attrs := region[m[2]:m[3]]
+			if nm := paramAttrNameRe.FindStringSubmatch(attrs); nm != nil {
+				keys[i] = nm[1]
+			}
 		} else if m[4] >= 0 {
 			keys[i] = region[m[4]:m[5]]
 		}

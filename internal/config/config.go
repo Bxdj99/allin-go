@@ -204,6 +204,15 @@ type Provider struct {
 	// 为空表示全部暴露（兼容老配置）；非空时只暴露这些，且必须同时出现在 Models 里。
 	// 它只影响 /v1/models 与裸模型名解析，不影响 Models 本身（目录同步照常追加）。
 	ExposedModels []string `json:"exposedModels,omitempty"`
+	// ModelMeta 是模型目录里每个模型的原始条目（模型名 → 条目对象）。
+	//
+	// 为什么要存整份而不是只存模型名：有些供应商的请求参数取值由目录决定，
+	// 例如 Raccoon 的推理档位可选值来自 params.raccoon_thinking.display_levels，
+	// 不同模型能开的档位不一样。只留模型名的话，网关无从知道该写哪个档位，
+	// 只能把 reasoning_effort 原样透传 —— 上游不认，档位静默失效。
+	//
+	// 由目录同步（POST /api/providers/sync）写入；为空表示该供应商没有元数据。
+	ModelMeta map[string]any `json:"modelMeta,omitempty"`
 	// AutoSyncModels 为真时，网关启动后在后台同步一次模型目录（只追加不覆盖，
 	// 口径同 POST /api/providers/sync）。默认 false：目录同步要打上游，不该默认消耗。
 	AutoSyncModels bool `json:"autoSyncModels,omitempty"`

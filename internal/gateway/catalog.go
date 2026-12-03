@@ -85,10 +85,15 @@ func (s *Server) syncProviderModels(ctx context.Context, p *config.Provider) ([]
 				acc.Source = "browser"
 				acc.Desktop = false
 			}
-			ms, err := raccoon.Models(ctx, acc)
+			// 同时取模型目录的元数据（推理档位等参数取值由它决定），
+			// 存在 Server 上，等写入配置时一起落到 provider.ModelMeta。
+			ms, meta, err := raccoon.ModelsWithMeta(ctx, acc)
 			if err != nil {
 				lastErr = err
 				continue
+			}
+			if len(meta) > 0 {
+				s.pendingModelMeta.Store(p.ID, meta)
 			}
 			for _, m := range ms {
 				if m != "" && !seen[m] {
@@ -418,6 +423,14 @@ func (s *Server) handleProviderSync(w http.ResponseWriter, r *http.Request) {
 		if len(added) > 0 {
 			p.Models = merged
 			changed = true
+		}
+		// 模型元数据（推理档位等参数取值）随目录一起落地。
+		// 即便模型名没有新增也要写：元数据可能变了（上游调整了可选档位）。
+		if raw, ok := s.pendingModelMeta.LoadAndDelete(p.ID); ok {
+			if meta, ok := raw.(map[string]any); ok && len(meta) > 0 {
+				p.ModelMeta = meta
+				changed = true
+			}
 		}
 		rows = append(rows, row)
 	}

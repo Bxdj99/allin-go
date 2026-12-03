@@ -142,6 +142,9 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 		accReas = &oai.Accumulator{}
 		sw      *oai.Stream
 		seen    bool
+		// usageTurns 收集每个报过用量的帧。一次工具调用可能分两轮推理，
+		// 两轮各报一份用量，收尾时合计（上游 1.2.162 的行为）。
+		usageTurns []map[string]any
 	)
 	if stream {
 		sw = oai.NewStream(out, model)
@@ -160,6 +163,12 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 		}
 		if data == "[DONE]" {
 			break
+		}
+		// 用量在 contextInfo.usage 里，与正文分开解析：
+		// 内容帧可能为空而只带用量（上游会在收尾补一帧），
+		// 所以必须在「内容为空就 continue」之前取。
+		if u := usageFromFrameRaw(data); u != nil {
+			usageTurns = append(usageTurns, u)
 		}
 		text, reasoning, err := decodeTurnFrame(data)
 		if err != nil {
@@ -189,6 +198,13 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 		return errors.New("catpaw: turn 没有任何内容帧")
 	}
 	if sw != nil {
+		// 先把用量写出去（include_usage 的约定：finish 帧之前补一帧
+		// choices 为空、只带 usage 的 chunk），再收尾。
+		if u := mergeTurns(usageTurns); u != nil {
+			if err := sw.Usage(u); err != nil {
+				return err
+			}
+		}
 		return sw.Finish("stop")
 	}
 	_, err := out.Write(oai.Completion(model, accText.Full(), accReas.Full()))

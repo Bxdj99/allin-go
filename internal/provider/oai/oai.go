@@ -168,6 +168,9 @@ type chunk struct {
 	Created int64         `json:"created"`
 	Model   string        `json:"model"`
 	Choices []chunkChoice `json:"choices"`
+	// Usage 只有收尾的用量帧才带；omitempty 保证普通内容帧不出现该字段
+	// （部分客户端见到 usage:null 会当成「用量未知」而自行估算）。
+	Usage map[string]any `json:"usage,omitempty"`
 }
 
 // Stream 把增量文本写成 OpenAI 的 SSE 帧。
@@ -216,6 +219,26 @@ func (s *Stream) Delta(content, reasoning string) error {
 		Created: s.created,
 		Model:   s.model,
 		Choices: []chunkChoice{{Index: 0, Delta: delta}},
+	})
+}
+
+// Usage 在收尾之前补一帧只带 usage 的空 choices 帧。
+//
+// OpenAI 的约定：stream_options.include_usage 开启时，最后一个内容帧之后
+// 会有一帧 choices 为空、只带 usage 的 chunk。客户端靠它算 token 与费用。
+// 上游协议（CatPaw 的 contextInfo 等）自己报了真实用量时用它回填，
+// 比让客户端自己估准得多。
+func (s *Stream) Usage(usage map[string]any) error {
+	if len(usage) == 0 {
+		return nil
+	}
+	return s.write(chunk{
+		ID:      s.id,
+		Object:  "chat.completion.chunk",
+		Created: s.created,
+		Model:   s.model,
+		Choices: []chunkChoice{},
+		Usage:   usage,
 	})
 }
 

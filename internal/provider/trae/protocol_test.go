@@ -330,3 +330,101 @@ func TestTooManyCalls(t *testing.T) {
 		t.Fatalf("应当报错")
 	}
 }
+
+// DeepSeek 的 DSML 包装：<｜DSML｜function_calls><｜DSML｜invoke name="...">...
+// 上游 1.2.174 加的支持。漏认会把整段工具调用当正文发给客户端，工具不执行。
+func TestToolCallDSML(t *testing.T) {
+	body := `<｜DSML｜function_calls><｜DSML｜invoke name="Search"><｜DSML｜parameter name="query">炉石</｜DSML｜parameter></｜DSML｜invoke></｜DSML｜function_calls>`
+	in := sse(
+		[2]string{"output", mustJSON(map[string]any{"response": body})},
+		[2]string{"done", `{}`},
+	)
+	tools := []ToolSpec{{Name: "search", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)}}
+	raw, err := ConvertStreamWithTools(strings.NewReader(in), "m", tools)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	msg := got["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	calls, ok := msg["tool_calls"].([]any)
+	if !ok || len(calls) != 1 {
+		t.Fatalf("DSML 未识别为工具调用: calls=%v content=%v", msg["tool_calls"], msg["content"])
+	}
+	fn := calls[0].(map[string]any)["function"].(map[string]any)
+	if fn["name"] != "search" {
+		t.Fatalf("name=%v", fn["name"])
+	}
+	if !strings.Contains(fn["arguments"].(string), "炉石") {
+		t.Fatalf("args=%v", fn["arguments"])
+	}
+}
+
+// 半角竖线的 DSML 变体 <|DSML|...>
+func TestToolCallDSMLHalfWidth(t *testing.T) {
+	body := `<|DSML|function_calls><|DSML|invoke name="Search"><|DSML|parameter name="query">abc</|DSML|parameter></|DSML|invoke></|DSML|function_calls>`
+	in := sse(
+		[2]string{"output", mustJSON(map[string]any{"response": body})},
+		[2]string{"done", `{}`},
+	)
+	tools := []ToolSpec{{Name: "search", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)}}
+	raw, err := ConvertStreamWithTools(strings.NewReader(in), "m", tools)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	msg := got["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	calls, ok := msg["tool_calls"].([]any)
+	if !ok || len(calls) != 1 {
+		t.Fatalf("半角 DSML 未识别: calls=%v content=%v", msg["tool_calls"], msg["content"])
+	}
+}
+
+// 参数带额外属性 <parameter name="k" string="true"> 也要能取到 name。
+func TestToolCallParamExtraAttr(t *testing.T) {
+	body := `<function_calls><invoke name="read_file"><parameter name="path" string="true">/etc/hosts</parameter></invoke></function_calls>`
+	in := sse(
+		[2]string{"output", mustJSON(map[string]any{"response": body})},
+		[2]string{"done", `{}`},
+	)
+	tools := []ToolSpec{{Name: "read_file", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)}}
+	raw, err := ConvertStreamWithTools(strings.NewReader(in), "m", tools)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	msg := got["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	calls, ok := msg["tool_calls"].([]any)
+	if !ok || len(calls) != 1 {
+		t.Fatalf("带额外属性的参数没解析出来: calls=%v content=%v", msg["tool_calls"], msg["content"])
+	}
+	fn := calls[0].(map[string]any)["function"].(map[string]any)
+	if !strings.Contains(fn["arguments"].(string), "/etc/hosts") {
+		t.Fatalf("args=%v", fn["arguments"])
+	}
+}
+
+// 代码示例里的 invoke 不能被当成真调用（上游 1.2.174 的防误判）。
+func TestCodeExampleNotToolCall(t *testing.T) {
+	body := `<function_calls><invoke name="read_file">这里只是示例，不是真调用</invoke></function_calls>`
+	in := sse(
+		[2]string{"output", mustJSON(map[string]any{"response": body})},
+		[2]string{"done", `{}`},
+	)
+	tools := []ToolSpec{{Name: "read_file", Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`)}}
+	raw, err := ConvertStreamWithTools(strings.NewReader(in), "m", tools)
+	if err != nil {
+		t.Fatalf("err=%v", err)
+	}
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	msg := got["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	if calls, ok := msg["tool_calls"].([]any); ok && len(calls) > 0 {
+		t.Fatalf("代码示例被误判成工具调用: %v", calls)
+	}
+	if c, _ := msg["content"].(string); !strings.Contains(c, "示例") {
+		t.Fatalf("示例文本应原样当正文吐出，实际 content=%v", msg["content"])
+	}
+}

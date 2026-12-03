@@ -26,6 +26,7 @@ import (
 	"allin/internal/provider"
 	"allin/internal/provider/codex"
 	"allin/internal/provider/qoder"
+	"allin/internal/provider/raccoon"
 	"allin/internal/provider/trae"
 	"allin/internal/provider/workbuddy"
 )
@@ -76,6 +77,14 @@ type Server struct {
 	// 确认「这个端口上跑的确实是我的网关」而不是别的程序。
 	// 进程重启就换新值，这是刻意的 —— 探活方能据此发现「网关重启过」。
 	instanceID string
+
+	// pendingModelMeta 暂存本次目录同步拿到的模型元数据（供应商 ID → 元数据）。
+	//
+	// 为什么不在 syncProviderModels 的返回值里带：那个签名被十几处调用，
+	// 加一个返回值要全改。目录同步是「拉 → 合并 → 写盘」三步，
+	// 元数据只在写盘那一步需要，用一个进程内暂存最省事。
+	// 写盘后立刻 Delete，避免下一次同步读到过期数据。
+	pendingModelMeta sync.Map
 }
 
 // New 构造网关。
@@ -771,6 +780,16 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			if nb, eerr := applyEffortToBody(upstreamBody, effort, upstreamProto == protocolAnthropic); eerr == nil {
 				upstreamBody = nb
 			}
+		}
+	}
+
+	// Raccoon 不认 reasoning_effort，它认 raccoon_thinking_level，
+	// 而且可选档位由模型目录决定（params.raccoon_thinking.display_levels）。
+	// 这里按目录把档位翻成它认的字段；目录没给档位就不动请求体。
+	// （上游 1.2.162 的行为，之前 Go 版把 effort 原样透传，档位静默失效）
+	if kind == provider.KindRaccoon && len(p.ModelMeta) > 0 {
+		if nb, changed := raccoon.ApplyThinking(upstreamBody, p.ModelMeta, realModel); changed {
+			upstreamBody = nb
 		}
 	}
 
