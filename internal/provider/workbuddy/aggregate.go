@@ -41,9 +41,9 @@ type sseChunk struct {
 	} `json:"choices"`
 	Usage map[string]any `json:"usage"`
 	// WorkBuddy 的业务错误会夹在流里
-	Code       int    `json:"code"`
-	Msg        string `json:"msg"`
-	RequestID  string `json:"requestId"`
+	Code      int    `json:"code"`
+	Msg       string `json:"msg"`
+	RequestID string `json:"requestId"`
 }
 
 // Aggregate 把 SSE 流聚合成一条完整的 chat.completion 响应。

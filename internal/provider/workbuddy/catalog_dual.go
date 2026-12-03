@@ -23,9 +23,9 @@ import (
 // CatalogProbe 是一次探测的明细，供诊断接口展示。
 type CatalogProbe struct {
 	Origin string `json:"origin"`
-	UA     string `json:"ua"`     // cli / ide
-	Count  int    `json:"count"`  // 拿到的原始条目数（过滤前）
-	Kept   int    `json:"kept"`   // 过滤后保留的对话模型数
+	UA     string `json:"ua"`    // cli / ide
+	Count  int    `json:"count"` // 拿到的原始条目数（过滤前）
+	Kept   int    `json:"kept"`  // 过滤后保留的对话模型数
 	Error  string `json:"error,omitempty"`
 }
 

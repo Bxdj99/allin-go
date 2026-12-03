@@ -29,10 +29,10 @@ const PathRefreshToken = "/v2/plugin/auth/token/refresh"
 
 // RefreshResult 是一次续期的结果。
 type RefreshResult struct {
-	Access            string
-	Refresh           string // 上游可能轮换，空表示沿用旧的
-	Expires           int64  // access 到期毫秒
-	RefreshExpiresAt  int64  // refresh 自身到期毫秒（0 表示未知）
+	Access           string
+	Refresh          string // 上游可能轮换，空表示沿用旧的
+	Expires          int64  // access 到期毫秒
+	RefreshExpiresAt int64  // refresh 自身到期毫秒（0 表示未知）
 }
 
 // RefreshAccount 用 refresh token 换一对新凭据。

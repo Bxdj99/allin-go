@@ -26,10 +26,10 @@ const (
 // 与 Trae 不同，这家不需要本地回调服务器：先向官方要一个 state + authUrl，
 // 用户在浏览器里登录后，用 state 轮询换 token。
 type LoginFlow struct {
-	Provider  string    `json:"provider"`
-	State     string    `json:"state"`
-	AuthURL   string    `json:"authUrl"`
-	Deadline  time.Time `json:"deadline"`
+	Provider string    `json:"provider"`
+	State    string    `json:"state"`
+	AuthURL  string    `json:"authUrl"`
+	Deadline time.Time `json:"deadline"`
 
 	polled bool
 }
@@ -151,10 +151,10 @@ func PollLogin(ctx context.Context, flow *LoginFlow) (*LoginAccount, error) {
 
 	// 2) 取账号身份（只有 /login/account 才是权威来源，不看昵称猜）
 	hdr := map[string]string{
-		"Authorization":       "Bearer " + access,
-		"X-Domain":            hostOf(flow.Provider),
-		"X-No-User-Id":        "true",
-		"X-No-Enterprise-Id":  "true",
+		"Authorization":      "Bearer " + access,
+		"X-Domain":           hostOf(flow.Provider),
+		"X-No-User-Id":       "true",
+		"X-No-Enterprise-Id": "true",
 	}
 	who, err := callJSON(ctx, http.MethodGet, origin+PathAccount+q, hdr, nil)
 	if err != nil {
@@ -319,10 +319,10 @@ func extractRefreshExpires(raw []byte) int64 {
 func extractAccess(raw []byte, data any) string {
 	// 先试 data 是对象
 	var outer struct {
-		Access     string `json:"access"`
+		Access      string `json:"access"`
 		AccessToken string `json:"accessToken"`
-		Token      string `json:"token"`
-		Data       struct {
+		Token       string `json:"token"`
+		Data        struct {
 			Access      string `json:"access"`
 			AccessToken string `json:"accessToken"`
 			Token       string `json:"token"`

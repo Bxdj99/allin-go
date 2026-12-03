@@ -1054,11 +1054,16 @@ func RunAllTasks(ctx context.Context, c Customer, opts TaskOptions) []TaskResult
 
 	record("lottery", RunLottery(ctx, c))
 
-	// 成长任务（做任务领积分）：16 项，一天能多拿 1000+ 分。
+	// 成长任务（做任务领积分）。
+	//
+	// 2026-12-03 改：不再遍历写死的 16 项清单，改成先拉上游实时任务列表。
+	// 原因：上游任务会上下架，实测当前账号只有 4 个任务，
+	// 而写死清单里的 Hp_Appearance / Sequential_Tasks_* 早就不存在了，
+	// 继续尝试只会拿到 400 task not completed，看起来像「功能坏了」。
 	// 放在最后跑，即使前面的步骤失败也不影响拿这部分积分。
 	if !opts.SkipGrowth {
 		Gap(ctx, opts.QuestGap)
-		for _, tr := range RunGrowthTasks(ctx, c, opts.Global, opts.QuestGap) {
+		for _, tr := range RunLiveGrowthTasks(ctx, c, opts.QuestGap) {
 			results = append(results, tr)
 		}
 	}

@@ -35,7 +35,7 @@ func TestEstimateEmpty(t *testing.T) {
 // 旧算法 char/2 会把中文低估一半，这里验证新算法确实更高
 func TestEstimateNotUnderestimateChinese(t *testing.T) {
 	zh := "上下文上下文上下文上下文" // 12 字
-	old := len(zh) / 2            // 旧算法：字符数/2（UTF-8 下 len 是字节数，更离谱）
+	old := len(zh) / 2   // 旧算法：字符数/2（UTF-8 下 len 是字节数，更离谱）
 	n := estimateTextTokens(zh)
 	if n < 12 {
 		t.Fatalf("中文估算不应低于字符数，实际 %d", n)
