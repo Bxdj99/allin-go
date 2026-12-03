@@ -678,7 +678,7 @@
       <button class="btn primary" data-authflow="raccoon">走 小浣熊 登录</button>
       <button class="btn primary" data-authflow="wenxin">走 文心 登录</button>
       <button class="btn primary" data-authflow="zcode">走 智谱 ZCode 登录</button>
-      <button class="btn primary" id="btnDoubaoScroll">豆包工作（贴 Cookie）</button>
+      <button class="btn primary" data-authflow="doubao-work">走 豆包工作 登录</button>
     </div>
     <div class="flow" id="flowBox"></div>
   </div>
@@ -4214,18 +4214,6 @@ on('btnLogClear', 'click', async (e) => {
 on('btnLogRefresh', 'click', loadLogs);
 
 /* ===================== 粘贴 Token 建账号 ===================== */
-
-// 「豆包工作」按钮：滚到下面的粘贴区并预选供应商（豆包没有授权流程，只能贴 Cookie）
-on('btnDoubaoScroll', 'click', () => {
-  const sel = el('fPasteVendor');
-  if (sel) sel.value = 'doubao-work';
-  const box = el('fRaccoonToken');
-  if (box) {
-    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    box.focus();
-  }
-  toast('豆包没有扫码登录，请在下方粘贴 Cookie', 'ok');
-});
 
 on('btnRaccoonToken', 'click', async (e) => {
   const btn = e.currentTarget;

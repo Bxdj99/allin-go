@@ -98,6 +98,13 @@ type authVendor struct {
 // 注意 minimax / qoder / wenxin 三家的 provider id 与 vendor 名不同
 // （minimax-code / qoder_cn / wenxin_web），它们是包里定死的值，不能随手改。
 var authVendors = map[string]authVendor{
+	"doubao-work": {
+		ProviderID: doubaowork.ProviderID,
+		Name:       "豆包工作（浏览器登录后贴 Cookie）",
+		Kind:       provider.KindDoubaoWork,
+		BaseURL:    doubaowork.Base,
+		Models:     []string{"doubao"},
+	},
 	"loomy": {
 		ProviderID: loomy.ProviderID,
 		Name:       "讯飞 Loomy（手机号+短信）",
@@ -736,6 +743,19 @@ func startAuthFlow(ctx context.Context, vendor string) (*authFlow, map[string]an
 		out["hint"] = hintOf(af.hint, "用浏览器打开 url 授权小浣熊；本机收到回调会自动换票写入账号。")
 		return af, out, nil
 
+	case "doubao-work":
+		// 豆包没有 OAuth/扫码，但同样不该让用户自己去找入口：
+		// 返回登录页 URL，点按钮直接跳过去，登录完把 Cookie 贴回来。
+		// 与文心同一套 needsCookie 流程，前端无需特殊处理。
+		af := &authFlow{
+			vendor: vendor, provider: doubaowork.ProviderID,
+			created: now, deadline: now.Add(10 * time.Minute),
+		}
+		out["url"] = doubaowork.LoginURL
+		out["needsCookie"] = true
+		out["hint"] = "点上面的按钮打开豆包（会自动跳登录页）。登录后按 F12 → Console → 执行 " +
+			"document.cookie，把整段复制回来贴进下面的框提交。必须包含 sessionid 或 sessionid_ss。"
+		return af, out, nil
 	case "wenxin":
 		f, err := wenxin.StartLogin()
 		if err != nil {
@@ -900,6 +920,18 @@ func pollAuthFlow(ctx context.Context, f *authFlow, code, cookie string) (status
 			return "failed", nil, err.Error()
 		}
 		return "done", raccoonDone(ctx, acc), ""
+
+	case "doubao-work":
+		if cookie == "" {
+			return "need_cookie", nil, "点「前往授权」打开豆包登录，登录后 F12 → Console → document.cookie，" +
+				"把整段复制回来提交（必须含 sessionid 或 sessionid_ss）。"
+		}
+		// 真校验一遍再落盘 —— 贴错的 Cookie 不该存进配置
+		info, err := doubaowork.LoginWithCookie(ctx, cookie, "")
+		if err != nil {
+			return "failed", nil, err.Error()
+		}
+		return "done", doubaoWorkDone(info), ""
 
 	case "wenxin":
 		if cookie == "" {
@@ -1532,3 +1564,26 @@ func (s *Server) saveDoubaoWorkAccount(info *doubaowork.LoginInfo) error {
 //
 // 命名带 Auth 后缀避免与测试文件里的 boolPtr 撞名。
 func boolPtrAuth(v bool) *bool { return &v }
+
+// doubaoWorkDone 把校验通过的豆包账号转成统一的 authDone。
+//
+// 字段映射与 handleDoubaoWorkCookie 保持一致：
+//
+//	Access ← Cookie
+//	UID    ← user_id
+//	Domain ← "campaign:<group>"（签到要按 group 查）
+func doubaoWorkDone(info *doubaowork.LoginInfo) *authDone {
+	acc := &config.Account{
+		ID:      "doubao_" + info.UID,
+		Name:    info.Name,
+		Access:  info.Cookie,
+		UID:     info.UID,
+		Type:    "cookie",
+		Enabled: boolPtrAuth(true),
+		AddedAt: time.Now().UnixMilli(),
+	}
+	if info.CampaignGroup != "" {
+		acc.Domain = "campaign:" + info.CampaignGroup
+	}
+	return &authDone{acc: acc, name: info.Name}
+}
