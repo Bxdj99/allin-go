@@ -111,7 +111,11 @@ func StartLogin(ctx context.Context, provider string) (*LoginFlow, error) {
 		Provider: provider,
 		State:    env.Data.State,
 		AuthURL:  authURL,
-		Deadline: time.Now().Add(5 * time.Minute),
+		// 15 分钟而不是 5 分钟：手机号登录要「填号 → 等短信 → 输验证码 →
+		// 勾协议 → 点登录」好几步，5 分钟经常不够 ——
+		// 用户输完验证码时 flow 已过期，poll 永远 pending，白折腾一场
+		// （2026-12-03 实测：截图显示有效期到 09:25，09:26 就过期了）。
+		Deadline: time.Now().Add(15 * time.Minute),
 	}, nil
 }
 

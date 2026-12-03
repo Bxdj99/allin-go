@@ -170,6 +170,10 @@
   .switch input:checked + .sl::after { transform:translateX(18px); background:#fff; }
 
   /* ==================== 供应商卡片 ==================== */
+  /* 供应商分组做成 details 时，summary 去掉默认三角、保持原来的卡片头样式 */
+  details.pcard > summary::-webkit-details-marker { display:none; }
+  details.pcard > summary { user-select:none; }
+  details.pcard > summary:hover { background:rgba(255,255,255,.03); }
   .pcard { border:1px solid var(--line); border-radius:10px; margin-bottom:10px; overflow:hidden; background:var(--inner); }
   .pcard.off { opacity:.62; }
   .phead { padding:10px 12px; }
@@ -631,70 +635,17 @@
 <!-- ==================== 3. 账号 ==================== -->
 <section class="page" id="page-accounts">
   <div class="sec"><span class="sec-ico">👤</span>账号总览</div>
+
+
+
+
   <div class="card">
     <h2>账号（按供应商分组）</h2>
     <div id="accountGroups"><div class="dim">加载中…</div></div>
   </div>
 
-<div class="card">
-    <h2>账号体检 <button class="btn sm primary" id="btnProbeAccounts" style="margin-left:auto">检测所有账号</button></h2>
-    <div class="dim" style="font-size:12px;margin-bottom:10px">
-      主动问一次上游，明确区分「能用 / 额度用尽 / 需要重新登录」。
-      打的是模型目录接口，<b>不消耗额度</b>。
-    </div>
-    <div id="loginFlowBox" style="display:none;margin-bottom:12px"></div>
-    <div id="probeBoxAccounts" class="dim">点右上角「检测所有账号」开始</div>
-  </div>
-<div class="card">
-    <h2>账号池健康 <button class="btn sm" id="btnPool" style="margin-left:auto">刷新</button></h2>
-    <div id="poolBox" class="dim">点「刷新」查看成功/失败/冷却情况</div>
-  </div>
 
-  <div class="card">
-    <h2>凭据到期预警 <button class="btn sm" id="btnExpiring" style="margin-left:auto">刷新</button></h2>
-    <div id="expiringBox" class="dim">点「刷新」查看即将过期的凭据（能自动续期的供应商不在此列）</div>
-  </div>
 
-  <div class="sec"><span class="sec-ico">➕</span>添加账号</div>
-  <div class="card">
-    <h2>批量导出 / 导入账号</h2>
-    <div class="dim" style="margin-bottom:10px;font-size:12px">
-      导出的文件包含账号凭据（access / API Key），<b>不要发给别人或上传到公开位置</b>。
-      换机迁移、备份、在本机与局域网设备之间搬运账号池时用它。
-    </div>
-    <div class="field">
-      <label>导出范围</label>
-      <select id="fIoScope">
-        <option value="">全部供应商</option>
-      </select>
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnExportAccounts">导出为 JSON 文件</button>
-      <button class="btn" id="btnCopyExport">复制到剪贴板</button>
-    </div>
-    <hr style="border:none;border-top:1px solid rgba(127,127,127,.22);margin:14px 0">
-    <div class="field">
-      <label>导入方式</label>
-      <select id="fImportMode">
-        <option value="merge">merge —— 合并（同 id 覆盖，无则追加）</option>
-        <option value="skip">skip —— 跳过已存在的同 id 账号</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>粘贴 JSON（留空则用下面的文件）</label>
-      <textarea id="fImportJson" rows="5" placeholder='{"accounts":[{"providerId":"workbuddy","id":"...","access":"...","uid":"..."}]}' style="width:100%;font-family:ui-monospace,monospace;font-size:12px"></textarea>
-    </div>
-    <div class="field" style="margin-bottom:0">
-      <label>选择 JSON 文件</label>
-      <input type="file" id="fImportFile" accept=".json,application/json">
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnImportAccounts">导入</button>
-    </div>
-    <div id="ioBox" class="dim" style="margin-top:8px;font-size:12px"></div>
-  </div>
-
-  
 
   <div class="card">
     <h2>登录流程（成功后自动写入账号）</h2>
@@ -779,11 +730,73 @@
   </div>
 
 
-  
 
-  
+<div class="card">
+    <h2>账号体检 <button class="btn sm primary" id="btnProbeAccounts" style="margin-left:auto">检测所有账号</button></h2>
+    <div class="dim" style="font-size:12px;margin-bottom:10px">
+      主动问一次上游，明确区分「能用 / 额度用尽 / 需要重新登录」。
+      打的是模型目录接口，<b>不消耗额度</b>。
+    </div>
+    <div id="loginFlowBox" style="display:none;margin-bottom:12px"></div>
+    <div id="probeBoxAccounts" class="dim">点右上角「检测所有账号」开始</div>
+  </div>
 
-  
+
+<div class="card">
+    <h2>账号池健康 <button class="btn sm" id="btnPool" style="margin-left:auto">刷新</button></h2>
+    <div id="poolBox" class="dim">点「刷新」查看成功/失败/冷却情况</div>
+  </div>
+
+
+
+
+  <div class="card">
+    <h2>凭据到期预警 <button class="btn sm" id="btnExpiring" style="margin-left:auto">刷新</button></h2>
+    <div id="expiringBox" class="dim">点「刷新」查看即将过期的凭据（能自动续期的供应商不在此列）</div>
+  </div>
+
+  <div class="sec"><span class="sec-ico">➕</span>添加账号</div>
+
+
+
+
+  <div class="card">
+    <h2>批量导出 / 导入账号</h2>
+    <div class="dim" style="margin-bottom:10px;font-size:12px">
+      导出的文件包含账号凭据（access / API Key），<b>不要发给别人或上传到公开位置</b>。
+      换机迁移、备份、在本机与局域网设备之间搬运账号池时用它。
+    </div>
+    <div class="field">
+      <label>导出范围</label>
+      <select id="fIoScope">
+        <option value="">全部供应商</option>
+      </select>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnExportAccounts">导出为 JSON 文件</button>
+      <button class="btn" id="btnCopyExport">复制到剪贴板</button>
+    </div>
+    <hr style="border:none;border-top:1px solid rgba(127,127,127,.22);margin:14px 0">
+    <div class="field">
+      <label>导入方式</label>
+      <select id="fImportMode">
+        <option value="merge">merge —— 合并（同 id 覆盖，无则追加）</option>
+        <option value="skip">skip —— 跳过已存在的同 id 账号</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>粘贴 JSON（留空则用下面的文件）</label>
+      <textarea id="fImportJson" rows="5" placeholder='{"accounts":[{"providerId":"workbuddy","id":"...","access":"...","uid":"..."}]}' style="width:100%;font-family:ui-monospace,monospace;font-size:12px"></textarea>
+    </div>
+    <div class="field" style="margin-bottom:0">
+      <label>选择 JSON 文件</label>
+      <input type="file" id="fImportFile" accept=".json,application/json">
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnImportAccounts">导入</button>
+    </div>
+    <div id="ioBox" class="dim" style="margin-top:8px;font-size:12px"></div>
+  </div>
 </section>
 
 <!-- ==================== 4. 用量 ==================== -->
@@ -3100,18 +3113,24 @@ function renderAccountGroups() {
           '</div>';
       }).join('')
       : '<div class="empty" style="padding:10px 12px">无账号</div>';
-    return '<div class="pcard">' +
-      '<div class="phead" style="padding:9px 12px">' +
+    // 整个供应商分组做成可折叠的 <details>：
+    // 号多的家（WorkBuddy 13 个）展开后会把别的家全挤到屏幕外，
+    // 收起来只留标题行，一眼看全所有供应商。
+    // 折叠状态记在 S._provOpen，重渲染后保持。
+    const provOpen = (S._provOpen && S._provOpen[p.id]) === true;
+    return '<details class="pcard" data-pid="' + esc(p.id) + '"' + (provOpen ? ' open' : '') + '>' +
+      '<summary class="phead" style="padding:9px 12px;cursor:pointer;list-style:none">' +
         '<div class="pline"><div class="pname">' + esc(p.name || p.id) + '</div>' +
         '<span class="tag">' + esc(p.kind || 'openai') + '</span>' +
-        '<span class="dim" style="font-size:11px">' + accounts.length + ' 个</span></div>' +
-      '</div>' +
+        '<span class="dim" style="font-size:11px">' + accounts.length + ' 个</span>' +
+        '<span class="dim" style="font-size:11px;margin-left:auto">' + (provOpen ? '收起' : '展开') + '</span></div>' +
+      '</summary>' +
       '<div class="accs">' + rows +
         (accounts.length > ACC_LIMIT
           ? '<div style="padding:8px 12px"><button class="btn sm" data-act="accs-toggle" data-pid="' + esc(p.id) + '">' +
             (accOpen ? '收起账号' : '还有 ' + (accounts.length - ACC_LIMIT) + ' 个账号') + '</button></div>'
           : '') +
-        '</div></div>';
+        '</div></details>';
   }).join('');
   box.innerHTML = groups;
 }
@@ -3222,6 +3241,13 @@ on('accountGroups', 'change', (e) => {
   const t = e.target;
   if (t.dataset.act === 'acc-toggle') toggleAccount(t.dataset.pid, t.dataset.aid, t.checked);
 });
+// 供应商分组折叠状态：用 toggle 事件记到 S._provOpen，重渲染后保持
+on('accountGroups', 'toggle', (e) => {
+  const d = e.target;
+  if (!d || d.tagName !== 'DETAILS' || !d.dataset.pid) return;
+  if (!S._provOpen) S._provOpen = {};
+  S._provOpen[d.dataset.pid] = d.open;
+}, true);
 on('accountGroups', 'click', (e) => {
   const b = e.target.closest('button[data-act="acc-del"]');
   if (b) deleteAccount(b.dataset.pid, b.dataset.aid);
@@ -4667,14 +4693,23 @@ function renderLoginEmbed(url, siteName, deadlineAt) {
       '<button class="btn sm" id="btnCopyWb">复制链接</button>' +
       '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
     '</div>' +
-    '<div id="loginEmbedWrap" style="position:relative;border:1px solid #30363d;border-radius:8px;overflow:hidden;background:#0d1117">' +
-      '<iframe id="loginFrame" src="' + esc(url) + '" ' +
-        'style="width:100%;height:min(64vh,640px);border:0;display:block;background:#fff" ' +
-        'referrerpolicy="no-referrer" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-top-navigation-by-user-activation"></iframe>' +
-    '</div>' +
-    '<div id="loginEmbedHint" class="dim" style="font-size:12px;margin-top:6px">' +
-      '在上面这个框里完成 ' + esc(siteName) + ' 登录即可，**不用离开面板**。' +
-      '登录成功后会自动写入账号。有效期到 ' + dl + '。' +
+    // 不做 iframe：WorkBuddy 登录页带 frame-busting（window.top 跳转），
+    // 一嵌进来点登录就会把整个页面顶掉，反而更乱。
+    // 改成同窗口打开 —— 授权页进当前标签的历史栈，按返回键即回面板，
+    // 而账号由服务端轮询自动写入，跟浏览器在哪一页无关。
+    '<div style="border:1px solid #30363d;border-radius:8px;padding:14px;background:#0d1117">' +
+      '<div style="font-size:13px;margin-bottom:10px">' +
+        '点下面的按钮去 ' + esc(siteName) + ' 登录页，用手机号登录。' +
+      '</div>' +
+      '<div class="btnrow" style="margin-bottom:10px">' +
+        '<a class="btn primary" id="btnAuthGo" style="text-decoration:none;display:inline-block" href="' + esc(url) + '">前往登录</a>' +
+      '</div>' +
+      '<div class="dim" style="font-size:12px;line-height:1.6">' +
+        '① 登录页会打开在同一标签，按浏览器<b>返回键</b>即可回到本面板。<br>' +
+        '② <b>账号由服务端自动写入</b>，不依赖你停在哪个页面 —— ' +
+        '登录成功后回到面板点「完成并返回」，或等几秒自动刷新。<br>' +
+        '③ 有效期到 ' + dl + '。' +
+      '</div>' +
     '</div>' +
     '<div id="flowMsg" class="dim">等待授权…</div>';
 }
