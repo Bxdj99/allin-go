@@ -4759,19 +4759,19 @@ function renderLoginEmbed(url, siteName, deadlineAt) {
     '</div>' +
     // 不做 iframe：WorkBuddy 登录页带 frame-busting（window.top 跳转），
     // 一嵌进来点登录就会把整个页面顶掉，反而更乱。
-    // 改成同窗口打开 —— 授权页进当前标签的历史栈，按返回键即回面板，
-    // 而账号由服务端轮询自动写入，跟浏览器在哪一页无关。
+    // 也不做同窗口跳转：面板被顶掉后页面内的悬浮条与轮询全消失，用户回不来
+    // （2026-12-03 用户实测）。改成新标签打开，面板原地不动。
     '<div style="border:1px solid #30363d;border-radius:8px;padding:14px;background:#0d1117">' +
       '<div style="font-size:13px;margin-bottom:10px">' +
         '点下面的按钮去 ' + esc(siteName) + ' 登录页，用手机号登录。' +
       '</div>' +
       '<div class="btnrow" style="margin-bottom:10px">' +
-        '<a class="btn primary" id="btnAuthGo" style="text-decoration:none;display:inline-block" href="' + esc(url) + '">前往登录</a>' +
+        '<a class="btn primary" id="btnAuthGo" style="text-decoration:none;display:inline-block" ' +
+          'href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">前往登录（新标签）</a>' +
       '</div>' +
       '<div class="dim" style="font-size:12px;line-height:1.6">' +
-        '① 登录页会打开在同一标签，按浏览器<b>返回键</b>即可回到本面板。<br>' +
-        '② <b>账号由服务端自动写入</b>，不依赖你停在哪个页面 —— ' +
-        '登录成功后回到面板点「完成并返回」，或等几秒自动刷新。<br>' +
+        '① 登录页在<b>新标签</b>打开，本面板不会消失。<br>' +
+        '② <b>账号由服务端自动写入</b>，登录完切回本面板点「完成并返回」即可。<br>' +
         '③ 有效期到 ' + dl + '。' +
       '</div>' +
     '</div>' +
@@ -5231,15 +5231,25 @@ function renderAuthStart(vendor, d, deadlineAt) {
         '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
       '</div>';
   } else if (d.url) {
-    // 同窗口跳转（不带 target=_blank）：授权页进当前标签的历史栈，
-    // 完成后按一次返回键就回到面板 —— 不再「找不到面板」。
-    html += '<div class="step">1. 点下面按钮前往授权页（完成后按返回键回来，账号自动写入）：</div>' +
+    // 必须新标签打开（target=_blank）。
+    //
+    // 曾经改成同窗口，理由是「授权页进历史栈，按返回键就回面板」——
+    // 实测在手机上更糟：面板被顶掉后，页面内的悬浮条、轮询、flowBox 全部消失，
+    // 用户回不到面板，也没法提交 Cookie（2026-12-03 用户实测反馈）。
+    //
+    // 新标签打开后：面板原地不动，悬浮条与轮询继续跑，
+    // 用户在新标签登录完，切回面板就能看到结果。
+    html += '<div class="step">1. 点下面按钮前往登录页（<b>会在新标签打开，面板不会丢</b>）：</div>' +
       '<div class="btnrow" style="margin:6px 0">' +
-        '<a class="btn primary" style="text-decoration:none;display:inline-block" id="btnAuthGo" href="' + esc(d.url) + '">前往 ' + esc(authLabel(vendor)) + ' 授权</a>' +
+        '<a class="btn primary" style="text-decoration:none;display:inline-block" id="btnAuthGo" ' +
+          'href="' + esc(d.url) + '" target="_blank" rel="noopener noreferrer">前往 ' + esc(authLabel(vendor)) + ' 登录</a>' +
         '<button class="btn sm" id="btnAuthCopyUrl">复制链接</button>' +
         '<button class="btn sm danger" id="btnStopFlow">取消</button>' +
       '</div>' +
-      '<div class="dim" style="font-size:12px">Google/OpenAI 的授权页禁止内嵌，只能在浏览器打开。授权完成后浏览器会跳到一个打不开的 localhost 地址 —— 这是正常的，地址栏里有授权码。</div>';
+      '<div class="dim" style="font-size:12px;line-height:1.6">' +
+        '登录页在新标签打开，本面板<b>不会消失</b>。登录完切回本标签继续操作即可。<br>' +
+        '若浏览器把新标签开成了独立窗口，用<b>多任务键</b>切回本面板。' +
+      '</div>';
   } else {
     html += '<div class="btnrow" style="margin-top:4px">' +
       '<button class="btn sm danger" id="btnStopFlow">取消</button></div>';
