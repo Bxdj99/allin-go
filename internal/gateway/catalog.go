@@ -26,7 +26,11 @@ import (
 
 	"allin/internal/config"
 	"allin/internal/provider"
+	"allin/internal/provider/antigravity"
+	"allin/internal/provider/cline"
+	"allin/internal/provider/doubaowork"
 	"allin/internal/provider/openaicatalog"
+	"allin/internal/provider/qoder"
 	"allin/internal/provider/raccoon"
 	"allin/internal/provider/trae"
 	"allin/internal/provider/workbuddy"
@@ -107,6 +111,141 @@ func (s *Server) syncProviderModels(ctx context.Context, p *config.Provider) ([]
 				return nil, "", lastErr
 			}
 			return nil, "", fmt.Errorf("没有可用的小浣熊账号（需要已登录且启用）")
+		}
+		return all, "", nil
+	case provider.KindQoder:
+		// Qoder 有现成的 Models()，之前只是没接进同步分支 ——
+		// 导致面板永远显示「0 个模型」，用户以为这家用不了。
+		var all []string
+		seen := map[string]bool{}
+		var lastErr error
+		for _, a := range p.Accounts {
+			if a == nil || !a.IsEnabled() || a.Key() == "" {
+				continue
+			}
+			acc := &qoder.Account{
+				ID: a.ID, Name: a.Name, Email: a.Email, UID: a.UID,
+				Token: a.Access, Refresh: a.Refresh,
+				MachineID: a.MachineID,
+			}
+			ms, err := qoder.Models(ctx, acc)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for _, m := range ms {
+				if m != "" && !seen[m] {
+					seen[m] = true
+					all = append(all, m)
+				}
+			}
+		}
+		if len(all) == 0 {
+			if lastErr != nil {
+				return nil, "", lastErr
+			}
+			return nil, "", fmt.Errorf("没有可用的 Qoder 账号")
+		}
+		return all, "", nil
+	case provider.KindAntigravity:
+		var all []string
+		seen := map[string]bool{}
+		var lastErr error
+		for _, a := range p.Accounts {
+			if a == nil || !a.IsEnabled() || a.Key() == "" {
+				continue
+			}
+			acc := &antigravity.Account{
+				ID: a.ID, Name: a.Name, Email: a.Email,
+				Access: a.Access, Token: a.Access, Refresh: a.Refresh,
+				Expires: a.Expires, Project: a.Domain, Enabled: true,
+			}
+			ms, err := antigravity.FetchModels(ctx, acc, a.Access, a.Domain)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for _, m := range ms {
+				id := strings.TrimSpace(m.ID)
+				if id == "" {
+					id = strings.TrimSpace(m.Name)
+				}
+				if id != "" && !seen[id] {
+					seen[id] = true
+					all = append(all, id)
+				}
+			}
+		}
+		if len(all) == 0 {
+			if lastErr != nil {
+				return nil, "", lastErr
+			}
+			return nil, "", fmt.Errorf("没有可用的 Antigravity 账号")
+		}
+		return all, "", nil
+	case provider.KindCline:
+		// Cline 是设备码登录，没有独立的模型目录接口；
+		// 它的模型列表在 /api/v1/users/me 的返回里（与额度查询同一处）。
+		//
+		// 注意取账号级 access，不是 provider 级 apiKey ——
+		// Cline 的凭据挂在 accounts[].access 上，p.APIKey 通常是空的。
+		var all []string
+		seen := map[string]bool{}
+		var lastErr error
+		for _, a := range p.Accounts {
+			if a == nil || !a.IsEnabled() || a.Key() == "" {
+				continue
+			}
+			ids, err := cline.FetchModels(ctx, &cline.Account{
+				Access: a.Access, Refresh: a.Refresh,
+				Expires: a.Expires, UID: a.UID, Email: a.Email, Name: a.Name,
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for _, m := range ids {
+				if m != "" && !seen[m] {
+					seen[m] = true
+					all = append(all, m)
+				}
+			}
+		}
+		if len(all) == 0 {
+			if lastErr != nil {
+				return nil, "", lastErr
+			}
+			return nil, "", fmt.Errorf("没有可用的 Cline 账号")
+		}
+		return all, "", nil
+	case provider.KindDoubaoWork:
+		// 豆包的模型目录在 /alice/user/launch 的 model_list 里。
+		var all []string
+		seen := map[string]bool{}
+		var lastErr error
+		for _, a := range p.Accounts {
+			if a == nil || !a.IsEnabled() || a.Key() == "" {
+				continue
+			}
+			ms, err := doubaowork.FetchModels(ctx, &doubaowork.Account{
+				Cookie: a.Access, BotID: a.Domain, Country: a.Realm,
+			})
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			for _, m := range ms {
+				if m != "" && !seen[m] {
+					seen[m] = true
+					all = append(all, m)
+				}
+			}
+		}
+		if len(all) == 0 {
+			if lastErr != nil {
+				return nil, "", lastErr
+			}
+			return nil, "", fmt.Errorf("没有可用的豆包账号")
 		}
 		return all, "", nil
 	case provider.KindOpenAI:
