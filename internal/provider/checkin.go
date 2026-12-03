@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"allin/internal/provider/doubaowork"
 	"allin/internal/provider/minimax"
 	"allin/internal/provider/zcode"
 )
@@ -81,6 +82,10 @@ var checkinSupported = map[string]bool{
 	"trae-cn":      true,
 	"zcode":        true,
 	"qoder_cn":     true,
+	// 豆包工作：签到走 /alice/ug/campaign/v3/*，与其它家完全不同。
+	// 注意上游 Java 版只做了只读查询，写入接口是我们按 campaign 结构推的，
+	// 首次跑会验证并记录结果。
+	"doubao-work": true,
 }
 
 // SupportsCheckin 判断这家是否有签到接口。
@@ -142,7 +147,7 @@ func checkinWithEvidence(ctx context.Context, kind string, acc *AllowanceAccount
 	k := NormalizeKind(kind)
 	// 除 ZCode / Qoder 这类「查询即领取」的之外，先标记进入状态查询阶段
 	switch k {
-	case "workbuddy", "raccoon", "loomy", "minimax-code", "trae-cn":
+	case "workbuddy", "raccoon", "loomy", "minimax-code", "trae-cn", "doubao-work":
 		ev.QueryStatus()
 	}
 	switch k {
@@ -163,6 +168,8 @@ func checkinWithEvidence(ctx context.Context, kind string, acc *AllowanceAccount
 	case "qoder_cn":
 		// Qoder 的签到就是活动领奖，查询与领取共用同一套判定。
 		return checkinQoder(ctx, acc, ev)
+	case "doubao-work":
+		return checkinDoubaoWork(ctx, acc, ev)
 	}
 	return &CheckinResult{
 		Outcome: CheckinIneligible,
@@ -922,4 +929,50 @@ func classifyCheckinErr(err error) *CheckinResult {
 func checkinDay(t time.Time) string {
 	loc := time.FixedZone("CST", 8*3600)
 	return t.In(loc).Format("2006-01-02")
+}
+
+// checkinDoubaoWork 是豆包工作的签到。
+//
+// 与其它家最大的不同：它要先查 campaign detail 判断「今天签没签」，
+// 已签就立刻返回，不重复提交 —— 豆包对重复提交比较敏感。
+// 签完还会再查一次确认（见 doubaowork.Checkin 的第三步），
+// 不把「接口返回 ok」当成成功。
+func checkinDoubaoWork(ctx context.Context, acc *AllowanceAccount, ev *CheckinEvidence) (*CheckinResult, error) {
+	cookie := acc.Access
+	if cookie == "" {
+		cookie = acc.Token
+	}
+	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain}
+
+	ev.QueryStatus()
+	res := doubaowork.Checkin(ctx, da)
+	if res.Status == "failed" {
+		// 失败前先把阶段推进到「已发出」，证据链据此决定能不能重试
+		ev.Claim()
+		return &CheckinResult{
+			Outcome: CheckinFailed,
+			Message: res.Message,
+		}, nil
+	}
+
+	switch res.Status {
+	case "already":
+		return &CheckinResult{
+			Outcome: CheckinDone,
+			Message: res.Message,
+			Credit:  res.Points,
+		}, nil
+	case "skipped":
+		return &CheckinResult{
+			Outcome: CheckinIneligible,
+			Message: res.Message,
+		}, nil
+	}
+
+	ev.Confirm()
+	return &CheckinResult{
+		Outcome: CheckinClaimed,
+		Message: res.Message,
+		Credit:  res.Points,
+	}, nil
 }
