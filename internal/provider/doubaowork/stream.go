@@ -179,7 +179,7 @@ func (s *Stream) handle(event, data string) error {
 		return nil
 
 	case "gateway-error", "STREAM_ERROR":
-		return fmt.Errorf("豆包上游错误: %s", safeMsg(obj, data))
+		return streamUpstreamErr(data, obj)
 
 	case "SSE_REPLY_END":
 		if endType, _ := obj["end_type"].(float64); int(endType) == 3 {
@@ -237,11 +237,11 @@ func (s *Stream) handle(event, data string) error {
 
 	// 通用错误判定
 	if code, ok := obj["error_code"].(float64); ok && code != 0 {
-		return fmt.Errorf("豆包上游错误 code=%v: %s", code, safeMsg(obj, data))
+		return streamUpstreamErr(data, obj)
 	}
 	if details, ok := obj["error_details"].(map[string]any); ok {
 		if hasErr, _ := details["has_error"].(bool); hasErr {
-			return fmt.Errorf("豆包上游错误: %s", safeMsg(obj, data))
+			return streamUpstreamErr(data, obj)
 		}
 	}
 	return nil
@@ -414,4 +414,20 @@ func safeMsg(obj map[string]any, raw string) string {
 		return raw[:300]
 	}
 	return raw
+}
+
+// streamUpstreamErr 构造流内错误，并优先识别滑块验证。
+//
+// 关键：豆包的滑块验证**不是在 HTTP 层返回的**，而是 200 + SSE 流里
+// 推一帧 error_code=710022004。所以必须在流解析这一层检测，
+// 光在 Chat() 里看状态码永远抓不到（实测两次都打到上游才失败）。
+func streamUpstreamErr(data string, obj map[string]any) error {
+	if ce := DetectCaptcha(data); ce != nil {
+		return ce
+	}
+	code := ""
+	if v, ok := obj["error_code"].(float64); ok {
+		code = fmt.Sprintf(" code=%v", int64(v))
+	}
+	return fmt.Errorf("豆包上游错误%s: %s", code, safeMsg(obj, data))
 }

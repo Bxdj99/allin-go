@@ -163,6 +163,14 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		uc.fail(p.ID, realModel)
 		s.pool.Fail(p.ID, acct.ID, status, truncate(err.Error(), 160))
 		log.Printf("%s/%s 上游失败（http=%d）: %v", p.ID, acct.ID, status, err)
+		// 滑块验证：换号也没用（同一账号、同一 IP），而且重试会放大风控。
+		// 直接把指引原样返回给用户，别包成「所有账号均失败」。
+		var captcha *doubaowork.CaptchaError
+		if errors.As(err, &captcha) {
+			log.Printf("[CAPTCHA] %s 触发滑块验证（subtype=%s），返回指引", p.ID, captcha.Subtype)
+			s.fail(w, http.StatusTooManyRequests, captcha.Error())
+			return
+		}
 		// 请求内容不被协议支持 / 能力未实现：换号也没用，直接回，别拿账号池空转。
 		if status == http.StatusBadRequest || status == http.StatusNotImplemented {
 			s.fail(w, status, err.Error())
@@ -302,8 +310,15 @@ func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body
 		CampaignGroup: acct.Realm,
 	}
 	// 滑块冷却期内直接拒绝，别往上打 —— 越打风控越重。
-	if hint := doubaowork.CaptchaCooldownHint("uid:" + acct.UID); hint != "" {
-		return fmt.Errorf("%s。%s", hint, "打开 https://www.doubao.com/chat/ 手动发一句话过掉验证，再重新登录")
+	//
+	// 返回 CaptchaError 而不是普通 error：外层用 errors.As 识别它，
+	// 会直接回 429 + 指引，而不是包成「所有账号均失败: context canceled」
+	// （后者对用户毫无信息量，看起来像网关坏了）。
+	if left := doubaowork.CaptchaRemaining("uid:" + acct.UID); left > 0 {
+		return &doubaowork.CaptchaError{
+			Subtype: "slide",
+			Raw:     doubaowork.CaptchaCooldownHint("uid:" + acct.UID),
+		}
 	}
 
 	// 档位：prepared.Effort 是名字，要转成数字级别
@@ -317,6 +332,12 @@ func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body
 
 	ds := doubaowork.NewStream(src, prepared, model, dst)
 	if err := ds.Run(); err != nil {
+		// 流里推出滑块验证：打冷却，避免下一轮又白打一次上游。
+		var ce *doubaowork.CaptchaError
+		if errors.As(err, &ce) {
+			doubaowork.MarkCaptcha("uid:" + acct.UID)
+			log.Printf("[CAPTCHA] %s 流内触发滑块（subtype=%s），冷却 5 分钟", acct.UID, ce.Subtype)
+		}
 		return err
 	}
 
