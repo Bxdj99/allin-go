@@ -430,6 +430,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 首字延迟归因用：从收到请求开始计时，各阶段累加进 ttft。
 	// 只用于日志，不参与任何逻辑判断。
 	tReq := time.Now()
+	// 每个请求一个短 ID，把「入站→逐模型尝试→降级→成功/失败」的日志串成一条线。
+	reqID := fmt.Sprintf("%x", time.Now().UnixNano()&0xffffff)
 
 	// 入站请求体：走 ingress_body.go 的有界读取，而不是裸 io.LimitReader。
 	//
@@ -465,7 +467,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			Stream bool   `json:"stream"`
 		}
 		_ = json.Unmarshal(body, &peek)
-		log.Printf("[REQ] path=%s model=%q stream=%v size=%d", apiPath, peek.Model, peek.Stream, len(body))
+		log.Printf("[REQ] id=%s path=%s model=%q stream=%v size=%d", reqID, apiPath, peek.Model, peek.Stream, len(body))
 		// 诊断：把请求体落盘，便于复现奇怪的结构问题。
 		//
 		// 2026-11-30 补：落盘前过一遍隐私脱敏（prompt/privacy.go）。
@@ -922,14 +924,32 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	if len(chain) == 0 {
 		chain = fallback.Chain(cfg, p, realModel)
 	}
+	// 打印完整降级链：一次请求会按这个顺序逐个模型试，日志里能看到走到第几步。
+	{
+		parts := make([]string, 0, len(chain))
+		for i, st := range chain {
+			parts = append(parts, fmt.Sprintf("[%d]%s/%s", i+1, st.ProviderID, st.Model))
+		}
+		log.Printf("[CHAIN] id=%s 降级链共 %d 步: %s", reqID, len(chain), strings.Join(parts, " "))
+	}
 	modelFallback := true
 	var lastErrMsg string
+	// 一旦某供应商额度耗尽，该供应商剩下的付费模型全部跳过，直奔 -free 档。
+	quotaExhaustedProvider := ""
 	// 同一供应商在网络层已经失败（首字节超时/连不上）时，不再浪费预算试它的
 	// 其它模型：loomy 这种整条渠道挂掉的情况，9 个模型各等 6 秒就是 54 秒，
 	// 用户要的是「马上反应」，所以直接跳到下一个供应商。
 	skipProvider := map[string]bool{}
 
-	for _, step := range chain {
+	for stepIdx, step := range chain {
+		// 额度耗尽后同供应商的付费模型一律跳过，避免每个都白打一次 429、客户端干等。
+		if quotaExhaustedProvider != "" && step.ProviderID == quotaExhaustedProvider &&
+			!fallback.IsFreeModel(step.Model) {
+			log.Printf("[QUOTA-SKIP] id=%s 跳过付费模型 [%d/%d] %s/%s（%s 已额度耗尽）",
+				reqID, stepIdx+1, len(chain), step.ProviderID, step.Model, quotaExhaustedProvider)
+			continue
+		}
+		log.Printf("[STEP] id=%s 尝试 [%d/%d] %s/%s", reqID, stepIdx+1, len(chain), step.ProviderID, step.Model)
 		if !modelFallback {
 			break // 已经拿到非额度类错误，不再继续换模型
 		}
@@ -1329,7 +1349,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			totalMs := time.Since(tReq).Milliseconds()
 			// 写进逐请求明细，面板上能看到「这次请求上游用了多久」。
 			uc.latencyMS = upMs
-			log.Printf("[TTFT] upstream=%dms attempt=%d acct=%s status=%d total=%dms",
+			log.Printf("[TTFT] id=%s step=[%d/%d] %s/%s upstream=%dms attempt=%d acct=%s status=%d total=%dms",
+				reqID, stepIdx+1, len(chain), sp.ID, step.Model,
 				upMs, attempt+1, acct.ID, resp.StatusCode, totalMs)
 			if cfg.Server.LogCaptureEnabled() {
 				s.ttft.Add(ttftSample{
@@ -1344,7 +1365,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				})
 			}
 			if resp.StatusCode >= 400 {
-				log.Printf("[UPSTREAM] %d %s/%s model=%s", resp.StatusCode, sp.ID, acct.ID, step.Model)
+				log.Printf("[UPSTREAM] id=%s %d %s/%s model=%s", reqID, resp.StatusCode, sp.ID, acct.ID, step.Model)
 				// 渠道校验失败是「请求来源不被认可」的硬拒绝，换号/换模型都不会成功。
 				// 不在这里拦住的话会白跑满 3 次换号 + 整条降级链，用户干等十几秒
 				// 却只看到一句「本机出错」。
@@ -1553,6 +1574,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				log.Printf("上游 %d，换号: %s/%s", resp.StatusCode, sp.ID, acct.ID)
 				// 额度类错误 → 整个模型都别试了，直接进下一个模型
 				if fallback.ShouldFallbackModel(resp.StatusCode, bodyText) {
+					if fallback.IsCreditExhausted(bodyText) {
+						quotaExhaustedProvider = sp.ID
+						log.Printf("[QUOTA-HIT] id=%s %s/%s 额度耗尽(code 14018)，跳过该供应商剩余付费模型，直奔 -free 档",
+							reqID, sp.ID, step.Model)
+					}
 					modelExhausted = true
 					break
 				}
@@ -1569,7 +1595,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 
 			if step.Model != realModel {
-				log.Printf("模型降级生效: %s → %s（%s/%s）", realModel, step.Model, sp.ID, acct.ID)
+				log.Printf("[OK] id=%s 降级生效: %s → %s（%s/%s），耗时 %dms，共走 %d 步",
+					reqID, realModel, step.Model, sp.ID, acct.ID,
+					time.Since(tReq).Milliseconds(), stepIdx+1)
 				s.switches.Add(1)
 			}
 			s.pool.Success(sp.ID, acct.ID)
@@ -1591,7 +1619,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 出现了非额度类失败（如网络错误），换模型帮助不大，但也试一次
 			continue
 		}
-		log.Printf("模型 %s 在 %s 上额度耗尽，尝试降级", step.Model, step.ProviderID)
+		log.Printf("[EXHAUSTED] id=%s 模型 %s 在 %s 上失败（第 %d/%d 步），继续降级",
+			reqID, step.Model, step.ProviderID, stepIdx+1, len(chain))
 	}
 
 	uc.fail("")
