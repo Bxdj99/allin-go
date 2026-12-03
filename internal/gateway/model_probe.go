@@ -194,7 +194,13 @@ func probeWorkBuddyModel(ctx context.Context, c workbuddy.Customer, model string
 		mp.Msg = truncateStr(err.Error(), 120)
 		return mp
 	}
-	if code, msg := probeBusinessCode(raw); code != 0 {
+	// 先看整体 JSON（上游拒绝时是纯 JSON 信封），
+	// 再逐帧扫 SSE（流式里夹带的错误帧）—— 两者都查才不会漏掉 14018 这类码。
+	code, msg := probeBusinessCode(raw)
+	if code == 0 {
+		code, msg = probeSSEBusinessCode(raw)
+	}
+	if code != 0 {
 		mp.Code = code
 		mp.Msg = truncateStr(msg, 160)
 		switch code {
@@ -270,6 +276,25 @@ func (s *Server) probeViaGateway(ctx context.Context, providerID, model string) 
 	raw, _ := readLimited(resp.Body, 8192)
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// HTTP 200 也可能是「假成功」：上游把业务错误包在信封里返回。
+		// 必须先查业务码，否则额度耗尽/不允许的模型会被当可用。
+		if code, msg := probeBusinessCode(raw); code != 0 {
+			mp.Code = code
+			mp.Msg = truncateStr(msg, 150)
+			switch code {
+			case 11158:
+				mp.Status = "not_allowed"
+			case 11102:
+				mp.Status = "not_found"
+			case 14018:
+				mp.Status = "quota"
+			case 6004, 4011:
+				mp.Status = "rate_limited"
+			default:
+				mp.Status = "error"
+			}
+			return mp
+		}
 		// 成功也可能是空内容
 		var env struct {
 			Choices []struct {
@@ -287,6 +312,13 @@ func (s *Server) probeViaGateway(ctx context.Context, providerID, model string) 
 				mp.Status = "ok"
 				return mp
 			}
+		}
+		// 网关可能把上游的 SSE 原样透传，这里也认一次正文增量，
+		// 免得「流式有内容但非 SSE 结构」被误判成空响应。
+		if streamHasContent(raw) {
+			mp.OK = true
+			mp.Status = "ok"
+			return mp
 		}
 		mp.Status = "empty"
 		mp.Msg = "上游接受了请求但没有产出内容"
@@ -312,22 +344,33 @@ func (s *Server) probeViaGateway(ctx context.Context, providerID, model string) 
 }
 
 // streamHasContent 判断 SSE 流里是否有真实的正文/推理增量。
-// streamHasContent 判断一段 SSE 是不是「模型真的被接受了」。
+// streamHasContent 判断一段 SSE 是不是「模型真的产出了内容」。
 //
-// 2026-11-30 修（原来只认「delta 里有非空 content」）：
-// 流式响应的前几帧是 {"delta":{"role":"assistant","content":""}} 和心跳，
-// 真正的正文在后面。原来只要读到的这段恰好全是空帧，就判成「空响应」，
-// 面板把整片模型标成「错误」—— 实测 glm-5.3-flash 明明能正常回答。
+// 演进史（两次都是同一个教训：判据太松 → 一片假绿）：
 //
-// 现在的口径（按可信度从高到低）：
+//  2026-11-30：原来只认「delta 里有非空 content」。流式响应前几帧是
+//  {"delta":{"role":"assistant","content":""}} 和心跳，真正正文在后面，
+//  64KB 读满时常常一行业务内容都没有，于是 glm-5.3-flash 明明能用却被标「错误」。
+//  当时放宽成「有 role 帧也算可用」。
+//
+//  2026-12-04：放宽过头了。实测 WorkBuddy 对不可用的模型（额度耗尽 14018、
+//  账号类型不允许 11158）同样会先回一帧 role 空帧，然后才回错误帧或直接断开。
+//  于是「有 role 帧」被当成通过，面板上一堆用不了的模型显示「可用」——
+//  用户的原话就是「怎么那么多用不了的也能通过」。
+//
+// 现在的口径（严格）：只有真的产出内容才算通过。
 //  1. 有非空 content / reasoning / tool_calls → 可用
 //  2. 有 finish_reason（上游正常收尾）→ 可用
-//  3. 有 role 帧（说明模型已接受请求）→ 可用
+//  3. 只有 role 帧、没有正文 → **不算可用**（这正是被误判的那类）
 //  4. 出现业务错误码 → 不可用（由调用方按 code 分类）
-//  5. 一条 data 帧都没有 → 不可用（真的空响应）
+//
+// 代价说明：推理类模型 max_tokens 给小了可能只吐 role 帧就收尾，
+// 会被判成不可用。所以探测请求统一用 max_tokens=64 并要求至少一帧正文，
+// 这个额度足够任何模型产出第一个 token。
 func streamHasContent(raw []byte) bool {
 	sawFrame := false
-	sawSignal := false
+	sawContent := false
+	sawFinish := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "data:") {
@@ -358,15 +401,20 @@ func streamHasContent(raw []byte) bool {
 		}
 		for _, c := range ch.Choices {
 			if c.Delta.Content != "" || c.Delta.Reasoning != "" || len(c.Delta.ToolCalls) > 0 {
-				return true
+				sawContent = true
 			}
-			if c.Delta.Role != "" || c.FinishReason != "" {
-				sawSignal = true
+			if c.FinishReason != "" {
+				sawFinish = true
 			}
 		}
 	}
-	// 有帧且有 role/finish_reason 信号 = 模型被接受，只是这段没正文
-	return sawFrame && sawSignal
+	// 有正文就是可用；正常收尾也算（某些模型只给 finish 不给增量文本）。
+	// 只有 role 帧 = 上游接了但没产出，判不可用。
+	if sawContent || sawFinish {
+		return true
+	}
+	_ = sawFrame
+	return false
 }
 
 func truncateStr(s string, n int) string {
@@ -511,18 +559,53 @@ func probeBusinessCode(raw []byte) (int, string) {
 		var code int
 		if rawCode, ok := n["code"]; ok {
 			if json.Unmarshal(rawCode, &code) == nil && code != 0 {
-				msg := ""
-				for _, mk := range []string{"msg", "message", "details"} {
-					if mv, ok := n[mk]; ok {
-						var s string
-						if json.Unmarshal(mv, &s) == nil && s != "" {
-							msg = s
-							break
-						}
-					}
-				}
-				return code, msg
+				return code, nodeMsg(n)
 			}
+		}
+	}
+	return 0, ""
+}
+
+// nodeMsg 从已解出的 JSON 节点里取人读文案。
+func nodeMsg(n map[string]json.RawMessage) string {
+	for _, mk := range []string{"msg", "message", "details"} {
+		if mv, ok := n[mk]; ok {
+			var s string
+			if json.Unmarshal(mv, &s) == nil && s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// probeSSEBusinessCode 从 SSE 流里逐帧找业务错误码。
+//
+// 为什么必须单独做这件事（2026-12-04 实测踩到）：
+// WorkBuddy 只吃流式，探测请求拿到的是 SSE。不可用的模型常常这样回：
+//
+//	data: {"choices":[{"delta":{"role":"assistant","content":""}}]}
+//
+//	data: {"error":{"data":{"code":14018,"msg":"额度已用尽..."}}}
+//
+// 原来的 probeBusinessCode 对整个响应体做一次 json.Unmarshal，
+// 遇到 SSE 直接报 "invalid character 'd'"，返回 code=0 —— 等于没看见错误码。
+// 于是探测落到 streamHasContent，而那里把 role 空帧当成「模型已接受」，
+// 最终把额度耗尽 / 不允许的模型统统标成「可用」。
+//
+// 这里逐行拆 data: 帧，对每帧复用同一套下钻逻辑，命中第一个非 0 码即返回。
+func probeSSEBusinessCode(raw []byte) (int, string) {
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		if code, msg := probeBusinessCode([]byte(payload)); code != 0 {
+			return code, msg
 		}
 	}
 	return 0, ""

@@ -1,5 +1,7 @@
 package config
 
+import "time"
+
 // 换号策略配置。
 //
 // 背景：这个网关有六类会触发「换账号」的判断，每类的代价和收益都不同 ——
@@ -38,6 +40,21 @@ type SwitchPolicy struct {
 	// 新会话本来没有缓存可保，此时挑一个余额厚的号比挑负载最轻的号更值：
 	// 会话一旦开头绑在低余额号上，中途换号就要重建缓存。
 	SessionMinCredits *float64 `json:"sessionMinCredits,omitempty"`
+
+	// --- 5. 失败自动禁用 ---
+	//
+	// FailDisableOnFailure 失败后是否把「模型 / 路由目标」整体禁用一段时间。
+	// 默认开启。
+	//
+	// 与 CooldownOnError 的区别：那个只冻「账号」，冷却几秒到几分钟；
+	// 这个冻的是「供应商/模型」这个目标本身，跨账号生效，时长以小时计。
+	// 要解决的是「排在前面的渠道已经死了，但每个请求仍按顺序先撞它一遍」。
+	FailDisableOnFailure *bool `json:"failDisableOnFailure,omitempty"`
+	// FailDisableMinutes 禁用时长（分钟）。0 用默认 60（1 小时）。
+	//
+	// 上限 24 小时：再长就等于把渠道永久删掉了，
+	// 而用户真正想要的通常是「这段时间先别用」，不是「以后都别用」。
+	FailDisableMinutes *int `json:"failDisableMinutes,omitempty"`
 }
 
 // ReserveAmountValue 返回余额保底值；未配置或 0 时用 10。
@@ -113,4 +130,26 @@ func (p SwitchPolicy) SessionMinCreditsValue() float64 {
 		return 0
 	}
 	return *p.SessionMinCredits
+}
+
+// FailDisableOnFailureOn 失败自动禁用，默认开启。
+func (p SwitchPolicy) FailDisableOnFailureOn() bool {
+	return p.FailDisableOnFailure == nil || *p.FailDisableOnFailure
+}
+
+// FailDisableDuration 返回失败禁用时长，默认 60 分钟，上限 24 小时。
+func (p SwitchPolicy) FailDisableDuration() time.Duration {
+	m := 60
+	if p.FailDisableMinutes != nil && *p.FailDisableMinutes > 0 {
+		m = *p.FailDisableMinutes
+	}
+	if m > 24*60 {
+		m = 24 * 60
+	}
+	return time.Duration(m) * time.Minute
+}
+
+// FailDisableMinutesValue 返回分钟数，面板回显用。
+func (p SwitchPolicy) FailDisableMinutesValue() int {
+	return int(p.FailDisableDuration() / time.Minute)
 }

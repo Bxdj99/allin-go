@@ -1032,6 +1032,36 @@
     <div id="grpList"></div>
   </div>
 
+  <div class="card" id="fdCard">
+    <div class="card-head">
+      <div>
+        <div class="card-title">失败自动禁用</div>
+        <div class="dim" style="font-size:12px">某个「供应商/模型」反复失败后，整体禁用一段时间，后续请求不再先撞它 <b>只影响「谁先试」，不影响「能不能用」——全部候选都被禁时仍按原顺序照打</b></div>
+      </div>
+      <button class="btn sm" id="fdRefresh">刷新</button>
+    </div>
+    <div class="row" style="align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)">
+      <label class="switch">
+        <input type="checkbox" id="fdEnabled">
+        <span></span>
+      </label>
+      <div style="flex:1">
+        <div style="font-size:13px">启用失败自动禁用</div>
+        <div class="dim" style="font-size:11px">关掉后完全恢复原行为：坏渠道每个请求都会重新撞一遍</div>
+      </div>
+    </div>
+    <div class="row" style="align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)">
+      <div style="flex:1">
+        <div style="font-size:13px">禁用时长</div>
+        <div class="dim" style="font-size:11px">失败后禁用多久，1–1440 分钟（默认 60 分钟 = 1 小时）</div>
+      </div>
+      <input id="fdMinutes" type="number" min="1" max="1440" style="width:96px" placeholder="60">
+      <span class="dim" style="font-size:12px">分钟</span>
+      <button class="btn sm primary" id="fdSave">保存</button>
+    </div>
+    <div id="fdList" style="margin-top:8px"></div>
+  </div>
+
   <div class="card" id="grpEditor" style="display:none">
     <div class="card-head">
       <div class="card-title" id="grpEditorTitle">新建路由组</div>
@@ -1653,6 +1683,7 @@ const LOADERS = {
     await loadCreditStats();
   },
   groups: loadGroups,
+  failDisable: loadFailDisable,
   logs: async () => { await loadLogs(); await loadDiag(); },
   settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
@@ -1689,6 +1720,64 @@ document.querySelectorAll('.tab').forEach((b) => {
 
 // 编辑态：正在改的这组的目标列表（保存前只存在内存里）
 let grpEdit = { id: '', targets: [], candidates: [], advices: [] };
+
+async function loadFailDisable() {
+  const box = el('fdList');
+  if (!box) return;
+  let d;
+  try {
+    d = await api('/api/fail-disable');
+  } catch (e) {
+    box.innerHTML = '<div class="dim" style="font-size:12px">读取失败：' + e.message + '</div>';
+    return;
+  }
+  const en = el('fdEnabled');
+  if (en) en.checked = !!d.enabled;
+  const mi = el('fdMinutes');
+  if (mi && document.activeElement !== mi) mi.value = d.minutes;
+
+  const rows = d.entries || [];
+  if (!rows.length) {
+    box.innerHTML = '<div class="dim" style="font-size:12px;padding:8px 0">当前没有目标被禁用。</div>';
+    return;
+  }
+  let html = '<div class="dim" style="font-size:12px;margin-bottom:6px">生效中 ' + rows.length + ' 个</div>';
+  html += '<div style="display:flex;flex-direction:column;gap:6px">';
+  rows.forEach((r) => {
+    const label = (r.groupId === '*' ? '全局' : r.groupId) + ' · ' + r.providerId + '/' + r.model;
+    const statusTxt = r.status ? ('HTTP ' + r.status) : '网络失败';
+    html += '<div class="row" style="align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px">'
+      + '<div style="flex:1;min-width:0">'
+      + '<div style="font-size:13px;word-break:break-all">' + esc(label) + '</div>'
+      + '<div class="dim" style="font-size:11px">剩余 ' + esc(r.remainHuman) + ' · ' + esc(statusTxt)
+      + ' · 失败 ' + r.hits + ' 次 · 到 ' + esc(r.untilLocal) + '</div>'
+      + '<div class="dim" style="font-size:11px;word-break:break-all;opacity:.75">' + esc(r.reason || '') + '</div>'
+      + '</div>'
+      + '<button class="btn sm" data-fd-clear="' + esc(r.key) + '">解除</button>'
+      + '</div>';
+  });
+  html += '</div>';
+  html += '<div class="row" style="margin-top:10px"><button class="btn sm" id="fdClearAll">全部解除</button></div>';
+  box.innerHTML = html;
+
+  box.querySelectorAll('[data-fd-clear]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api('/api/fail-disable', { method: 'POST', body: { action: 'clear', key: b.dataset.fdClear } });
+        toast('已解除');
+        loadFailDisable();
+      } catch (e) { toast('解除失败：' + e.message); }
+    };
+  });
+  const ca = el('fdClearAll');
+  if (ca) ca.onclick = async () => {
+    try {
+      await api('/api/fail-disable', { method: 'POST', body: { action: 'clearAll' } });
+      toast('已全部解除');
+      loadFailDisable();
+    } catch (e) { toast('失败：' + e.message); }
+  };
+}
 
 async function loadGroups() {
   bindGroupsOnce();
@@ -1861,6 +1950,30 @@ function bindGroupsOnce() {
       toast('切换失败：' + err.message, 'err');
     }
   });
+
+  el('fdEnabled').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await api('/api/fail-disable', { method: 'POST', body: { action: 'set', enabled: on } });
+      toast(on ? '已启用失败自动禁用' : '已关闭（禁用表已清空）');
+      loadFailDisable();
+    } catch (err) {
+      e.target.checked = !on;
+      toast('切换失败：' + err.message, 'err');
+    }
+  });
+
+  el('fdSave').addEventListener('click', async () => {
+    const raw = parseInt(el('fdMinutes').value, 10);
+    if (!raw || raw < 1 || raw > 1440) { toast('时长需在 1–1440 分钟之间', 'warn'); return; }
+    try {
+      await api('/api/fail-disable', { method: 'POST', body: { action: 'set', minutes: raw } });
+      toast('已保存：失败后禁用 ' + raw + ' 分钟');
+      loadFailDisable();
+    } catch (err) { toast('保存失败：' + err.message, 'err'); }
+  });
+
+  el('fdRefresh').addEventListener('click', () => loadFailDisable());
 
   el('grpAdd').addEventListener('click', () => openGroupEditor(''));
   el('grpCancel').addEventListener('click', () => { el('grpEditor').style.display = 'none'; });

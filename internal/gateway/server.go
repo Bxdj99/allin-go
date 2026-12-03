@@ -174,6 +174,10 @@ func (s *Server) routes() {
 	// 这功能原本只有后端解析（provider.Resolve）和配置字段，没有入口，
 	// 等于用户开不出来 —— 所以「上游有路由我这没有」。
 	s.mux.HandleFunc("/api/groups", s.withAuth(s.handleGroups))
+	// 失败自动禁用：把反复失败的「供应商/模型」目标整体禁用一段时间，
+	// 避免每个请求都先撞一遍已知的坏渠道（实测平均白等 7 秒）。
+	// 开关与时长都可配，关掉后行为回到改动前。
+	s.mux.HandleFunc("/api/fail-disable", s.withAuth(s.handleFailDisable))
 	// 手动触发 Token 保活：立刻把所有带 refresh 的账号续一遍。
 	s.mux.HandleFunc("/api/tokens/keepalive", s.withAuth(s.handleTokenKeepalive))
 	s.mux.HandleFunc("/api/accounts/export", s.withAuth(s.handleAccountsExport))
@@ -924,6 +928,35 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	if len(chain) == 0 {
 		chain = fallback.Chain(cfg, p, realModel)
 	}
+	// 失败自动禁用：把仍在禁用期内的目标排到链尾。
+	//
+	// 为什么不直接删掉：全部候选都被禁用时删空就等于请求必失败。
+	// 排到链尾既能让正常目标先上，又保留了「实在没人可用时照打」的兜底，
+	// 与 groupOrder 里「全都在冷却就按原顺序照打」是同一个口径。
+	//
+	// 开关关掉时完全不动 chain，行为与改动前一致。
+	failDisableApplied := 0
+	if sp := cfg.Server.SwitchPolicyOf(); sp.FailDisableOnFailureOn() && len(chain) > 1 {
+		aliveChain := make([]fallback.Step, 0, len(chain))
+		restChain := make([]fallback.Step, 0, len(chain))
+		for _, st := range chain {
+			if failDisable.resting(groupID, st.ProviderID, st.Model) {
+				restChain = append(restChain, st)
+				continue
+			}
+			aliveChain = append(aliveChain, st)
+		}
+		if len(aliveChain) > 0 && len(restChain) > 0 {
+			chain = append(aliveChain, restChain...)
+			failDisableApplied = len(restChain)
+			parts := make([]string, 0, len(restChain))
+			for _, st := range restChain {
+				parts = append(parts, st.ProviderID+"/"+st.Model)
+			}
+			log.Printf("[DISABLE] id=%s %d 个目标在禁用期内，已排到链尾: %s",
+				reqID, failDisableApplied, strings.Join(parts, " "))
+		}
+	}
 	// 打印完整降级链：一次请求会按这个顺序逐个模型试，日志里能看到走到第几步。
 	{
 		parts := make([]string, 0, len(chain))
@@ -1310,6 +1343,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					groupRestPut(groupID, step.ProviderID+"/"+step.Model, groupRestCooldown(0))
 					log.Printf("[GROUP] %s 目标 %q 休息（网络失败：%v）", groupID, step.Model, err)
 				}
+				// 失败自动禁用：网络层失败（首字节超时、连不上）也登记，
+				// 因为这类失败同样会让后续每个请求都白等一次超时。
+				s.failDisableMark(cfg, groupID, step.ProviderID, step.Model, 0, err.Error())
 
 				// 首字节超时/网络层失败：这个供应商当前就是坏的，本轮不再试它的其它模型。
 				// 注意只在本轮请求内跳过（不写休息表长期生效），下一轮请求仍会重试它。
@@ -1412,9 +1448,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					}
 				}
 
+				// 这些状态码说明「这个目标此刻不可用」，两种处理：
+				//   - groupRest：让它在路由组里休息几秒到几分钟（原有机制）
+				//   - failDisable：整体禁用一段时间，跨请求跨账号生效（新增，可配）
+				// 只登记「真拒绝」，网络层失败在上面已 continue，不进这里。
+				// 自愈路径（签名失效 / 拒答改写）都是 400，不在此集合内，不会被误禁。
+				if resp.StatusCode >= 500 || resp.StatusCode == 429 ||
+					resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403 {
+					s.failDisableMark(cfg, groupID, step.ProviderID, step.Model,
+						resp.StatusCode, string(sniff))
+				}
 				// 路由组：上游这次明确不给用，让这个目标休息一会儿，
 				// 下个请求 groupOrder 会把它排到队尾，避免一直撞同一堵墙。
-				// 只登记「真拒绝」，网络层失败在上面已 continue，不进这里。
 				if groupID != "" && (resp.StatusCode >= 500 || resp.StatusCode == 429 ||
 					resp.StatusCode == 401 || resp.StatusCode == 402 || resp.StatusCode == 403) {
 					// 键必须是完整的「供应商/模型」target（与 groupOrder 里
