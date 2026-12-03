@@ -1714,8 +1714,18 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
 	if !needBridge {
 		uc.record(providerID, model, ok, u)
+		// 上游只接受流式时（WorkBuddy / 豆包等被 ForceStream），raw 是一整段
+		// SSE 文本，但客户端要的是 JSON。这里必须聚合，不能原样透传 ——
+		// 否则客户端拿到 Content-Type: application/json 但内容是 "data: {...}"，
+		// 解析必然失败（实测 workbuddy 三家全 JSONDecodeError）。
+		if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
+			(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
+			if agg := aggregateSSEToCompletion(raw, model); agg != nil {
+				raw = agg
+			}
+		}
 		ct := resp.Header.Get("Content-Type")
-		if ct == "" {
+		if ct == "" || strings.Contains(ct, "text/event-stream") {
 			ct = "application/json"
 		}
 		w.Header().Set("Content-Type", ct)
