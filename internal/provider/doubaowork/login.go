@@ -30,6 +30,8 @@ type LoginInfo struct {
 	Cookie string
 	// ClientInfo 是设备标识（deviceId/webId/teaUuid/fingerprint/ttwid）。
 	ClientInfo map[string]string
+	// Ttwid 是上游签发的 ttwid（launch 里可能比 Cookie 里的新）。
+	Ttwid string
 }
 
 // LoginWithCookie 校验 Cookie 并返回账号信息。
@@ -72,9 +74,17 @@ func LoginWithCookie(ctx context.Context, rawCookie, preferredName string) (*Log
 	}
 
 	// ② 拉 launch 信息
+	//
+	// 关键：设备标识（web_id / ttwid）经常**只在 launch 返回里**，Cookie 里没有。
+	// 上游 Java 版登录时会从这里补齐并回填到账号，之后每次请求都带上。
+	// 不补的话，豆包会把请求判成「缺少有效设备标识」，
+	// 返回 710022004 rate limited + decision.type=verify（滑块验证），
+	// 看起来像反爬，实际是自己没带设备标识（2026-12-03 实测）。
 	botID := FallbackBot
 	country := ""
 	campaignGroup := ""
+	launchWebID := ""
+	launchTtwid := ""
 	if raw, err := apiJSON(ctx, acct, origin+"/alice/user/launch", []byte("{}")); err == nil {
 		var launch map[string]any
 		if json.Unmarshal(raw, &launch) == nil {
@@ -85,8 +95,43 @@ func LoginWithCookie(ctx context.Context, rawCookie, preferredName string) (*Log
 			if ug, ok := launch["ug_campaign_info"].(map[string]any); ok {
 				campaignGroup = strOr(ug["campaign_group_code"], "")
 			}
+			// web_id / ttwid 可能在顶层，也可能在 config 里
+			launchWebID = strOr(launch["web_id"], "")
+			launchTtwid = strOr(launch["ttwid"], "")
+			if lcfg, ok := launch["config"].(map[string]any); ok {
+				if launchWebID == "" {
+					launchWebID = strOr(lcfg["web_id"], "")
+				}
+				if launchTtwid == "" {
+					launchTtwid = strOr(lcfg["ttwid"], "")
+				}
+			}
 		}
 	}
+
+	// 把从 launch 拿到的设备标识合并进 ClientInfo，并写回 Cookie。
+	ci := clientInfoFromCookie(cookie)
+	if launchWebID != "" && isNumeric(launchWebID) {
+		if ci["webId"] == "" {
+			ci["webId"] = launchWebID
+		}
+		if ci["deviceId"] == "" {
+			ci["deviceId"] = launchWebID
+		}
+		if ci["teaUuid"] == "" {
+			ci["teaUuid"] = launchWebID
+		}
+	}
+	if launchTtwid != "" && ci["ttwid"] == "" {
+		ci["ttwid"] = launchTtwid
+	}
+	// 设备标识同时追加到 Cookie 里，这样 buildURL 从 Cookie 也能取到。
+	cookie = mergeCookie(cookie, map[string]string{
+		"web_id":    ci["webId"],
+		"device_id": ci["deviceId"],
+		"tea_uuid":  ci["teaUuid"],
+		"ttwid":     ci["ttwid"],
+	})
 
 	// ③ 名字
 	name := strOr(identity["screen_name"], "")
@@ -108,7 +153,8 @@ func LoginWithCookie(ctx context.Context, rawCookie, preferredName string) (*Log
 		UID: uid, Name: name, BotID: botID,
 		Country: country, CampaignGroup: campaignGroup,
 		Cookie:     cookie,
-		ClientInfo: clientInfoFromCookie(cookie),
+		ClientInfo: ci,
+		Ttwid:      ci["ttwid"],
 	}, nil
 }
 
@@ -237,3 +283,46 @@ func isNumeric(s string) bool {
 
 // 确保 http 包被用到（apiJSON 内部用）
 var _ = http.MethodPost
+
+// mergeCookie 把若干键值合并进 Cookie 串（已存在的不覆盖，空的跳过）。
+//
+// 用途：把从 launch 拿到的设备标识补进 Cookie，这样 buildURL 统一从
+// Cookie 取即可，不必再单独传一遍。
+func mergeCookie(cookie string, add map[string]string) string {
+	m := parseCookieHeader(cookie)
+	changed := false
+	for k, v := range add {
+		if v == "" {
+			continue
+		}
+		if _, has := m[k]; has {
+			continue
+		}
+		m[k] = v
+		changed = true
+	}
+	if !changed {
+		return cookie
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[i] > keys[j] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	var b strings.Builder
+	for _, k := range keys {
+		if b.Len() > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(k)
+		b.WriteString("=")
+		b.WriteString(m[k])
+	}
+	return b.String()
+}

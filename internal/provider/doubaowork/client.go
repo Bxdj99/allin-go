@@ -20,6 +20,8 @@ type Account struct {
 	Cookie string
 	// BotID 是上游 bot 标识，空则用 FallbackBot。
 	BotID string
+	// UID 是豆包用户 id（冷却键用，稳定）。
+	UID string
 	// Country 是账号国家（登录时从 launch 拿），空则不带 region 参数。
 	Country string
 	// CampaignGroup 是签到活动的分组码（登录时从 launch 的
@@ -118,13 +120,25 @@ func Chat(ctx context.Context, acct *Account, p *Prepared, modelKey string, effo
 		if strings.Contains(ct, "text/html") || strings.HasPrefix(strings.TrimSpace(string(raw)), "<!DOCTYPE") {
 			return nil, fmt.Errorf("豆包返回了网页而不是事件流（Cookie 可能已失效，或请求被当成页面访问）")
 		}
-		return nil, mapUpstreamError(resp.StatusCode, raw)
+		err := mapUpstreamError(resp.StatusCode, raw)
+		// 滑块验证要打冷却，否则客户端重试只会越试越重。
+		if ce, ok := err.(*CaptchaError); ok {
+			MarkCaptcha(captchaKey(acct))
+			_ = ce
+		}
+		return nil, err
 	}
 	return resp.Body, nil
 }
 
 // mapUpstreamError 把上游错误转成可读信息。
+//
+// 最先判滑块验证：豆包把 710022004 的 error_msg 写成 "rate limited"，
+// 但实际是风控滑块。按「限流」理解会一直重试，越试风控越重。
 func mapUpstreamError(status int, raw []byte) error {
+	if ce := DetectCaptcha(string(raw)); ce != nil {
+		return ce
+	}
 	var obj map[string]any
 	_ = json.Unmarshal(raw, &obj)
 	msg := ""

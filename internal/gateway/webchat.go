@@ -297,8 +297,13 @@ func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body
 
 	da := &doubaowork.Account{
 		Cookie:        acct.Key(),
+		UID:           acct.UID,
 		BotID:         acct.Domain, // Domain 存的就是 botId（登录时写入）
 		CampaignGroup: acct.Realm,
+	}
+	// 滑块冷却期内直接拒绝，别往上打 —— 越打风控越重。
+	if hint := doubaowork.CaptchaCooldownHint("uid:" + acct.UID); hint != "" {
+		return fmt.Errorf("%s。%s", hint, "打开 https://www.doubao.com/chat/ 手动发一句话过掉验证，再重新登录")
 	}
 
 	// 档位：prepared.Effort 是名字，要转成数字级别
