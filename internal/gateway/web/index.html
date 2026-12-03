@@ -754,7 +754,12 @@
     </div>
     <div class="btnrow">
       <button class="btn primary" id="btnRaccoonToken">验证并保存</button>
+      <button class="btn" id="btnDoubaoVerify">先去豆包过验证</button>
       <span class="dim" id="raccoonTokenMsg" style="font-size:12px"></span>
+    </div>
+    <div class="dim" style="font-size:11px;margin-top:6px;line-height:1.6">
+      <b>豆包如果报「滑块验证」</b>：点上面「先去豆包过验证」→ 在新标签里手动发一句话把滑块拖过去
+      → 回来重新登录（贴新 Cookie）。<b>滑块没法用程序过</b>，必须你手动拖一次。
     </div>
   </div>
 
@@ -4214,6 +4219,16 @@ on('btnLogClear', 'click', async (e) => {
 on('btnLogRefresh', 'click', loadLogs);
 
 /* ===================== 粘贴 Token 建账号 ===================== */
+
+// 「先去豆包过验证」：新标签打开豆包聊天页，让用户手动拖滑块。
+//
+// 为什么必须人工：豆包用的是字节 bdturing 滑块，需要真实拖动轨迹 + 浏览器指纹。
+// 实测 /passport/web/captcha/get 返回「该应用无权限」，
+// 页面 HTML 里也没有任何验证配置（全在 JS bundle），纯 HTTP 过不了。
+on('btnDoubaoVerify', 'click', () => {
+  window.open('https://www.doubao.com/chat/', '_blank', 'noopener');
+  toast('在新标签里手动发一句话，把滑块拖过去，然后回来重新登录', 'ok');
+});
 
 on('btnRaccoonToken', 'click', async (e) => {
   const btn = e.currentTarget;
