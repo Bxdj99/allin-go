@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Server 是监听与鉴权设置。
@@ -702,13 +703,35 @@ func (s *Store) saveLocked() error {
 // /data/local/tmp 两边都能写，guard.sh 以 root 搬过去。
 const ConfigStagingPath = "/data/local/tmp/allin-config.pending"
 
+// configStagingOverride 允许测试改写中转路径。
+//
+// 为什么必须有：测试如果直接写真实的 ConfigStagingPath，
+// guard.sh 会把它当成「面板刚写的配置」搬进权威盘 ——
+// 一次 go test 就能把生产配置覆盖成测试数据（2026-12-03 实际发生过：
+// 权威盘被写成 port=6869、providers=[pa,pb,pc]）。
+var configStagingOverride atomic.Value
+
+// SetConfigStagingPathForTest 只给测试用：把中转路径指到临时目录。
+// 传空字符串恢复默认。
+func SetConfigStagingPathForTest(p string) {
+	configStagingOverride.Store(p)
+}
+
+// stagingPath 返回当前生效的中转路径。
+func stagingPath() string {
+	if v, ok := configStagingOverride.Load().(string); ok && v != "" {
+		return v
+	}
+	return ConfigStagingPath
+}
+
 // mirrorStagingPath 返回影子路径对应的中转文件路径。
 //
 // 当前只有模块化部署会设 mirror，统一用固定中转路径；
 // 其它场景（单文件部署）mirror 为空，走不到这里。
 func mirrorStagingPath(mirror string) string {
 	_ = mirror
-	return ConfigStagingPath
+	return stagingPath()
 }
 
 // writeFileAtomic 原子写一个文件（先写 .tmp 再 rename），必要时建父目录。

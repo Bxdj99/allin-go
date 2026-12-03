@@ -15,6 +15,10 @@ import (
 // 这里验证的是中转文件被写出且内容与主配置一致。
 func TestSaveWritesMirror(t *testing.T) {
 	dir := t.TempDir()
+	// 关键：把中转路径指到临时目录，绝不能写真实路径 ——
+	// 否则 guard.sh 会把测试数据当成面板配置搬进权威盘。
+	SetConfigStagingPathForTest(filepath.Join(dir, "staging.json"))
+	defer SetConfigStagingPathForTest("")
 	runPath := filepath.Join(dir, "run", "config.json")
 	modPath := filepath.Join(dir, "mod", "config.json")
 
@@ -37,9 +41,9 @@ func TestSaveWritesMirror(t *testing.T) {
 		t.Fatalf("运行目录没写成: %v", err)
 	}
 
-	staging, err := os.ReadFile(ConfigStagingPath)
+	staging, err := os.ReadFile(stagingPath())
 	if err != nil {
-		t.Fatalf("中转文件没写成（%s）: %v", ConfigStagingPath, err)
+		t.Fatalf("中转文件没写成（%s）: %v", stagingPath(), err)
 	}
 	if len(staging) == 0 {
 		t.Fatal("中转文件为空")
@@ -87,17 +91,28 @@ func TestSaveMirrorSamePath(t *testing.T) {
 
 // 中转文件路径是固定的（/data/local/tmp 下），与 mirror 入参无关。
 func TestMirrorStagingPathFixed(t *testing.T) {
+	// 默认（未 override）时指向固定路径
+	SetConfigStagingPathForTest("")
 	if got := mirrorStagingPath("/whatever/path.json"); got != ConfigStagingPath {
 		t.Errorf("中转路径应固定为 %s，实际 %s", ConfigStagingPath, got)
 	}
 	if !filepath.IsAbs(ConfigStagingPath) {
 		t.Error("中转路径必须是绝对路径")
 	}
+	// override 后应生效（测试隔离机制本身也要验）
+	custom := filepath.Join(t.TempDir(), "x.json")
+	SetConfigStagingPathForTest(custom)
+	defer SetConfigStagingPathForTest("")
+	if got := mirrorStagingPath("/whatever/path.json"); got != custom {
+		t.Errorf("override 后应为 %s，实际 %s", custom, got)
+	}
 }
 
 // 多次保存后中转文件始终跟主配置一致（防止第二次漏写）。
 func TestMirrorStaysInSyncAcrossSaves(t *testing.T) {
 	dir := t.TempDir()
+	SetConfigStagingPathForTest(filepath.Join(dir, "staging.json"))
+	defer SetConfigStagingPathForTest("")
 	runPath := filepath.Join(dir, "run.json")
 	modPath := filepath.Join(dir, "mod.json")
 	st, err := NewStoreWithMirror(runPath, modPath)
@@ -111,7 +126,7 @@ func TestMirrorStaysInSyncAcrossSaves(t *testing.T) {
 			t.Fatalf("第 %d 次保存失败: %v", i, err)
 		}
 		runRaw, _ := os.ReadFile(runPath)
-		staging, err := os.ReadFile(ConfigStagingPath)
+		staging, err := os.ReadFile(stagingPath())
 		if err != nil {
 			t.Fatalf("第 %d 次保存后中转文件读不到: %v", i, err)
 		}
