@@ -82,7 +82,11 @@ func Chat(ctx context.Context, acct *Account, p *Prepared, modelKey string, effo
 	reqCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 	defer cancel()
 
-	url := BuildURL(acct, ChatPath)
+	// 必须用 buildURL（带公共查询参数），不能用 BuildURL（只拼 origin+path）。
+	// 少了那些参数，豆包会把请求当成「普通页面访问」，返回一整个 SSR HTML 页面
+	// 而不是 SSE 事件流 —— 表现为 HTTP 200 但内容是一坨 HTML，
+	// 客户端解析时直接崩，看起来像「假成功」。
+	url := buildURL(acct, ChatPath, nil)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -104,6 +108,13 @@ func Chat(ctx context.Context, acct *Account, p *Prepared, modelKey string, effo
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || !strings.Contains(ct, "text/event-stream") {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
+		// 拿到 HTML 说明请求被当成「页面访问」处理了（缺公共查询参数、
+		// 或 Cookie 已失效被重定向到登录页）。必须明确报出来，
+		// 不能把 HTML 当正常响应透传给客户端 —— 那会让客户端解析崩溃，
+		// 而用户只看到「假成功」。
+		if strings.Contains(ct, "text/html") || strings.HasPrefix(strings.TrimSpace(string(raw)), "<!DOCTYPE") {
+			return nil, fmt.Errorf("豆包返回了网页而不是事件流（Cookie 可能已失效，或请求被当成页面访问）")
+		}
 		return nil, mapUpstreamError(resp.StatusCode, raw)
 	}
 	return resp.Body, nil
