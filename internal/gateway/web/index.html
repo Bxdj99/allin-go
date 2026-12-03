@@ -5477,7 +5477,7 @@ function renderCheckinAll(d) {
     if (res.message) extra = ' <span class="dim">' + esc(String(res.message).slice(0, 60)) + '</span>';
     if (res.credit) extra += ' <span class="dim">+' + fmtCredit(res.credit) + '</span>';
     html += '<div style="display:flex;justify-content:space-between;font-size:12px;padding:3px 0">' +
-      '<span>' + esc(r.provider || '') + ' · ' + esc(r.accountId || '') + '</span>' +
+      '<span>' + esc(r.provider || '') + ' · ' + esc(r.accountName || r.accountId || '') + '</span>' +
       '<span style="color:' + color + '">' + esc(o) + extra + '</span></div>';
   });
   box.innerHTML = html;
@@ -5523,7 +5523,7 @@ function renderCheckinStatus(d) {
         : (o === 'failed' || o === 'auth_required') ? '#f85149'
         : o ? '#d29922' : '#8b949e';
       html += '<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0 2px 10px">' +
-        '<span class="dim">' + esc(a.accountId) + (a.enabled ? '' : '（已停用）') + '</span>' +
+        '<span class="dim">' + esc(a.name || a.accountId) + (a.enabled ? '' : '（已停用）') + '</span>' +
         '<span style="color:' + color + '">' + (a.today ? esc(o || '未知') : '今日未签') +
           (a.credit ? ' +' + fmtCredit(a.credit) : '') + '</span>' +
       '</div>';

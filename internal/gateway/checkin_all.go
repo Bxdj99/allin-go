@@ -148,7 +148,10 @@ func (s *Server) handleCheckinStatus(w http.ResponseWriter, r *http.Request) {
 
 	type accRow struct {
 		AccountID string `json:"accountId"`
-		Enabled   bool   `json:"enabled"`
+		// Name 是账号的显示名（手机号/邮箱）。前端优先显示它，
+		// 没有才退回 accountId —— 否则一屏全是 wb-workbuddy-1335315 这种内部 id。
+		Name    string `json:"name,omitempty"`
+		Enabled bool   `json:"enabled"`
 		Date      string `json:"date,omitempty"`
 		Outcome   string `json:"outcome,omitempty"`
 		Credit    int    `json:"credit,omitempty"`
@@ -190,7 +193,7 @@ func (s *Server) handleCheckinStatus(w http.ResponseWriter, r *http.Request) {
 			if a == nil {
 				continue
 			}
-			ar := accRow{AccountID: a.ID, Enabled: a.IsEnabled(), Date: a.CheckinDate,
+			ar := accRow{AccountID: a.ID, Name: a.Name, Enabled: a.IsEnabled(), Date: a.CheckinDate,
 				Outcome: a.CheckinOutcome, Credit: a.CheckinCredit}
 			ar.Today = a.CheckinDate == today
 			ar.Done = ar.Today && doneOutcome(a.CheckinOutcome)
