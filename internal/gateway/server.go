@@ -681,59 +681,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 例外：Codex 走 Responses 协议、DeepSeekW / CatPaw / Wenxin / Antigravity
 	// 走各自私有协议，都已在上面提前 return，到不了这里。
 	{
-		if cfg.Server.HistoryCompressEnabled() {
-			opts := workbuddy.CompressOptions{
-				KeepRecentGroups: cfg.Server.CompressKeepRecentGroups(),
-				MinGroupChars:    2000,
-			}
-			if compressed, n := workbuddy.CompressHistoryWith(upstreamBody, opts); n > 0 {
-				beforeTok := EstimateBodyTokens(upstreamBody)
-				afterTok := EstimateBodyTokens(compressed)
-				// 压缩会改写中段内容 → 前缀失效 → 原本能命中的缓存全部按全价。
-				// 只有省得足够多才值得，否则宁可不压。
-				if ok, why := cachePrefixRewriteWorthwhile(beforeTok, afterTok, true); ok {
-					log.Printf("历史压缩：%d 组工具调用已摘要（%d → %d tokens，%s）",
-						n, beforeTok, afterTok, why)
-					logCachePrefixRisk("历史压缩", beforeTok, afterTok, why)
-					upstreamBody = compressed
-				} else {
-					log.Printf("历史压缩：跳过（%d → %d tokens，%s）",
-						beforeTok, afterTok, why)
-				}
-			}
-		}
-
-		// 上下文裁剪：先按默认阈值裁一次。
-		// 若上游仍嫌大（见下面的续写逻辑），会用更小预算重裁。
-		// 保留裁剪前快照，续写时从它出发，避免在已裁过的产物上二次裁导致越裁越碎。
-		preTrimBody = upstreamBody
-		// 裁剪预算可配：0 表示用默认阈值（95 万）。
-		// 用户嫌积分花得快时，把预算调低能立刻降低单次成本，
-		// 代价是被砍掉的历史模型就看不见了。
-		trimBudget = cfg.Server.TrimBudgetValue()
-		var tr *workbuddy.TrimResult
-		var terr error
-		if cfg.Server.TrimEnabledOn() {
-			// 字节闸始终生效：token 估算偏乐观时靠它兜底。
-			// 实测 Trae 上游 4.18MB 能过、6.29MB 必被 4026 掐断，
-			// 而 6.29MB 按 token 估算只有约 157 万，配 200 万预算时
-			// token 闸根本不会触发 —— 只有字节闸能拦住。
-			tr, terr = workbuddy.TrimToBodyBytes(upstreamBody, trimBudget, workbuddy.DefaultBodyByteCeiling)
-		}
-		if tr != nil && terr == nil {
-			if tr.Trimmed {
-				log.Printf("上下文裁剪：丢弃 %d 条历史，%d → %d tokens（%d → %d 字节，%s）",
-					tr.Dropped, tr.Before, tr.Estimated,
-					len(upstreamBody), len(tr.Body), kind)
-				// 裁掉中段历史同样会打乱前缀。裁剪是「必须做」的（不裁请求会失败），
-				// 所以这里不阻止，只提示代价。
-				logCachePrefixRisk("上下文裁剪", tr.Before, tr.Estimated, "超出预算，必须裁")
-				// 记账：用户问「积分为什么这么高」时，
-				// 「裁剪到底省了多少」是必须能回答的问题。
-				quality.RecordTrim(tr.Before, tr.Estimated)
-			}
-			upstreamBody = tr.Body
-		}
+		var preTrim []byte
+		var budget int
+		// 压缩 + 裁剪走统一入口（trim_apply.go），所有供应商共用同一套。
+		// 网页版私有协议四家与 DeepSeek 网页版在各自的 forward 里调同一个函数。
+		upstreamBody, preTrim, budget = applyContextTrim(&cfg.Server, upstreamBody, kind)
+		preTrimBody = preTrim
+		trimBudget = budget
 	}
 
 	// Codex 走 Responses 协议，请求体要从 chat 形态转过去

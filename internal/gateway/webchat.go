@@ -53,6 +53,14 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		upstreamBody = converted
 	}
 
+	// 历史压缩 + 上下文裁剪：网页版私有协议也走同一套（trim_apply.go）。
+	// 这几家原来完全不裁，长会话必然撞上游体积上限。
+	// 注意放在协议转换之后：转换会重排消息，先裁再转会白裁一遍。
+	wcfg := s.store.Snapshot()
+	if wcfg != nil {
+		upstreamBody, _, _ = applyContextTrim(&wcfg.Server, upstreamBody, kind)
+	}
+
 	tried := map[string]bool{}
 	var lastErr error
 	// 三家各有一条「调一次上游」的入口。与 forward 里 relayQoder / relayTrae 的位置对应，

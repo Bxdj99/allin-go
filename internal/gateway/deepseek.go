@@ -394,6 +394,12 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 	}
 	body = rewritten
 
+	// 历史压缩 + 上下文裁剪：网页版 DeepSeek 也走同一套（trim_apply.go）。
+	// 必须放在 Prepare 校验之前 —— 裁剪会丢历史，Prepare 是按最终形态校验的。
+	if dcfg := s.store.Snapshot(); dcfg != nil {
+		body, _, _ = applyContextTrim(&dcfg.Server, body, string(provider.KindDeepSeekW))
+	}
+
 	// 先做纯本地校验（模型、messages 结构、tools 形态），不合法立刻 400，
 	// 别白跑一次 PoW 和建会话。
 	if _, perr := deepseekweb.Prepare(body, "", nil); perr != nil {
