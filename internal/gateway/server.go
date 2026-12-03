@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1134,7 +1136,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// 结算要用的凭据与会话：账单接口按 session 查，
 				// 用账号 token 鉴权。这里存进 uc，relayTrae 里取。
 				uc.traeToken = acct.Access
-				uc.traeSession = trae.SessionOf(stepBody)
+				// session 由网关按对话指纹钉死（见下面的 X-Allin-Session），
+				// 这里直接用同一个值做结算键 —— 上游账单就是按它聚合的。
+				uc.traeSession = traeSessionID(sessKey)
+				if extraHeaders == nil {
+					extraHeaders = map[string]string{}
+				}
+				extraHeaders["X-Allin-Session"] = uc.traeSession
 			}
 			// WorkBuddy 国际站（www.workbuddy.ai）的通道校验比国内站严得多。
 			//
@@ -2355,4 +2363,19 @@ func wbSignatureScope(p *config.Provider, model, sessionFingerprint string) stri
 		return ""
 	}
 	return p.ID + "\x00" + model + "\x00" + sessionFingerprint
+}
+
+// traeSessionID 把网关的会话键转成 Trae 的 session_id。
+//
+// 为什么不能每轮新生成：上游按 session 聚合账单（settlement.go 靠它查用量），
+// session 每轮都变就永远查不到增量，结算等于没做。
+// 也不能直接用 sessKey 原值：它可能很长（provider.SessionKey 拼了供应商与指纹），
+// 上游限制 session_id 最长 128 字符。
+func traeSessionID(sessKey string) string {
+	if sessKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(sessKey))
+	// 取前 16 字节转 hex，32 字符，够唯一也远低于 128 上限。
+	return "allin-" + hex.EncodeToString(sum[:16])
 }

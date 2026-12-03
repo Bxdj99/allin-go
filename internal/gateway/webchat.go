@@ -17,17 +17,23 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"allin/internal/bridge"
 	"allin/internal/config"
 	"allin/internal/provider"
 	"allin/internal/provider/antigravity"
 	"allin/internal/provider/catpaw"
+	"allin/internal/provider/doubaowork"
 	"allin/internal/provider/wenxin"
 )
 
@@ -74,6 +80,8 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		run = runWenxin
 	case provider.KindAntigravity:
 		run = runAntigravity
+	case provider.KindDoubaoWork:
+		run = runDoubaoWork
 	default:
 		uc.fail(p.ID, realModel)
 		s.fail(w, http.StatusNotImplemented, "未知的网页版协议: "+kind)
@@ -258,4 +266,100 @@ func (g *streamGate) Write(p []byte) (int, error) {
 		g.flusher.Flush()
 	}
 	return n, err
+}
+
+// runDoubaoWork 跑一次豆包工作请求。
+//
+// 豆包的工作方式与其它网页版供应商不同：它没有「多轮会话 API」，
+// 每轮都要把整段对话压成一条 prompt 重新发。所以这里做的是：
+//  1. Prepare 把 OpenAI 请求体转成单条 prompt
+//  2. 发 /chat/completion，拿 patch 式 SSE
+//  3. 按客户端要的形式转出（流式逐帧 / 非流式聚合）
+func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body []byte, dst io.Writer, stream bool) error {
+	prepared, err := doubaowork.Prepare(body, model)
+	if err != nil {
+		return err
+	}
+
+	da := &doubaowork.Account{
+		Cookie: acct.Key(),
+		BotID:  acct.Domain, // 复用 Domain 字段存 botId，避免为单一供应商加字段
+	}
+
+	// 模型名带「供应商/」前缀时剥掉，剩下的当上游 model_key。
+	modelKey := model
+	if i := strings.LastIndex(modelKey, "/"); i >= 0 {
+		modelKey = modelKey[i+1:]
+	}
+
+	// 档位：prepared.Effort 是名字，要转成数字级别
+	level := effortLevelOf(prepared.Effort)
+
+	src, err := doubaowork.Chat(ctx, da, prepared, modelKey, level)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	ds := doubaowork.NewStream(src, prepared, model, dst)
+	if err := ds.Run(); err != nil {
+		return err
+	}
+
+	if stream {
+		return ds.Finish()
+	}
+
+	// 非流式：聚合一个完整 chat.completion
+	usage := ds.Usage()
+	normalized := doubaowork.NormalizeUsagePublic(usage)
+	return writeDoubaoCompletion(dst, model, ds.FullText(), normalized)
+}
+
+// effortLevelOf 把档位名转成豆包的数字级别（3=low … 8=auto）。
+func effortLevelOf(effort string) int {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low", "minimal":
+		return 3
+	case "medium":
+		return 4
+	case "high":
+		return 5
+	case "xhigh":
+		return 6
+	case "max":
+		return 7
+	}
+	return 8 // auto
+}
+
+// writeDoubaoCompletion 写一个非流式的 chat.completion 响应体。
+func writeDoubaoCompletion(dst io.Writer, model, text string, usage map[string]any) error {
+	resp := map[string]any{
+		"id":      "chatcmpl-" + strings.ReplaceAll(uuidish(), "-", "")[:24],
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   model,
+		"choices": []any{map[string]any{
+			"index":         0,
+			"message":       map[string]any{"role": "assistant", "content": text},
+			"finish_reason": "stop",
+		}},
+	}
+	if len(usage) > 0 {
+		resp["usage"] = usage
+	}
+	b, err := json.Marshal(resp)
+	if err != nil {
+		return err
+	}
+	_, err = dst.Write(b)
+	return err
+}
+
+// uuidish 生成一个随机标识（用于响应 id）。
+func uuidish() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }

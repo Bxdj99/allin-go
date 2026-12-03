@@ -106,8 +106,59 @@ prepare() {
 
     mkdir -p "$MODDATA" 2>/dev/null
     if [ -f "$MODDATA/config.json" ] && { [ ! -f "$RUNDATA/config.json" ] || [ "$MODDATA/config.json" -nt "$RUNDATA/config.json" ]; }; then
-        cp -f "$MODDATA/config.json" "$RUNDATA/config.json" 2>/dev/null
-        log "配置已同步到运行目录"
+        # 覆盖前先比一下「信息量」：权威盘明显更少就不覆盖。
+        #
+        # 为什么需要这道保险：文件修改时间只反映「谁最后写过」，
+        # 不反映内容新旧。guard.sh 每 10 分钟才回写权威盘，这 10 分钟窗口里
+        # 面板改了模型列表/账号，运行目录已经是最新的、但修改时间更早，
+        # 于是这里会拿落后的权威盘反向覆盖，用户看到「模型突然只剩两个」。
+        # 2026-12-03 实测踩到：Trae 重新登录同步到 94 个模型，
+        # 重启一次就退回 2 个默认占位值。
+        #
+        # 判据用「模型总数 + 账号总数」，两者任一明显变少都拒绝覆盖。
+        # 比数失败（缺 python3）就退回原行为，不阻塞启动。
+        _mod_counts=$(python3 -c '
+import json,sys
+try:
+    c=json.load(open(sys.argv[1]))
+    m=a=0
+    for p in c.get("providers") or []:
+        m+=len(p.get("models") or [])
+        a+=len(p.get("accounts") or [])
+    print(m,a)
+except Exception:
+    print("")
+' "$MODDATA/config.json" 2>/dev/null)
+        _run_counts=$(python3 -c '
+import json,sys
+try:
+    c=json.load(open(sys.argv[1]))
+    m=a=0
+    for p in c.get("providers") or []:
+        m+=len(p.get("models") or [])
+        a+=len(p.get("accounts") or [])
+    print(m,a)
+except Exception:
+    print("")
+' "$RUNDATA/config.json" 2>/dev/null)
+
+        _skip=0
+        if [ -n "$_mod_counts" ] && [ -n "$_run_counts" ]; then
+            _mod_models=$(echo "$_mod_counts" | cut -d' ' -f1)
+            _mod_accts=$(echo "$_mod_counts" | cut -d' ' -f2)
+            _run_models=$(echo "$_run_counts" | cut -d' ' -f1)
+            _run_accts=$(echo "$_run_counts" | cut -d' ' -f2)
+            if [ "$_mod_models" -lt "$_run_models" ] || [ "$_mod_accts" -lt "$_run_accts" ]; then
+                _skip=1
+                log "权威盘更少（模型 $_mod_models/$_run_models 账号 $_mod_accts/$_run_accts），拒绝覆盖，反向回写"
+                cp -f "$RUNDATA/config.json" "$MODDATA/config.json" 2>/dev/null
+            fi
+        fi
+
+        if [ "$_skip" = "0" ]; then
+            cp -f "$MODDATA/config.json" "$RUNDATA/config.json" 2>/dev/null
+            log "配置已同步到运行目录"
+        fi
     fi
     # 运行目录里没有哨兵（首次升级 / 被清掉）但模块目录有 → 补回去
     if [ ! -f "$SCHED_STATE" ] && [ -f "$MODDATA/schedule.state" ]; then

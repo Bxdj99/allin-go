@@ -55,7 +55,7 @@ func main() {
 	dns := netfix.Setup()
 	log.Printf("DNS 服务器: %v", dns)
 
-	store, err := config.NewStore(*cfgPath)
+	store, err := config.NewStoreWithMirror(*cfgPath, mirrorConfigPath(*cfgPath))
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}
@@ -192,4 +192,30 @@ func defaultConfigPath() string {
 		return "config.json"
 	}
 	return filepath.Join(wd, "config.json")
+}
+
+// mirrorConfigPath 推导「影子配置路径」。
+//
+// 模块化部署下配置有两份：
+//
+//	运行目录 /data/local/tmp/allin-run/data/config.json  ← 网关读写
+//	模块目录 /data/adb/modules/allin/data/config.json   ← 权威盘，重启时覆盖运行目录
+//
+// 以前只有 guard.sh 每 10 分钟回写一次，这 10 分钟窗口里重启就会回退
+// （2026-12-03 实测：Trae 同步到 94 个模型，重启后只剩 2 个默认值）。
+//
+// 这里按运行目录的固定结构反推权威盘路径；结构不匹配就返回空，
+// 退化成单文件行为 —— 绝不因为推导失败让网关起不来。
+func mirrorConfigPath(runPath string) string {
+	// 只处理标准的 /data/local/tmp/allin-run/data/config.json 形态。
+	const runDir = "/data/local/tmp/allin-run/data/"
+	const modDir = "/data/adb/modules/allin/data/"
+	abs, err := filepath.Abs(runPath)
+	if err != nil {
+		return ""
+	}
+	if !strings.HasPrefix(abs, runDir) {
+		return ""
+	}
+	return modDir + strings.TrimPrefix(abs, runDir)
 }

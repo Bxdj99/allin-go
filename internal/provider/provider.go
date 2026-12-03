@@ -50,6 +50,9 @@ const (
 	KindMiniMax   = "minimax"
 	// KindZCode 是智谱 ZCode（zcode.z.ai）。
 	KindZCode = "zcode"
+	// KindDoubaoWork 是豆包工作（www.doubao.com）。
+	// 走「整段对话压成一条 prompt」的网页协议，不是 OpenAI 兼容。
+	KindDoubaoWork = "doubao-work"
 	// 下面三家是「网页版私有协议」：请求拼装与响应翻译都在各自包里完成，
 	// 不走 BuildRequest 那套透传（详见 gateway.forwardWebChat）。
 	KindCatPaw      = "catpaw"      // 美团妙手（ai.catpaw.meituan.com）
@@ -408,6 +411,13 @@ func BuildRequest(kind, baseURL, apiPath, key string, acct *config.Account, body
 		// 这里把「客户端发来的标准 OpenAI 请求体」翻译成上游要的形状；
 		// model 已经由网关改写进 body，所以不用额外传。
 		opts := trae.Options{Function: headerOf(extra, "X-Allin-Function")}
+		// 会话 id：网关按对话指纹钉死，这样同一段对话每轮都用同一个 session。
+		// 两个用途：
+		//   ① 上游按 session 复用上下文，换 session 等于每轮从零开始
+		//   ② 会话账单结算要按 session 查（settlement.go），session 每轮都变就查不到
+		if sid := headerOf(extra, "X-Allin-Session"); sid != "" {
+			opts.SessionID = sid
+		}
 		// model_name 是 Trae 的「模型变体名」，形如 qwen3.8-flash__dev。
 		//
 		// 实测：同一 token、同一指纹，带 model_name → 200 正常出流；
@@ -601,6 +611,8 @@ func DefaultBaseURL(kind string) string {
 		return "https://copilot.tencent.com/v1"
 	case KindTrae:
 		return "https://trae-api-cn.mchost.guru"
+	case KindDoubaoWork:
+		return "https://www.doubao.com"
 	case KindCopilot:
 		return "https://api.githubcopilot.com"
 	case KindCodex:

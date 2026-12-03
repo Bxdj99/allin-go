@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -509,12 +510,38 @@ type Config struct {
 type Store struct {
 	mu   sync.RWMutex
 	path string
-	cfg  *Config
+	// mirror 是「影子配置路径」：每次保存时同步再写一份到这里。
+	//
+	// 为什么需要：模块化部署下配置有两份 ——
+	//   运行目录 /data/local/tmp/allin-run/data/config.json（网关读写的就是它）
+	//   模块目录 /data/adb/modules/allin/data/config.json（权威盘，重启时覆盖运行目录）
+	// 以前只有 guard.sh 每 10 分钟把运行目录回写到权威盘。
+	// 于是在这 10 分钟窗口里重启网关，service.sh 会拿「还没更新」的权威盘
+	// 反向覆盖运行目录 —— 面板上刚改的模型列表、账号、开关全部回退。
+	// 2026-12-03 实测踩到：Trae 重新登录后同步到 94 个模型，
+	// 重启一次就只剩 2 个默认占位值。
+	//
+	// 现在面板每次保存都同时写两份，两边永远一致，反向覆盖也就无从发生。
+	// 空表示没有影子路径（普通单文件部署）。
+	mirror string
+	cfg    *Config
 }
 
 // NewStore 打开（必要时创建）配置文件。
 func NewStore(path string) (*Store, error) {
 	s := &Store{path: path}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// NewStoreWithMirror 打开配置文件，并指定一个「影子路径」。
+//
+// 每次 Save 都会同步写一份到 mirror，保证两份永远一致。
+// mirror 为空时等价于 NewStore。
+func NewStoreWithMirror(path, mirror string) (*Store, error) {
+	s := &Store{path: path, mirror: mirror}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -650,9 +677,28 @@ func (s *Store) saveLocked() error {
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
 	}
+	// 同步写影子路径：失败不阻塞主保存（主文件已经落盘），
+	// 但要留痕 —— 两份不一致时，下一次重启就会回退，属于必须能排查的问题。
+	if s.mirror != "" && s.mirror != s.path {
+		if err := writeFileAtomic(s.mirror, raw, 0o600); err != nil {
+			log.Printf("影子配置写入失败（%s）: %v；权威盘可能落后，下次重启会回退", s.mirror, err)
+		}
+	}
 	// 哨兵文件不是主配置，写失败不能影响保存结果（旧版脚本还能靠回退跑）。
 	_ = s.writeScheduleStateLocked()
 	return nil
+}
+
+// writeFileAtomic 原子写一个文件（先写 .tmp 再 rename），必要时建父目录。
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // ScheduleStateName 是自动任务哨兵文件名，与 config.json 同目录。
