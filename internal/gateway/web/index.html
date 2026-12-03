@@ -172,6 +172,10 @@
   /* ==================== 供应商卡片 ==================== */
   /* 供应商分组做成 details 时，summary 去掉默认三角、保持原来的卡片头样式 */
   /* 「账号（按供应商分组）」这张卡的折叠样式 */
+  /* 通用：任何 details 的 summary 都去掉默认三角（我们用自己的提示文字） */
+  details > summary::-webkit-details-marker { display:none; }
+  details > summary { user-select:none; }
+
   details.foldcard2 > summary::-webkit-details-marker { display:none; }
   details.foldcard2 > summary { padding:2px 0; user-select:none; }
   details.foldcard2[open] > summary { border-bottom:1px solid var(--line); padding-bottom:10px; }
@@ -677,8 +681,11 @@
     </div>
     <div class="flow" id="flowBox"></div>
   </div>
-<div style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(127,127,127,.22)">
-    <div style="font-weight:600;margin-bottom:8px;font-size:14px">手动添加 / 覆盖单个账号</div>
+<details style="margin-top:16px;padding-top:14px;border-top:1px solid rgba(127,127,127,.22)">
+    <summary style="cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px">
+      手动添加 / 覆盖单个账号
+      <span class="dim" style="font-size:11px;font-weight:400;margin-left:auto">点开展开</span>
+    </summary>
     <div class="field">
       <label>所属供应商</label>
       <select id="fAprov"></select>
@@ -714,7 +721,7 @@
     <div class="btnrow">
       <button class="btn primary" id="btnAccountSave">保存账号</button>
     </div>
-  </div>
+  </details>
 <div style="font-weight:600;margin-bottom:8px;font-size:14px">或者：粘贴 Token / Cookie 直接建账号</div>
     <div class="dim" style="font-size:12px;margin-bottom:10px">
       小浣熊网页版已登录时，浏览器里就有可用的凭据，贴进来即可，不必再走授权流程。
