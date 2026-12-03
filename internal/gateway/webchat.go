@@ -282,8 +282,10 @@ func runDoubaoWork(ctx context.Context, acct *config.Account, model string, body
 	}
 
 	da := &doubaowork.Account{
-		Cookie: acct.Key(),
-		BotID:  acct.Domain, // 复用 Domain 字段存 botId，避免为单一供应商加字段
+		Cookie:        acct.Key(),
+		BotID:         acct.Domain, // Domain 存的就是 botId（登录时写入）
+		Country:       acct.UID,    // 占位，下面用 Realm 覆盖
+		CampaignGroup: acct.Realm,
 	}
 
 	// 模型名带「供应商/」前缀时剥掉，剩下的当上游 model_key。

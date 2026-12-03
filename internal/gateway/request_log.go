@@ -142,15 +142,15 @@ func (s *Server) handleRequestLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"limit":   limit,
-		"count":   len(rows),
-		"rows":    rows,
-		"sumEst":  round4(sumEst),
-		"sumIn":   sumIn,
-		"sumOut":  sumOut,
+		"ok":       true,
+		"limit":    limit,
+		"count":    len(rows),
+		"rows":     rows,
+		"sumEst":   round4(sumEst),
+		"sumIn":    sumIn,
+		"sumOut":   sumOut,
 		"capacity": requestLogCap,
-		"hint":    "estCredit 是按 token 估算的积分消耗（上游不返回 credit 字段）；余额变化以积分快照为准",
+		"hint":     "estCredit 是按 token 估算的积分消耗（上游不返回 credit 字段）；余额变化以积分快照为准",
 	})
 }
 

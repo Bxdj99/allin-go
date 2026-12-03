@@ -168,11 +168,11 @@ func (s *Server) handleCheckinStatus(w http.ResponseWriter, r *http.Request) {
 		// 没有才退回 accountId —— 否则一屏全是 wb-workbuddy-1335315 这种内部 id。
 		Name    string `json:"name,omitempty"`
 		Enabled bool   `json:"enabled"`
-		Date      string `json:"date,omitempty"`
-		Outcome   string `json:"outcome,omitempty"`
-		Credit    int    `json:"credit,omitempty"`
-		Today     bool   `json:"today"`
-		Done      bool   `json:"done"`
+		Date    string `json:"date,omitempty"`
+		Outcome string `json:"outcome,omitempty"`
+		Credit  int    `json:"credit,omitempty"`
+		Today   bool   `json:"today"`
+		Done    bool   `json:"done"`
 	}
 	type provRow struct {
 		Provider   string   `json:"provider"`

@@ -13,8 +13,8 @@ func TestSettlementFirstTurn(t *testing.T) {
 	defer turn.Close()
 
 	usage := map[string]any{
-		"prompt_tokens":     int64(100),
-		"completion_tokens": int64(20),
+		"prompt_tokens":        int64(100),
+		"completion_tokens":    int64(20),
 		"magpie_cache_unknown": true,
 	}
 	out := turn.Finish(usage, func() *Reading {

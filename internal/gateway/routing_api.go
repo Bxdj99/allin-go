@@ -17,12 +17,12 @@ import (
 // 这个取舍必须让用户自己看见并选择，不能藏在配置里。
 
 type routingRule struct {
-	Key     string `json:"key"`
-	Name    string `json:"name"`
-	Desc    string `json:"desc"`
-	Pros    string `json:"pros"`
-	Cons    string `json:"cons"`
-	Risk    string `json:"risk"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	Desc string `json:"desc"`
+	Pros string `json:"pros"`
+	Cons string `json:"cons"`
+	Risk string `json:"risk"`
 }
 
 // routingRules 是四种策略的说明（+ 优先账号）。
@@ -122,13 +122,13 @@ func (s *Server) handleRoutingRules(w http.ResponseWriter, r *http.Request) {
 			accs = append(accs, b)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":            true,
-			"provider":      pid,
-			"routeMode":     prov.RouteModeOrDefault(),
-			"preferred":     prov.PreferredAccountID,
-			"accounts":      accs,
-			"rules":         routingRules(),
-			"note":          "选号规则直接决定积分消耗：换号会让上游前缀缓存失效，整段输入从约 10% 计价变全价。",
+			"ok":        true,
+			"provider":  pid,
+			"routeMode": prov.RouteModeOrDefault(),
+			"preferred": prov.PreferredAccountID,
+			"accounts":  accs,
+			"rules":     routingRules(),
+			"note":      "选号规则直接决定积分消耗：换号会让上游前缀缓存失效，整段输入从约 10% 计价变全价。",
 		})
 
 	case http.MethodPost:

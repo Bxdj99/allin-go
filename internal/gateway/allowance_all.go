@@ -29,20 +29,20 @@ const allowanceAllAccountTimeout = 25 * time.Second
 
 // allowanceRow 是面板要的一行（一个账号）。
 type allowanceRow struct {
-	Provider            string                    `json:"provider"`
-	ProviderName        string                    `json:"providerName,omitempty"`
-	AccountID           string                    `json:"accountId"`
-	Name                string                    `json:"name,omitempty"`
-	Ok                  bool                      `json:"ok"`
-	Error               string                    `json:"error,omitempty"`
-	Unit                string                    `json:"unit,omitempty"`
-	Remaining           *float64                  `json:"remaining,omitempty"`
-	PercentRemaining    *float64                  `json:"percentRemaining,omitempty"`
+	Provider            string                     `json:"provider"`
+	ProviderName        string                     `json:"providerName,omitempty"`
+	AccountID           string                     `json:"accountId"`
+	Name                string                     `json:"name,omitempty"`
+	Ok                  bool                       `json:"ok"`
+	Error               string                     `json:"error,omitempty"`
+	Unit                string                     `json:"unit,omitempty"`
+	Remaining           *float64                   `json:"remaining,omitempty"`
+	PercentRemaining    *float64                   `json:"percentRemaining,omitempty"`
 	Windows             []provider.AllowanceWindow `json:"windows,omitempty"`
-	ModelPools          []provider.AllowancePool  `json:"modelPools,omitempty"`
-	DailyGrantRemaining *float64                  `json:"dailyGrantRemaining,omitempty"`
-	ObservedAt          int64                     `json:"observedAt,omitempty"`
-	Note                string                    `json:"note,omitempty"`
+	ModelPools          []provider.AllowancePool   `json:"modelPools,omitempty"`
+	DailyGrantRemaining *float64                   `json:"dailyGrantRemaining,omitempty"`
+	ObservedAt          int64                      `json:"observedAt,omitempty"`
+	Note                string                     `json:"note,omitempty"`
 }
 
 // allowanceProviderGroup 按供应商分组，方便面板折叠展示。

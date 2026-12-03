@@ -26,8 +26,8 @@ const (
 
 // accUsageSnapshot 是落盘格式。
 type accUsageSnapshot struct {
-	SavedAt int64              `json:"savedAt"`
-	Rows    []accountUsageRow  `json:"rows"`
+	SavedAt int64             `json:"savedAt"`
+	Rows    []accountUsageRow `json:"rows"`
 }
 
 var (

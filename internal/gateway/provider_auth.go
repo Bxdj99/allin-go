@@ -1553,8 +1553,18 @@ func (s *Server) saveDoubaoWorkAccount(info *doubaowork.LoginInfo) error {
 	target.UID = info.UID
 	target.Type = "cookie"
 	target.Enabled = boolPtrAuth(true)
+	// Domain 存 botId —— 这是聊天必须的（请求体里的 client_meta.bot_id）。
+	// 之前误存成 "campaign:<group>"，导致聊天时 botId 变成 "campaign:" 这种
+	// 非法值，豆包把请求当页面访问，返回 SSR HTML。
+	// campaignGroup 另存 Realm，签到用。
+	if info.BotID != "" {
+		target.Domain = info.BotID
+	}
 	if info.CampaignGroup != "" {
-		target.Domain = "campaign:" + info.CampaignGroup
+		target.Realm = info.CampaignGroup
+	}
+	if info.Country != "" && target.Realm == "" {
+		target.Realm = info.Country
 	}
 	target.AddedAt = time.Now().UnixMilli()
 	return s.store.Save(cfg)
@@ -1582,8 +1592,11 @@ func doubaoWorkDone(info *doubaowork.LoginInfo) *authDone {
 		Enabled: boolPtrAuth(true),
 		AddedAt: time.Now().UnixMilli(),
 	}
+	if info.BotID != "" {
+		acc.Domain = info.BotID
+	}
 	if info.CampaignGroup != "" {
-		acc.Domain = "campaign:" + info.CampaignGroup
+		acc.Realm = info.CampaignGroup
 	}
 	return &authDone{acc: acc, name: info.Name}
 }

@@ -22,6 +22,9 @@ type Account struct {
 	BotID string
 	// Country 是账号国家（登录时从 launch 拿），空则不带 region 参数。
 	Country string
+	// CampaignGroup 是签到活动的分组码（登录时从 launch 的
+	// ug_campaign_info.campaign_group_code 拿）。空表示没有签到活动。
+	CampaignGroup string
 	// BaseURL 覆盖默认站点（测试用）。
 	BaseURL string
 }

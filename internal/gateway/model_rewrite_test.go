@@ -62,7 +62,9 @@ func TestRewriteModelKeepsTrim(t *testing.T) {
 	declared := map[string]bool{}
 	for _, raw := range outMsgs {
 		var x struct {
-			ToolCalls []struct{ ID string `json:"id"` } `json:"tool_calls"`
+			ToolCalls []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
 		}
 		json.Unmarshal(raw, &x)
 		for _, c := range x.ToolCalls {

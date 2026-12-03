@@ -83,16 +83,16 @@ func (b *ttftBuffer) Recent(n int) []ttftSample {
 
 // TTFTSummary 是给面板看的一组统计量。
 type TTFTSummary struct {
-	Count      int     `json:"count"`      // 样本数
-	P50Ms      int64   `json:"p50Ms"`      // 中位数
-	P90Ms      int64   `json:"p90Ms"`      // P90
-	MaxMs      int64   `json:"maxMs"`      // 最大
-	AvgMs      int64   `json:"avgMs"`      // 平均
-	AvgUpMs    int64   `json:"avgUpstreamMs"` // 上游平均
-	AvgOverMs  int64   `json:"avgOverheadMs"` // 网关自身上平均
-	Retried    int     `json:"retried"`    // 发生过换号的次数
-	SlowCount  int     `json:"slowCount"`  // 超过 3 秒的次数
-	Samples    []ttftSample `json:"samples"` // 明细，供图表
+	Count     int          `json:"count"`         // 样本数
+	P50Ms     int64        `json:"p50Ms"`         // 中位数
+	P90Ms     int64        `json:"p90Ms"`         // P90
+	MaxMs     int64        `json:"maxMs"`         // 最大
+	AvgMs     int64        `json:"avgMs"`         // 平均
+	AvgUpMs   int64        `json:"avgUpstreamMs"` // 上游平均
+	AvgOverMs int64        `json:"avgOverheadMs"` // 网关自身上平均
+	Retried   int          `json:"retried"`       // 发生过换号的次数
+	SlowCount int          `json:"slowCount"`     // 超过 3 秒的次数
+	Samples   []ttftSample `json:"samples"`       // 明细，供图表
 }
 
 // Summary 汇总最近 n 条采样。

@@ -87,17 +87,17 @@ func FetchModels(ctx context.Context, acc *Account) ([]ModelEntry, error) {
 // batchDetail 调用批量查询端点。
 func batchDetail(ctx context.Context, acc *Account) ([]ModelEntry, error) {
 	body := map[string]any{
-		"functions":     modelQueryFunctions,
-		"agent_type":    "",
+		"functions":  modelQueryFunctions,
+		"agent_type": "",
 		"current_config_info": map[string]any{
-			"config_name":      "",
-			"is_custom_model":  false,
+			"config_name":     "",
+			"is_custom_model": false,
 		},
-		"mode_type":               0,
-		"access_type":             0,
-		"ab_force_vids":           "",
+		"mode_type":                 0,
+		"access_type":               0,
+		"ab_force_vids":             "",
 		"ab_autotest_advanced_mode": 0,
-		"show_custom_model":       true,
+		"show_custom_model":         true,
 	}
 	raw, err := modelRequest(ctx, acc, "/api/ide/v1/batch_get_detail_param", body)
 	if err != nil {
@@ -109,13 +109,13 @@ func batchDetail(ctx context.Context, acc *Account) ([]ModelEntry, error) {
 // perFunction 按单个 function 查询。
 func perFunction(ctx context.Context, acc *Account, fn string) ([]ModelEntry, error) {
 	body := map[string]any{
-		"function":             fn,
-		"config_names":         nil,
-		"need_prompt":          false,
-		"current_config_info":  nil,
-		"poly_prompt":          true,
-		"mode_type":            nil,
-		"agent_type":           nil,
+		"function":            fn,
+		"config_names":        nil,
+		"need_prompt":         false,
+		"current_config_info": nil,
+		"poly_prompt":         true,
+		"mode_type":           nil,
+		"agent_type":          nil,
 	}
 	raw, err := modelRequest(ctx, acc, "/api/ide/v1/get_detail_param", body)
 	if err != nil {

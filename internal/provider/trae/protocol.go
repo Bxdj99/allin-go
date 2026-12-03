@@ -875,9 +875,9 @@ var xmlMarkers = map[string]struct{}{
 	"<antml:invoke":         {},
 	"<function=":            {},
 	"<｜DSML｜function_calls": {},
-	"<|DSML|function_calls":  {},
+	"<|DSML|function_calls": {},
 	"<｜DSML｜invoke":         {},
-	"<|DSML|invoke":          {},
+	"<|DSML|invoke":         {},
 }
 
 // closers 是工具块收尾标记（出现在正文位置时原样当正文吐出）。

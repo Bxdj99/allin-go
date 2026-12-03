@@ -127,11 +127,11 @@ func (s *Server) handlePortSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"from":       old,
-		"to":         target,
-		"endpoint":   endpointFromHost(cfg.Server.Host, target),
-		"restart":    true,
-		"message":    "端口已写入配置，" + itoaPort(target) + " 要重启网关后才生效。重启后客户端地址改为新端口。",
+		"ok":       true,
+		"from":     old,
+		"to":       target,
+		"endpoint": endpointFromHost(cfg.Server.Host, target),
+		"restart":  true,
+		"message":  "端口已写入配置，" + itoaPort(target) + " 要重启网关后才生效。重启后客户端地址改为新端口。",
 	})
 }

@@ -23,9 +23,9 @@ func (s *Server) handleCatalogDiagnose(w http.ResponseWriter, r *http.Request) {
 	only := strings.TrimSpace(r.URL.Query().Get("accountId"))
 
 	type accTarget struct {
-		label     string
+		label      string
 		providerID string
-		acc       workbuddy.Account
+		acc        workbuddy.Account
 	}
 	var targets []accTarget
 	for _, p := range cfg.Providers {

@@ -117,11 +117,11 @@ func (s *Server) handleTraePoll(w http.ResponseWriter, r *http.Request) {
 		name = acc.UID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"status":  "done",
-		"account": name,
+		"ok":       true,
+		"status":   "done",
+		"account":  name,
 		"provider": "trae-cn",
-		"hint":    "已写入配置，模型名可用 trae-cn/<模型>",
+		"hint":     "已写入配置，模型名可用 trae-cn/<模型>",
 	})
 }
 

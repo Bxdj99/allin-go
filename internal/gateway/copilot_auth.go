@@ -41,14 +41,14 @@ func (s *Server) handleCopilotStart(w http.ResponseWriter, r *http.Request) {
 	copilotFlowsMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":              true,
-		"flowId":          key,
-		"userCode":        flow.UserCode,
-		"verificationUri": flow.VerificationURI,
-		"intervalMs":      flow.IntervalMs,
+		"ok":                      true,
+		"flowId":                  key,
+		"userCode":                flow.UserCode,
+		"verificationUri":         flow.VerificationURI,
+		"intervalMs":              flow.IntervalMs,
 		"verificationUriComplete": flow.VerificationURIComplete,
-		"expiresInSec":    flow.ExpiresIn,
-		"hint":            "浏览器打开 verificationUri，输入 userCode 完成授权，然后轮询 poll",
+		"expiresInSec":            flow.ExpiresIn,
+		"hint":                    "浏览器打开 verificationUri，输入 userCode 完成授权，然后轮询 poll",
 	})
 }
 

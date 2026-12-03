@@ -189,8 +189,8 @@ func TestPickAllCoolingReturnsEarliest(t *testing.T) {
 	p := NewPool()
 	pr := prov(pid, acct("a"), acct("b"))
 
-	p.Fail(pid, "a", 500, "boom")   // 1 分钟
-	p.Fail(pid, "b", 429, "limit")  // 2 分钟
+	p.Fail(pid, "a", 500, "boom")  // 1 分钟
+	p.Fail(pid, "b", 429, "limit") // 2 分钟
 
 	a := p.Pick(pr, nil)
 	if a == nil {

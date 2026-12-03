@@ -133,15 +133,17 @@ func Checkin(ctx context.Context, acct *Account) CheckinResult {
 //
 // 上游把它存在账号的 campaignGroup 字段里（登录时从 /alice/user/launch 拿），
 // 我们复用 BotID 字段存，格式是 "campaign:<code>"。
+// campaignGroupOf 取账号的 campaign group code。
+//
+// 注意：Account.BotID 存的是 botId（聊天用），campaignGroup 存在
+// config.Account.Realm 里，由调用方通过 Account.Country 之外的字段传入 ——
+// 这里约定用 Country 之外的独立入口，见调用方。
 func campaignGroupOf(acct *Account) string {
 	if acct == nil {
 		return CampaignScene
 	}
-	raw := strings.TrimSpace(acct.BotID)
-	if strings.HasPrefix(raw, "campaign:") {
-		if v := strings.TrimPrefix(raw, "campaign:"); v != "" {
-			return v
-		}
+	if v := strings.TrimSpace(acct.CampaignGroup); v != "" {
+		return v
 	}
 	return CampaignScene
 }

@@ -28,10 +28,10 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	sum := s.ttft.Summary(limit)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"enabled": enabled,
+		"ok":       true,
+		"enabled":  enabled,
 		"capacity": ttftCapacity,
-		"summary": sum,
+		"summary":  sum,
 	})
 }
 

@@ -28,9 +28,9 @@ func (s *Server) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodGet {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":        true,
-			"privacy":   cur,
-			"defaults":  def,
+			"ok":         true,
+			"privacy":    cur,
+			"defaults":   def,
 			"configured": len(cfg.Privacy) > 0,
 			"note": "只脱敏落盘与面板展示的副本；发往上游的请求体不改。" +
 				"不填任何字段即为默认值（API Key / 邮箱 / 手机号 默认打码）",

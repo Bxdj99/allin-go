@@ -944,7 +944,7 @@ func checkinDoubaoWork(ctx context.Context, acc *AllowanceAccount, ev *CheckinEv
 	if cookie == "" {
 		cookie = acc.Token
 	}
-	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain}
+	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain, CampaignGroup: acc.Realm}
 
 	ev.QueryStatus()
 	res := doubaowork.Checkin(ctx, da)
@@ -988,7 +988,7 @@ func doubaoWorkCheckinStatus(ctx context.Context, acc *AllowanceAccount) (*Check
 	if cookie == "" {
 		cookie = acc.Token
 	}
-	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain}
+	da := &doubaowork.Account{Cookie: cookie, BotID: acc.Domain, CampaignGroup: acc.Realm}
 	st, err := doubaowork.QueryCheckinStatus(ctx, da)
 	if err != nil {
 		return &CheckinResult{Outcome: CheckinUnknown, Message: err.Error()}, nil

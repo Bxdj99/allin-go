@@ -228,7 +228,7 @@ func (s *Server) syncProviderModels(ctx context.Context, p *config.Provider) ([]
 				continue
 			}
 			ms, err := doubaowork.FetchModels(ctx, &doubaowork.Account{
-				Cookie: a.Access, BotID: a.Domain, Country: a.Realm,
+				Cookie: a.Access, BotID: a.Domain, CampaignGroup: a.Realm,
 			})
 			if err != nil {
 				lastErr = err

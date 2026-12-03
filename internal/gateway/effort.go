@@ -218,7 +218,6 @@ func applyEffortToBody(body []byte, effort string, upstreamIsAnthropic bool) ([]
 // ensure prompt 包被引用（handlePrompt 在另一个文件里用）
 var _ = prompt.ModeInject
 
-
 // stripEffort 从请求体里删掉思考档位（reasoning_effort 与 reasoning.effort）。
 //
 // 用于「降级换模型」：原模型的档位不一定被新模型支持，上游会直接报

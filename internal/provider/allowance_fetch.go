@@ -824,8 +824,7 @@ func fetchAllowanceDoubaoWork(ctx context.Context, acc *AllowanceAccount, now in
 		cookie = acc.Token
 	}
 	da := &doubaowork.Account{
-		Cookie: cookie,
-		BotID:  acc.Domain,
+		Cookie: cookie, BotID: acc.Domain, CampaignGroup: acc.Realm,
 	}
 	res, err := doubaowork.FetchAllowance(ctx, da)
 	if err != nil {

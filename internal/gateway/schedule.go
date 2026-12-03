@@ -19,21 +19,21 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"autoCheckin":    cfg.Schedule.AutoCheckinEnabled(),
-			"checkinHours":   cfg.Schedule.Hours(),
+			"ok":                 true,
+			"autoCheckin":        cfg.Schedule.AutoCheckinEnabled(),
+			"checkinHours":       cfg.Schedule.Hours(),
 			"checkinIntervalMin": cfg.Schedule.CheckinIntervalValue(),
-			"keepaliveHours": cfg.Schedule.KeepaliveHoursValue(),
-			"hint":           "自动跑 WorkBuddy 全套任务（签到/连登/出行/抽奖），改完即时生效",
+			"keepaliveHours":     cfg.Schedule.KeepaliveHoursValue(),
+			"hint":               "自动跑 WorkBuddy 全套任务（签到/连登/出行/抽奖），改完即时生效",
 		})
 		return
 
 	case http.MethodPost:
 		var body struct {
-			AutoCheckin    *bool `json:"autoCheckin"`
-			CheckinHours   []int `json:"checkinHours"`
-			CheckinIntervalMin *int `json:"checkinIntervalMin"`
-			KeepaliveHours []int `json:"keepaliveHours"`
+			AutoCheckin        *bool `json:"autoCheckin"`
+			CheckinHours       []int `json:"checkinHours"`
+			CheckinIntervalMin *int  `json:"checkinIntervalMin"`
+			KeepaliveHours     []int `json:"keepaliveHours"`
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "JSON 解析失败: " + err.Error()})
@@ -98,12 +98,12 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":             true,
-			"autoCheckin":    next.AutoCheckinEnabled(),
-			"checkinHours":   next.Hours(),
-			"keepaliveHours": next.KeepaliveHoursValue(),
+			"ok":                 true,
+			"autoCheckin":        next.AutoCheckinEnabled(),
+			"checkinHours":       next.Hours(),
+			"keepaliveHours":     next.KeepaliveHoursValue(),
 			"checkinIntervalMin": next.CheckinIntervalValue(),
-			"message":        "已保存，30 秒内生效",
+			"message":            "已保存，30 秒内生效",
 		})
 		return
 	}

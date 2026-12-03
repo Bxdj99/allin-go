@@ -10,8 +10,9 @@ import (
 )
 
 // 上游有两种「10001 今天已签到」：
-//   1. 真的签过了     → heatmap 当天 score > 0
-//   2. 状态位被占但没签 → heatmap 当天 score == 0
+//  1. 真的签过了     → heatmap 当天 score > 0
+//  2. 状态位被占但没签 → heatmap 当天 score == 0
+//
 // 后者以前被判成 already 写进 checkinDate，面板显示「今日已签」但积分没到账，
 // 而且当天不再重试。这里锁住区分逻辑。
 func TestDoCheckinStaleFlag(t *testing.T) {

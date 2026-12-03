@@ -7,19 +7,22 @@ import (
 
 // campaignGroupOf：从 BotID 里取 group，没有就退回默认场景
 func TestCampaignGroupOf(t *testing.T) {
+	// 注意：campaignGroup 现在存在 Account.CampaignGroup（登录时从
+	// launch 的 ug_campaign_info.campaign_group_code 拿），
+	// BotID 专门存 botId（聊天用）。之前混用一个字段，导致
+	// 聊天时 botId 变成 "campaign:" 这种非法值，豆包返回 SSR HTML。
 	cases := []struct {
-		bot  string
-		want string
+		group string
+		want  string
 	}{
 		{"", CampaignScene},
-		{"campaign:my_group", "my_group"},
-		{"campaign:", CampaignScene},
-		{"别的值", CampaignScene},
+		{"my_group", "my_group"},
+		{"pc_incentive_task_mvp_v3", "pc_incentive_task_mvp_v3"},
 	}
 	for _, c := range cases {
-		acct := &Account{BotID: c.bot}
+		acct := &Account{CampaignGroup: c.group}
 		if got := campaignGroupOf(acct); got != c.want {
-			t.Errorf("BotID=%q → %q，期望 %q", c.bot, got, c.want)
+			t.Errorf("CampaignGroup=%q → %q，期望 %q", c.group, got, c.want)
 		}
 	}
 	// nil 账号

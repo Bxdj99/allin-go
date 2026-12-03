@@ -89,12 +89,12 @@ func (s *Server) handleAccountsExport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"version":    1,
-		"exportedAt": time.Now().Unix(),
-		"accounts":   rows,
+		"ok":           true,
+		"version":      1,
+		"exportedAt":   time.Now().Unix(),
+		"accounts":     rows,
 		"providerKeys": keys,
-		"note":       "文件包含凭据，不要外传",
+		"note":         "文件包含凭据，不要外传",
 	})
 }
 
@@ -112,27 +112,27 @@ func (s *Server) handleAccountsImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Mode          string `json:"mode"`
-		Accounts      []struct {
-			ProviderID string `json:"providerId"`
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			Type       string `json:"type"`
+		Mode     string `json:"mode"`
+		Accounts []struct {
+			ProviderID  string `json:"providerId"`
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Type        string `json:"type"`
 			Access      string `json:"access"`
 			AccessToken string `json:"accessToken"`
 			AccessSnake string `json:"access_token"`
 			Refresh     string `json:"refresh"`
 			RefreshAlt  string `json:"refreshToken"`
 			RefreshSnk  string `json:"refresh_token"`
-			UID        string `json:"uid"`
-			Domain     string `json:"domain"`
-			Realm      string `json:"realm"`
-			DeviceID   string `json:"deviceId"`
-			MachineID  string `json:"machineId"`
-			PublicKey  string `json:"publicKey"`
-			PrivateKey string `json:"privateKey"`
-			Expires    int64  `json:"expires"`
-			Enabled    *bool  `json:"enabled"`
+			UID         string `json:"uid"`
+			Domain      string `json:"domain"`
+			Realm       string `json:"realm"`
+			DeviceID    string `json:"deviceId"`
+			MachineID   string `json:"machineId"`
+			PublicKey   string `json:"publicKey"`
+			PrivateKey  string `json:"privateKey"`
+			Expires     int64  `json:"expires"`
+			Enabled     *bool  `json:"enabled"`
 		} `json:"accounts"`
 		ProviderKeys []struct {
 			ProviderID string `json:"providerId"`
@@ -198,7 +198,7 @@ func (s *Server) handleAccountsImport(w http.ResponseWriter, r *http.Request) {
 			candidate := &config.Account{
 				ID: id, Name: na.Name, Type: na.Type, AddedAt: time.Now().UnixMilli(),
 				UID: na.UID, Domain: na.Domain, Realm: na.Realm, DeviceID: na.DeviceID,
-				Access: firstNonEmptyStr(na.Access, na.AccessToken, na.AccessSnake),
+				Access:  firstNonEmptyStr(na.Access, na.AccessToken, na.AccessSnake),
 				Refresh: firstNonEmptyStr(na.Refresh, na.RefreshAlt, na.RefreshSnk),
 			}
 			if merged, isNew, aerr := AddOrUpdateAccount(p.Accounts, candidate, p.ID); aerr == nil && !isNew {
