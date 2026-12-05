@@ -84,9 +84,12 @@ var HTTPClient = &http.Client{
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
-		// 首字节（响应头）硬上限：6 秒不吐首字节就判渠道已坏，
-		// 立刻失败换下一个目标。要「马上反应」就靠这一行。
-		ResponseHeaderTimeout: 6 * time.Second,
+		// 首字节（响应头）硬上限：2026-12-05 由 6s 改 20s。
+		// 实测同一账号、同一渠道 copilot.tencent.com 的首字节耗时完全由请求体大小决定：
+		//   335B -> 0.80s，237KB -> 5.54s，651KB -> 15.35s（HTTP 200 正常返回）。
+		// 6s 意味着 agent 客户端一发 200KB 以上的上下文就必然被判「网络失败」，
+		// 目标随即被失败禁用，表现成「账号全不能用」——不是账号问题，是超时太短。
+		ResponseHeaderTimeout: 20 * time.Second,
 		ForceAttemptHTTP2:     true,
 	},
 }
@@ -131,11 +134,12 @@ func init() {
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
-		// 聊天 SSE 首字节前的硬上限，取 6s：要求「马上反应」——
-		// 6 秒还没吐首字节，就判该渠道已坏，立刻换下一个目标。
-		// 代价是极慢冷启动（实测最坏 16s）会被误杀，但走主备链换个快的渠道
-		// 总体比干等 16~60 秒划算。要放宽只改这一行。
-		ResponseHeaderTimeout: 6 * time.Second,
+		// 聊天 SSE 首字节前的硬上限，2026-12-05 由 6s 改 20s。
+		// 原注释说「极慢冷启动（实测最坏 16s）会被误杀」——实测证明这不是偶发冷启动，
+		// 而是大请求（~650KB / 28 万 token）的常态耗时（15.35s），旧值把正常工作负载
+		// 当故障处理。20s 覆盖实测值并留 30% 余量；坏渠道最多多等 20 秒一次，
+		// 同时网络类失败的禁用时长已单独压到 2 分钟，不会再被一条超时封死一天。
+		ResponseHeaderTimeout: 20 * time.Second,
 		MaxIdleConns:          64,
 		MaxIdleConnsPerHost:   8,
 		ForceAttemptHTTP2:     true,

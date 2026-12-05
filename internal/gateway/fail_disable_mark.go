@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"log"
+	"time"
 
 	"allin/internal/config"
 )
@@ -32,6 +33,15 @@ func (s *Server) failDisableMark(cfg *config.Config, groupID, providerID, model 
 	d := sp.FailDisableDuration()
 	if d <= 0 {
 		return
+	}
+	// 网络层失败（status==0：首字节超时、DNS 失败、连接被重置）单独用短禁用。
+	//
+	// 2026-12-05 实测教训：面板把时长设成 1400 分钟（23h20m）本意是压住「额度耗尽」
+	// 这种白天不会恢复的坏渠道，结果一条 6 秒首字节超时就把 workbuddy/hy4flash-free
+	// 封到第二天同一时刻，用户看到的现象是「所有 workbuddy 账号突然都不能用了」。
+	// 网络失败是瞬时的，用 2 分钟退避足够躲开抖动，且不会把好渠道锁死一天。
+	if status == 0 && d > 2*time.Minute {
+		d = 2 * time.Minute
 	}
 	failDisable.put(groupID, providerID, model, d, status, reason)
 	if groupID == "" {

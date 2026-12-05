@@ -1005,33 +1005,6 @@
 </section>
 
 <section class="page" id="page-groups">
-  <div class="card">
-    <div class="card-head">
-      <div>
-        <div class="card-title">虚拟模型路由</div>
-        <div class="dim" style="font-size:12px">把多个模型合成一个名字，客户端用 <code>group/&lt;id&gt;</code> 调用，网关内部按策略挑一个真发出去 <b>每个目标都是一个独立账号，换目标＝换账号，会让上游前缀缓存失效、整段上下文按全价重算</b></div>
-      </div>
-    </div>
-    <div class="row" style="align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)">
-      <label class="switch">
-        <input type="checkbox" id="grpEnabled">
-        <span></span>
-      </label>
-      <div style="flex:1">
-        <div style="font-size:13px">启用虚拟路由组</div>
-        <div class="dim" style="font-size:11px">关掉之后 <code>group/xxx</code> 直接报错，不再分流</div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="card-head">
-      <div class="card-title">路由组</div>
-      <button class="btn" id="grpAdd">+ 新建</button>
-    </div>
-    <div id="grpList"></div>
-  </div>
-
   <div class="card" id="fdCard">
     <div class="card-head">
       <div>
@@ -1061,6 +1034,34 @@
     </div>
     <div id="fdList" style="margin-top:8px"></div>
   </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">虚拟模型路由</div>
+        <div class="dim" style="font-size:12px">把多个模型合成一个名字，客户端用 <code>group/&lt;id&gt;</code> 调用，网关内部按策略挑一个真发出去 <b>每个目标都是一个独立账号，换目标＝换账号，会让上游前缀缓存失效、整段上下文按全价重算</b></div>
+      </div>
+    </div>
+    <div class="row" style="align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)">
+      <label class="switch">
+        <input type="checkbox" id="grpEnabled">
+        <span></span>
+      </label>
+      <div style="flex:1">
+        <div style="font-size:13px">启用虚拟路由组</div>
+        <div class="dim" style="font-size:11px">关掉之后 <code>group/xxx</code> 直接报错，不再分流</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">路由组</div>
+      <button class="btn" id="grpAdd">+ 新建</button>
+    </div>
+    <div id="grpList"></div>
+  </div>
+
 
   <div class="card" id="grpEditor" style="display:none">
     <div class="card-head">

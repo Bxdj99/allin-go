@@ -193,10 +193,14 @@ func CheckinStatus(ctx context.Context, kind string, acc *AllowanceAccount) (*Ch
 	case "doubao-work":
 		return doubaoWorkCheckinStatus(ctx, acc)
 	}
-	// 其余家没有独立的状态接口
+	// 其余家（workbuddy / workbuddy-ai / loomy / minimax-code / zcode）没有独立的
+	// 「只读查状态」接口：上游只提供签到动作本身，状态就藏在签到响应里
+	// （已签到 → code=10001 今天已签到；没活动 → code=10001 签到活动未开启或已过期；
+	//  成功 → code=0 + credit）。所以这里不再让用户以为「功能坏了」，
+	// 文案直接说清楚「点签到就会返回真实状态」。
 	return &CheckinResult{
 		Outcome: CheckinUnknown,
-		Message: "此供应商没有独立签到状态接口，请在官方客户端核对",
+		Message: "该供应商没有只读的签到状态接口（上游把状态放签到响应里）：直接点「签到」就会返回真实状态 —— 已签到会回「今天已签到」，无活动会回「签到活动未开启或已过期」，成功会回本次积分",
 	}, nil
 }
 
