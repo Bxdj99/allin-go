@@ -4988,7 +4988,9 @@ function renderLoginEmbed(url, siteName, deadlineAt) {
     '<div id="flowMsg" class="dim">等待授权…</div>';
 }
 
-function bindLoginEmbed(url) {
+function bindLoginEmbed(url, vendor, label) {
+  const vd = vendor || (S.poll.kind || '');
+  const lb = label || authLabel(vd);
   const fr = el('loginFrame');
   // iframe 加载失败（上游禁止被嵌入）时给出兜底提示，不要让人干等。
   if (fr) {
@@ -5007,13 +5009,12 @@ function bindLoginEmbed(url) {
   if (re) re.addEventListener('click', () => { if (fr) fr.src = url; });
   const ext = el('btnLoginExt');
   if (ext) ext.addEventListener('click', () => {
-    // 新标签打开登录页，网关面板留在原地 —— 浮条与轮询继续跑。
-    // 以前用 window.location.href 同标签跳转，面板被顶掉，浮条/轮询全没了，
-    // 用户切回来发现「什么都没有」（2026-12-06 用户实测）。
-    // 不用 noopener：保留 opener 关系，OAuth 回调页有机会 postMessage 通知面板
-    // （即便多跳后 opener 丢了，还有下面的 visibilitychange 兜底）。
-    window.open(url, '_blank');
+    // 打开网关「登录状态页」（带浮条），由它去开上游登录页。
+    openAuthStatus(vd, url, lb);
   });
+  // WorkBuddy 那张卡里的「前往登录（新标签）」也走状态页。
+  const goBtn = el('btnAuthGo');
+  if (goBtn) goBtn.addEventListener('click', (e) => { e.preventDefault(); openAuthStatus(vd, url, lb); });
   const cp = el('btnCopyWb');
   if (cp) cp.addEventListener('click', () => copyText(url));
   bindStop();
@@ -5288,7 +5289,7 @@ async function startWorkBuddyFlow(provider) {
     S.poll.deadlineAt = deadlineAt;
     S.poll.startedAt = Date.now();
     el('flowBox').innerHTML = renderLoginEmbed(d.url, siteName, deadlineAt);
-    bindLoginEmbed(d.url);
+    bindLoginEmbed(d.url, pid, siteName);
     bindStop();
     S.poll.kind = pid;
     S.poll.start = d;
@@ -5313,7 +5314,7 @@ async function startTraeFlow() {
     S.poll.deadlineAt = deadlineAt;
     S.poll.startedAt = Date.now();
     el('flowBox').innerHTML = renderLoginEmbed(d.url, 'Trae', deadlineAt);
-    bindLoginEmbed(d.url);
+    bindLoginEmbed(d.url, 'trae', 'Trae');
     S.poll.kind = 'trae';
     S.poll.start = d;
     showLoginFloat('Trae');
@@ -5502,6 +5503,14 @@ function renderAuthStart(vendor, d, deadlineAt) {
 }
 
 function bindAuthExtras(vendor, d, gen) {
+  // 「前往登录」改为打开网关的状态页（带浮条），不再直接开上游页。
+  // 状态页里有「打开登录页」按钮去开上游，浮条全程留着。
+  document.querySelectorAll('#btnAuthGo').forEach((a) => {
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      openAuthStatus(vendor, d.url || d.verificationUriComplete || d.verificationUri || '', authLabel(vendor), d.userCode || '');
+    });
+  });
   const c1 = el('btnAuthCopyCode');
   if (c1) c1.addEventListener('click', () => copyText(d.userCode));
   const c2 = el('btnAuthCopyUrl');
@@ -6426,6 +6435,19 @@ on('btnProbeEp', 'click', runEndpointProbe);
 
 on('btnCheckUpdate', 'click', checkUpdate);
 on('btnApplyUpdate', 'click', applyUpdate);
+// 打开「登录状态页」：它带同款浮条，跟随到登录标签页。
+// 面板的 pendingLogin 已在 localStorage，状态页自己读 flowId/url。
+// 额外把 vendor/label/url 拼进 URL 作为兜底（localStorage 不可用时也能用）。
+function openAuthStatus(vendor, url, label, userCode) {
+  const params = new URLSearchParams();
+  if (vendor) params.set('vendor', vendor);
+  if (url) params.set('url', url);
+  if (label) params.set('label', label);
+  if (userCode) params.set('code', userCode);
+  const qs = params.toString();
+  window.open('/auth-status' + (qs ? '?' + qs : ''), '_blank');
+}
+
 // OAuth 回调页完成后会 postMessage 通知本面板。
 // 收到就立即查一次登录态，不用等 3 秒轮询 —— 网关页全程不被导航/挤掉。
 // 只认我们自己的消息类型，且来源是本机的回调端口（127.0.0.1），避免被别的页面乱触发。
