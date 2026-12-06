@@ -37,6 +37,7 @@ func TestPanelNoUndefinedFunctions(t *testing.T) {
 		"fetch": true, "alert": true, "confirm": true, "encodeURIComponent": true,
 		"decodeURIComponent": true, "escape": true, "unescape": true,
 		"isFinite": true, "Map": true, "Set": true, "RegExp": true, "Error": true,
+		"URL": true, "Blob": true, "location": true, "history": true,
 	}
 
 	// 收集定义：function xxx( 以及 const xxx = / let xxx = / var xxx =

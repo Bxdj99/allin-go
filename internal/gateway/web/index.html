@@ -5007,8 +5007,12 @@ function bindLoginEmbed(url) {
   if (re) re.addEventListener('click', () => { if (fr) fr.src = url; });
   const ext = el('btnLoginExt');
   if (ext) ext.addEventListener('click', () => {
-    // 同一窗口打开：登录完按一次返回键就回到面板（不再开新标签）
-    window.location.href = url;
+    // 新标签打开登录页，网关面板留在原地 —— 浮条与轮询继续跑。
+    // 以前用 window.location.href 同标签跳转，面板被顶掉，浮条/轮询全没了，
+    // 用户切回来发现「什么都没有」（2026-12-06 用户实测）。
+    // 不用 noopener：保留 opener 关系，OAuth 回调页有机会 postMessage 通知面板
+    // （即便多跳后 opener 丢了，还有下面的 visibilitychange 兜底）。
+    window.open(url, '_blank');
   });
   const cp = el('btnCopyWb');
   if (cp) cp.addEventListener('click', () => copyText(url));
@@ -6422,6 +6426,22 @@ on('btnProbeEp', 'click', runEndpointProbe);
 
 on('btnCheckUpdate', 'click', checkUpdate);
 on('btnApplyUpdate', 'click', applyUpdate);
+// OAuth 回调页完成后会 postMessage 通知本面板。
+// 收到就立即查一次登录态，不用等 3 秒轮询 —— 网关页全程不被导航/挤掉。
+// 只认我们自己的消息类型，且来源是本机的回调端口（127.0.0.1），避免被别的页面乱触发。
+window.addEventListener('message', (ev) => {
+  const d = ev && ev.data;
+  if (!d || d.type !== 'allin-auth-done') return;
+  try {
+    const src = new URL(String(ev.origin || ''));
+    if (src.hostname !== '127.0.0.1' && src.hostname !== 'localhost') return;
+  } catch (e) { return; }
+  if (S.poll.kind && S.poll.start) {
+    toast('检测到授权完成，正在写入账号…', 'ok');
+    finishLoginNow();
+  }
+});
+
 on('btnSaveEffort', 'click', saveEffort);
 on('btnReloadEffort', 'click', loadEffort);
 on('btnSavePrompt', 'click', savePrompt);
@@ -6668,21 +6688,28 @@ function foldAllPages() {
 
 try { foldAllPages(); } catch (e) { console.error('foldAllPages 失败', e); }
 
-// 不轮询：只在打开面板 / 切回本页时刷新一次
+// 从外部浏览器/登录页切回面板时：无条件即时查一次登录态。
+// 不管 S.poll.timer 在不在、浮条在不在 —— 只要 localStorage 里有未完成的流，
+// 就恢复浮条 + 立刻 poll，这是最可靠的兜底（不依赖 opener / postMessage 是否成功）。
+function onBackToPanel() {
+  const pend = readPendingLogin();
+  if (!pend) return;
+  if (!S.poll.start || S.poll.kind !== pend.kind) {
+    restorePendingLogin();       // 浮条丢了 → 接回来并起轮询
+  } else {
+    const bar = el('loginFloat');
+    if (bar && !bar.classList.contains('on')) showLoginFloat(pend.label || authLabel(pend.kind));
+    pollOnce(pend.kind, pend.start, S.poll.gen);  // 浮条在 → 也立刻查，不等间隔
+  }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   loadOverview();
   loadHealth();
-  // 从浏览器授权页切回来：浮条若丢了就接回，若还在就立刻查一次，别等轮询间隔
-  const pend = readPendingLogin();
-  if (pend) {
-    if (!S.poll.start || S.poll.kind !== pend.kind) {
-      restorePendingLogin();
-    } else if (!S.poll.timer) {
-      try { pollOnce(pend.kind, pend.start, S.poll.gen); } catch (e) { /* 忽略 */ }
-    }
-  }
+  onBackToPanel();
 });
-window.addEventListener('focus', () => { loadHealth(); });
+// pageshow 覆盖 bfcache 返回（visibilitychange 有时不触发）。
+window.addEventListener('pageshow', (e) => { if (e.persisted) { loadHealth(); onBackToPanel(); } });
+window.addEventListener('focus', () => { loadHealth(); onBackToPanel(); });
 </script></body>
 </html>

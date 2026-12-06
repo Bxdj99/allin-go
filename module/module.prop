@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.163.0-go
-versionCode=219700
+version=v1.164.0-go
+versionCode=219800
 author=M0SS
-description=**v1.163.0 修登录竞态 + 流式复读熔断**：①修供应商登录三个真 bug——回调钩子与面板 poll 用同一个一次性 code 双换票导致「账号已写入却报登录失败」（改 sync.Once 结果共享）、failed 态不删 flow 导致登录失败死循环、replaceID 赋值晚于回调钩子装载的 data race 导致重登留 401 死号；supported 供应商列表从 map 动态生成不再漏 3 家。②移植上游 StreamLoopGuard 流式复读熔断：思考/正文陷入短句循环或无断句长复读时切断上游 SSE 停止烧额度，带 hasWord/占比门槛防误杀代码/表格/十六进制，熔断时给客户端明确错误帧。承接 v1.162.0 的面板重构与协议兼容重试。
+description=**v1.164.0 登录不再挤掉网关面板**：①OAuth 回调页去掉自动 location.href 跳回面板（那会把承载网关页的标签顶掉、浮条和轮询全没了），改为静止回调页 + postMessage 通知 opener + 用户主动点的「切回网关面板」按钮；②「在浏览器打开」从同标签 window.location.href 改为 window.open(_blank)，网关页留在原地；③面板加 onBackToPanel 兜底：visibilitychange / pageshow(bfcache) / focus 三处触发，切回来无条件恢复浮条并即时查登录态，不依赖 opener/postMessage 是否成功。承接 v1.163.0 的登录竞态修复与流式复读熔断。

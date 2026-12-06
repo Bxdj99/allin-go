@@ -1,6 +1,14 @@
 # All In Go 版功能清单
 
-版本：v1.163.0-go（对齐上游 All-in 1.3.0-test）
+版本：v1.164.0-go（对齐上游 All-in 1.3.0-test）
+
+## v1.164.0 变更（2026-12-06）
+- **登录不再挤掉网关面板**（用户实测痛点：授权回调跳回面板、或"在浏览器打开"同标签跳转，把网关页顶掉，浮条/轮询全没、感知不到登录完成）：
+  - OAuth 回调页（provider_auth.go）去掉 `setTimeout(location.href=...6868)` 自动导航，改为静止页面 + `postMessage({type:'allin-auth-done'})` 通知 opener + 用户主动点的「切回网关面板」按钮。
+  - `btnLoginExt`（在浏览器打开）从 `window.location.href=url` 同标签跳转改为 `window.open(url,'_blank')`，网关页留在原地（保留 opener 供 postMessage）。
+  - 面板新增 `onBackToPanel()` 兜底：`visibilitychange` / `pageshow`(bfcache) / `focus` 三处触发，切回来无条件恢复浮条 + 即时 `pollOnce`，不依赖 opener/postMessage 是否成功；收到 `allin-auth-done` 消息也立即刷新。
+  - 回归 `auth_callback_test.go`：锁住回调页无自动导航、有新标签打开、有 onBackToPanel 兜底。
+- 承接 v1.163.0：登录三处竞态修复（双换票/failed 不删流/replaceID 竞态）、StreamLoopGuard 流式复读熔断。
 
 ## v1.163.0 变更（2026-12-06）
 - **供应商登录三处真 bug**（`internal/gateway/provider_auth.go`，子智能体审查 + 逐行核对确认）：

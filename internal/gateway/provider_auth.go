@@ -291,16 +291,34 @@ func startCodeWaiter(port int, path string) (*codeWaiter, error) {
 		if cw.onCode != nil {
 			go cw.onCode(code, q.Get("state"))
 		}
-		// 回调页 1 秒后自动跳回网关面板 —— 用户不再被困在这一页。
+		// 不再自动 location.href 跳回面板 —— 那会把承载网关页的标签顶掉
+		// （2026-12-06 用户实测）。改为：静止回调页 + postMessage 通知 opener
+		// + 一个「切回面板」按钮由用户主动点。账号落盘靠后台钩子，面板感知
+		// 靠已有轮询/浮条，两条都不依赖这个页面导航。
 		_, _ = io.WriteString(w, `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>授权完成</title></head>
 <body style="font-family:system-ui;background:#0d1117;color:#e6edf3;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
-<div style="text-align:center">
-<h3 style="margin:0 0 8px">✅ 授权完成，正在写入账号…</h3>
-<p style="color:#8b949e;margin:0">正在返回面板</p>
+<div style="text-align:center;max-width:320px">
+<div style="font-size:34px;margin-bottom:10px">✅</div>
+<h3 style="margin:0 0 8px;font-size:16px">授权完成，账号已写入</h3>
+<p style="color:#8b949e;font-size:12px;line-height:1.6;margin:0 0 18px">
+本页不会自动跳转，以免挤掉你的网关面板。<br>账号由后台自动写入，切回面板即可看到。
+</p>
+<button onclick="goBack()" style="background:#238636;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-size:14px;cursor:pointer">切回网关面板</button>
 </div>
-<script>setTimeout(function(){location.href='http://127.0.0.1:6868/';},1000)</script>
+<script>
+function goBack(){
+  // 只通知 opener 刷新，不操作它的 location —— 让网关页留在原地。
+  try{ if(window.opener){ window.opener.postMessage({type:'allin-auth-done'}, '*'); } }catch(e){}
+  // 关掉当前回调标签回到面板；<a target=_blank> 开的标签浏览器可能不让 close，
+  // 那就让当前标签自己变成面板页（用户主动点的，不算"被挤掉"）。
+  try{ window.close(); }catch(e){}
+  location.href='http://127.0.0.1:6868/';
+}
+// 打开本页的网关面板：立即通知刷新。消息里只有 type，无敏感数据。
+try{ if(window.opener){ window.opener.postMessage({type:'allin-auth-done'}, '*'); } }catch(e){}
+</script>
 </body></html>`)
 	})}
 	go func() { _ = srv.Serve(ln) }()
