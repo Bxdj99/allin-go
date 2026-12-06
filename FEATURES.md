@@ -1,13 +1,6 @@
 # All In Go 版功能清单
 
-版本：v1.165.0-go（对齐上游 All-in 1.3.0-test）
-
-## v1.165.0 变更（2026-12-06）
-- **浮条跟随到登录标签页**（用户核心痛点：跳到新登录标签页时那个标签没有浮条、看不到进度；上游登录页是别人域名塞不进浮条）：
-  - 新增网关自有「登录状态页」`web/auth-status.html`，serve 在 `/auth-status`（不需口令打开，从 localStorage 读 key/flowId/url）。带与面板同款固定浮条、打开上游登录页按钮、复制登录链接、设备码显示、实时状态轮询（`/api/auth/<vendor>/poll?flowId=` 每 3 秒）、完成/失败明确提示。
-  - 面板新增 `openAuthStatus(vendor,url,label,userCode)`，所有「前往登录」入口改为打开状态页：通用 8 家 btnAuthGo、WorkBuddy/Trae 的 btnAuthGo+btnLoginExt。状态页从 `allin.pendingLogin.v1` 接参数（localStorage 不可用时用 URL 参数兜底），workbuddy-ai 归一到 workbuddy poll 路径。
-  - 回归 `auth_status_test.go` / `auth_callback_test.go`；panel_test 白名单加 URLSearchParams。
-- 承接 v1.164.0：回调不挤掉面板 + onBackToPanel 兜底；v1.163.0：登录三处竞态 + StreamLoopGuard。
+版本：v1.164.0-go（对齐上游 All-in 1.3.0-test）
 
 ## v1.164.0 变更（2026-12-06）
 - **登录不再挤掉网关面板**（用户实测痛点：授权回调跳回面板、或"在浏览器打开"同标签跳转，把网关页顶掉，浮条/轮询全没、感知不到登录完成）：

@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.165.0-go
-versionCode=219900
+version=v1.164.0-go
+versionCode=219800
 author=M0SS
-description=**v1.165.0 浮条跟随到登录标签页**：用户痛点——跳到新登录标签页时，那个标签里没有浮条、看不到进度。新增网关自有的「登录状态页」/auth-status（带与面板同款浮条），面板所有「前往登录」改为打开它；状态页自己开上游登录页、定时轮询 /api/auth/<vendor>/poll 实时显示状态，完成/失败明确提示，支持设备码。上游登录页是别人的域名塞不进浮条，所以用自有页承载。承接 v1.164.0 回调不挤掉面板 + v1.163.0 登录竞态修复 + 流式复读熔断。
+description=**v1.164.0 登录不再挤掉网关面板**：①OAuth 回调页去掉自动 location.href 跳回面板（那会把承载网关页的标签顶掉、浮条和轮询全没了），改为静止回调页 + postMessage 通知 opener + 用户主动点的「切回网关面板」按钮；②「在浏览器打开」从同标签 window.location.href 改为 window.open(_blank)，网关页留在原地；③面板加 onBackToPanel 兜底：visibilitychange / pageshow(bfcache) / focus 三处触发，切回来无条件恢复浮条并即时查登录态，不依赖 opener/postMessage 是否成功。承接 v1.163.0 的登录竞态修复与流式复读熔断。

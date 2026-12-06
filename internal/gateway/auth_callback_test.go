@@ -36,11 +36,8 @@ func TestPanelLoginOpensNewTab(t *testing.T) {
 	if strings.Contains(s, "window.location.href = url;") {
 		t.Error("btnLoginExt 还在用同标签跳转，会顶掉网关面板")
 	}
-	if !strings.Contains(s, "function openAuthStatus(") {
-		t.Error("面板应有 openAuthStatus 统一打开登录状态页")
-	}
-	if !strings.Contains(s, "openAuthStatus(vd, url, lb)") && !strings.Contains(s, "openAuthStatus(vendor") {
-		t.Error("登录按钮应走 openAuthStatus 打开带浮条的状态页")
+	if !strings.Contains(s, "window.open(url, '_blank')") {
+		t.Error("btnLoginExt 应新标签打开登录页")
 	}
 	// 切回面板的即时刷新兜底要在
 	if !strings.Contains(s, "function onBackToPanel()") {

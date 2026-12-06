@@ -240,10 +240,6 @@ func (s *Server) routes() {
 	// 隐私脱敏：只作用于落盘与面板展示的副本，不改上游请求
 	s.mux.HandleFunc("/api/privacy", s.withAuth(s.handlePrivacy))
 
-	// 登录状态页（带浮条，跟随到登录标签页；不需要口令即可打开，
-	// 因为它自己从 localStorage 读 key，且只做只读 poll）。
-	s.mux.HandleFunc("/auth-status", s.handleAuthStatus)
-
 	// 面板
 	s.mux.HandleFunc("/", s.handleIndex)
 }
