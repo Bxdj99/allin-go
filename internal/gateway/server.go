@@ -1767,6 +1767,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		w.Header().Set("X-Accel-Buffering", "no")
 		w.WriteHeader(resp.StatusCode)
 		insp := &sseInspector{}
+		// 流式复读熔断：检测思考/正文陷入短句或长复读时切断上游，停止烧额度。
+		// 绝大多数正常请求不会命中；误杀防护见 loop_guard.go 的 hasWord/占比判定。
+		insp.enableLoopGuard()
 		// WorkBuddy 的工具签名只在这一家需要采集，其它供应商 sigScope 为空。
 		var tap *workbuddy.Tap
 		if sigScope != "" {
@@ -1775,7 +1778,17 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 				insp.onFrame = tap.Feed
 			}
 		}
-		flushCopy(w, resp.Body, insp.feed)
+		flushCopyWithStop(w, resp.Body, insp.feed, insp.isTripped)
+		if trip := insp.tripped; trip != nil {
+			// 明确告诉客户端为什么流提前结束，别让它以为模型正常说完。
+			log.Printf("[LOOP-GUARD] %s/%s 复读熔断: channel=%s reason=%s detail=%q",
+				providerID, model, trip.Channel, trip.Reason, trip.Detail)
+			if canFlush, ok := w.(http.Flusher); ok {
+				_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"上游输出陷入重复循环，已自动中断以节省额度\",\"type\":\"loop_guard\"}}\n\n")
+				canFlush.Flush()
+			}
+			quality.RecordError("loop_guard")
+		}
 		// 流结束后落库：只有完整的一轮工具调用 + 带签名才记。
 		if tap != nil {
 			tap.Finish()
@@ -2115,7 +2128,15 @@ type readResult struct {
 	err error
 }
 
+// flushCopy 是 flushCopyWithStop 的无停止条件版本（其它调用点继续用）。
 func flushCopy(w http.ResponseWriter, body io.Reader, onChunk func([]byte)) {
+	flushCopyWithStop(w, body, onChunk, nil)
+}
+
+// flushCopyWithStop 在 flushCopy 基础上支持「提前收尾」：stop 返回 true 时
+// 停止读取上游（不再烧额度），由调用方已经写好的错误帧收尾。
+// 用于流式复读熔断：ins.isTripped 为真时切断上游。
+func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byte), stop func() bool) {
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
 	var readCh chan readResult
@@ -2207,6 +2228,11 @@ func flushCopy(w http.ResponseWriter, body io.Reader, onChunk func([]byte)) {
 		}
 		if res.err != nil {
 			log.Printf("上游读取中断: %v", res.err)
+			return
+		}
+		// 复读熔断：本块已转发完毕，停止继续读上游（不再烧额度）。
+		// 错误帧由调用方在 flushCopyWithStop 返回后写入。
+		if stop != nil && stop() {
 			return
 		}
 	}

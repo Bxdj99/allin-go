@@ -254,7 +254,19 @@ type sseInspector struct {
 	// onFrame 是可选的逐帧回调，用来采集 WorkBuddy 的工具签名。
 	// 为 nil 表示不采集（绝大多数请求）。
 	onFrame func(data string)
+
+	// loopGuard 可选：检测流式复读熔断。命中后置 tripped，供 flushCopy 提前收尾。
+	loopGuard *LoopGuard
+	tripped   *loopTrip
 }
+
+// enableLoopGuard 开启复读熔断。只在真正的流式透传路径调用。
+func (s *sseInspector) enableLoopGuard() {
+	s.loopGuard = NewLoopGuard()
+}
+
+// isTripped 返回是否命中复读熔断。
+func (s *sseInspector) isTripped() bool { return s.tripped != nil }
 
 // feed 处理一块字节。
 func (s *sseInspector) feed(chunk []byte) {
@@ -298,9 +310,70 @@ func (s *sseInspector) settle() {
 		if s.onFrame != nil {
 			s.onFrame(string(s.data))
 		}
+		// 复读熔断：喂入本帧的 thinking/content delta。
+		// 命中只置标志，由 flushCopy 在下一个安全点收尾并告知客户端。
+		if s.loopGuard != nil && s.tripped == nil {
+			think, text := sseDeltaText(s.data)
+			if think != "" || text != "" {
+				s.tripped = s.loopGuard.Feed(think, text)
+			}
+		}
 	}
 	s.data = s.data[:0]
 	s.isData = false
+}
+
+// sseDeltaText 从一帧 SSE data JSON 里提取 thinking 与 content 增量文本。
+// 兼容 OpenAI Chat（choices[].delta）、Anthropic（content_block_delta）、
+// Responses（response.output_text.delta）三种。解析失败返回空，不影响转发。
+func sseDeltaText(data []byte) (think, text string) {
+	var obj map[string]any
+	if json.Unmarshal(data, &obj) != nil {
+		return "", ""
+	}
+	// Anthropic: content_block_delta {delta:{type:text_delta|thinking_delta, text|thinking}}
+	if typ, _ := obj["type"].(string); typ == "content_block_delta" {
+		if d, ok := obj["delta"].(map[string]any); ok {
+			dt, _ := d["type"].(string)
+			switch dt {
+			case "text_delta":
+				text, _ = d["text"].(string)
+			case "thinking_delta":
+				think, _ = d["thinking"].(string)
+			}
+		}
+		return think, text
+	}
+	// Responses: response.output_text.delta / response.reasoning_text.delta
+	if typ, _ := obj["type"].(string); strings.HasPrefix(typ, "response.") && strings.HasSuffix(typ, ".delta") {
+		v, _ := obj["delta"].(string)
+		if strings.Contains(typ, "reasoning") {
+			return v, ""
+		}
+		return "", v
+	}
+	// OpenAI Chat: choices[].delta.{reasoning_content|reasoning, content}
+	if choices, ok := obj["choices"].([]any); ok {
+		for _, c := range choices {
+			cm, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			d, ok := cm["delta"].(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, k := range []string{"reasoning_content", "reasoning", "reasoning_text"} {
+				if v, ok := d[k].(string); ok && v != "" {
+					think += v
+				}
+			}
+			if v, ok := d["content"].(string); ok {
+				text += v
+			}
+		}
+	}
+	return think, text
 }
 
 // result 返回累计到的 usage（末尾没换行的半帧也结算掉）。

@@ -1,6 +1,16 @@
 # All In Go 版功能清单
 
-版本：v1.162.0-go（对齐上游 All-in 1.3.0-test）
+版本：v1.163.0-go（对齐上游 All-in 1.3.0-test）
+
+## v1.163.0 变更（2026-12-06）
+- **供应商登录三处真 bug**（`internal/gateway/provider_auth.go`，子智能体审查 + 逐行核对确认）：
+  - 回调钩子 `armAuthWaiter` 与面板 `poll` 拿同一个一次性 authorization code 从两条路换票，第二次必 `invalid_grant` → 表现为「账号其实写入了，面板却报登录失败」。给 `authFlow` 加 `sync.Once + 结果缓存`（`exchangeOnce`），codex/raccoon/antigravity 三条路共享换票结果；回调成功后不再删 flow，改由面板 poll 读终态统一删，消除误报。
+  - `failed` 态不删 flow → 面板继续 poll、code 已用过反复失败死循环。done/failed 都当终态清理。
+  - `replaceID` 赋值晚于 `armAuthWaiter`（回调 goroutine 读）构成 data race，回调早到时读空 → 重登不摘旧号留 401 死号。赋值移到钩子装载前。
+  - `authVendorNames()` 写死 8 家漏了 doubao-work/loomy/zcode → 改为从 `authVendors` map 动态生成。
+  - 回归 `auth_flow_fix_test.go`：16 goroutine 并发换票只跑 1 次、失败结果共享、supported 列表完整。
+- **StreamLoopGuard 流式复读熔断**（`internal/gateway/loop_guard.go`，对齐上游 1.3.0-test）：思考/正文陷入短句循环（256 窗口内一种单元占比过半）或无断句长复读（连续 2 个 4096 单元词表≤8）时，经 `flushCopyWithStop` 切断上游 SSE 停止烧额度，给客户端明确错误帧 `loop_guard`。防误杀：hasWord 要求纯字母词、单字符填充排除、占比门槛；正常代码/表格/十六进制/多样输出均不触发（单测覆盖）。`sseInspector` 兼容 OpenAI/Anthropic/Responses 三种 delta。
+- 承接 v1.162.0：面板重构（总览重排 + 独立任务页）、自定义中转站 bug、PrefillCompat/AnthropicShapesPolicy 协议兼容重试。
 
 ## v1.162.0 变更（2026-12-06）
 - **面板重构**：总览页顺序改为 接入配置 → 接入模型（同步上游模型 + 检测可用性 + 勾选）→ 运行概览；自动任务、签到、额度、积分、手动跑批、思考强度移到独立「任务」页。回归测试 `panel_layout_test.go` 锁住布局。

@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -175,9 +176,15 @@ func catpawModelIDs() []string {
 	return out
 }
 
-// authVendorNames 给报错信息用。
+// authVendorNames 给报错信息用。从 authVendors 动态生成，
+// 之前写死 8 家，漏了 doubao-work / loomy / zcode，排查时误导（2026-12-06 修）。
 func authVendorNames() []string {
-	return []string{"antigravity", "catpaw", "cline", "codex", "minimax", "qoder", "raccoon", "wenxin"}
+	names := make([]string, 0, len(authVendors))
+	for name := range authVendors {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // authFlow 是一条进行中的登录流。
@@ -197,6 +204,16 @@ type authFlow struct {
 	// 登录拿到的新账号 ID 可能和旧的拼法不同（比如按邮箱/UID 重新生成），
 	// 只靠 ID/UID 匹配可能覆盖不到，导致账号池里留下一个死号。
 	replaceID string
+
+	// settled 是「回调钩子后台换票」与「面板 poll 换票」之间的协调点。
+	// authorization code 只能用一次：回调钩子收到 code 就后台换票落盘，
+	// 面板 poll 可能拿着同一个 code 再换一次 → invalid_grant → 账号其实
+	// 已写入却报「登录失败」（2026-12-06 定位）。用 sync.Once 保证 code
+	// 类的换票只跑一次，结果（成功/失败+账号）存这里供两条路共享。
+	settled   sync.Once
+	settleMu  sync.RWMutex
+	settleRes *authDone
+	settleErr error
 
 	ag *antigravity.Flow
 	cp *catpaw.Flow
@@ -405,11 +422,15 @@ func (s *Server) handleAuthStart(w http.ResponseWriter, r *http.Request, vendor 
 	authFlows[flowID] = flow
 	authFlowsMu.Unlock()
 
+	// replaceID 必须在 armAuthWaiter 之前赋值：回调钩子是独立 goroutine，
+	// 一旦 code 到达就会读 replaceID 去落盘。赋值放在后面会构成 data race，
+	// 且回调早到时会读到空值 → 重登不摘旧号，账号池留 401 死号（2026-12-06 定位）。
+	flow.replaceID = strings.TrimSpace(startIn.ReplaceAccountID)
+
 	// 回调一收到 code 就后台换票+落盘，不等面板轮询：
 	// 用户可能被困在回调页或面板已断开，轮询来不了，账号就一直不进池。
 	s.armAuthWaiter(flow)
 
-	flow.replaceID = strings.TrimSpace(startIn.ReplaceAccountID)
 	payload["ok"] = true
 	payload["flowId"] = flowID
 	payload["vendor"] = vendor
@@ -510,6 +531,14 @@ func (s *Server) handleAuthPoll(w http.ResponseWriter, r *http.Request, vendor s
 		})
 		return
 	}
+	// failed 也是终态：不删 flow 的话面板会继续 poll，code 已被用过，
+	// 每条路都重复失败，用户看到「登录失败」死循环（2026-12-06 定位）。
+	if status == "failed" {
+		authFlowsMu.Lock()
+		delete(authFlows, flowID)
+		authFlowsMu.Unlock()
+		flow.closeWaiter()
+	}
 
 	out := map[string]any{"ok": status != "failed", "status": status, "provider": flow.provider}
 	switch status {
@@ -558,13 +587,13 @@ func (s *Server) armAuthWaiter(flow *authFlow) {
 				log.Printf("[AUTH] 回调主动换票未完成（%s）status=%s msg=%s", flow.vendor, status, msg)
 				return
 			}
+			// 不在这里删 flow：面板 poll 可能正拿着同一个 flowId 等待，
+			// 直接删会让它拿到「登录流不存在」而报失败（2026-12-06 定位）。
+			// 回调钩子只负责落盘；删流交给面板 poll 读到 settleRes 后统一做。
 			if err := s.saveAuthAccountReplacing(flow.vendor, done.acc, done.models, flow.replaceID); err != nil {
 				log.Printf("[AUTH] 回调主动落盘失败（%s）: %v", flow.vendor, err)
 				return
 			}
-			authFlowsMu.Lock()
-			delete(authFlows, flow.id)
-			authFlowsMu.Unlock()
 			log.Printf("[AUTH] %s 登录成功（回调直落盘）: %s", flow.vendor, done.name)
 		}()
 	}
@@ -783,6 +812,22 @@ type authDone struct {
 	models []string
 }
 
+// exchangeOnce 保证一次性 authorization code 只被换票一次。
+// 回调钩子（后台 goroutine）和面板 poll 可能拿同一个 code 从两条路进来，
+// 谁先到谁换票，结果缓存给另一条路 —— 否则第二次必然 invalid_grant，
+// 表现为「账号其实写进去了，面板却报登录失败」（2026-12-06 定位）。
+func (f *authFlow) exchangeOnce(ctx context.Context, exchange func() (*authDone, error)) (*authDone, error) {
+	f.settled.Do(func() {
+		d, err := exchange()
+		f.settleMu.Lock()
+		f.settleRes, f.settleErr = d, err
+		f.settleMu.Unlock()
+	})
+	f.settleMu.RLock()
+	defer f.settleMu.RUnlock()
+	return f.settleRes, f.settleErr
+}
+
 // pollAuthFlow 查一次状态。
 //
 // 返回值 status 取 pending / failed / need_code / need_cookie / done；
@@ -809,11 +854,17 @@ func pollAuthFlow(ctx context.Context, f *authFlow, code, cookie string) (status
 		if st != "" && st != af.State {
 			return "failed", nil, "回调里的 state 与本次登录不一致，请重新发起"
 		}
-		acc := &antigravity.Account{}
-		if err := antigravity.ExchangeCode(ctx, acc, c, af.Verifier, af.Redirect); err != nil {
+		acc, err := f.exchangeOnce(ctx, func() (*authDone, error) {
+			a := &antigravity.Account{}
+			if e := antigravity.ExchangeCode(ctx, a, c, af.Verifier, af.Redirect); e != nil {
+				return nil, e
+			}
+			return antigravityDone(ctx, a), nil
+		})
+		if err != nil {
 			return "failed", nil, err.Error()
 		}
-		return "done", antigravityDone(ctx, acc), ""
+		return "done", acc, ""
 
 	case "catpaw":
 		acc, err := catpaw.PollLogin(ctx, f.cp)
@@ -849,11 +900,17 @@ func pollAuthFlow(ctx context.Context, f *authFlow, code, cookie string) (status
 		if st != "" && st != f.cx.State {
 			return "failed", nil, "回调里的 state 与本次登录不一致，请重新发起"
 		}
-		acc, err := codex.ExchangeCode(ctx, c, f.cx.Verifier)
+		acc, err := f.exchangeOnce(ctx, func() (*authDone, error) {
+			a, e := codex.ExchangeCode(ctx, c, f.cx.Verifier)
+			if e != nil {
+				return nil, e
+			}
+			return codexDone(a), nil
+		})
 		if err != nil {
 			return "failed", nil, err.Error()
 		}
-		return "done", codexDone(acc), ""
+		return "done", acc, ""
 
 	case "minimax":
 		acc, err := minimax.PollDeviceFlow(ctx, f.mm)
@@ -915,11 +972,17 @@ func pollAuthFlow(ctx context.Context, f *authFlow, code, cookie string) (status
 		if st != "" && st != f.rc.state {
 			return "failed", nil, "回调里的 state 与本次登录不一致，请重新发起"
 		}
-		acc, err := raccoon.ExchangeCode(ctx, c)
+		acc, err := f.exchangeOnce(ctx, func() (*authDone, error) {
+			a, e := raccoon.ExchangeCode(ctx, c)
+			if e != nil {
+				return nil, e
+			}
+			return raccoonDone(ctx, a), nil
+		})
 		if err != nil {
 			return "failed", nil, err.Error()
 		}
-		return "done", raccoonDone(ctx, acc), ""
+		return "done", acc, ""
 
 	case "doubao-work":
 		if cookie == "" {
