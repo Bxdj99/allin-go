@@ -431,6 +431,11 @@ func (s *Server) handleProviders(w http.ResponseWriter, r *http.Request) {
 			"id":             p.ID,
 			"name":           p.Name,
 			"kind":           p.Kind,
+			"type":           p.Type,
+			"custom":         p.Custom,
+			"protocol":       p.Protocol,
+			"authMode":       p.AuthMode,
+			"headers":        p.Headers,
 			"baseUrl":        p.BaseURL,
 			"enabled":        p.IsEnabled(),
 			"models":         p.Models,
@@ -645,6 +650,21 @@ func (s *Server) handleProviderWrite(w http.ResponseWriter, r *http.Request) {
 		}
 		if !replaced {
 			cfg.Providers = append(cfg.Providers, validated)
+		}
+	}
+
+	// 显式声明「这是自定义中转站」的请求，即使字段暂时为空也要能通过完整校验。
+	// 这不只是筛选器：不声明的话，一个原本没有 custom 字段的供应商，只要把
+	// 协议 / 认证方式改回默认值（空 / auto），后端就收不到这两个字段 →
+	// 落盘后 Protocol 为空 → ValidateCustomProvider 判「不支持的上游协议」，
+	// 用户看到的是「保存失败：不支持的上游协议: 」。
+	if in.Type == CustomProviderType {
+		p.Type = in.Type
+		if strings.TrimSpace(p.Protocol) == "" {
+			p.Protocol = "openai"
+		}
+		if strings.TrimSpace(p.AuthMode) == "" {
+			p.AuthMode = "auto"
 		}
 	}
 

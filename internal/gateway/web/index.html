@@ -365,146 +365,13 @@
   </div>
 
   <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
-    <div style="font-size:14px;font-weight:600;color:var(--fg)">运行概览</div>
-    <div style="font-size:11px;color:var(--dim);margin-top:2px">账号池状态、额度、当前可用模型</div>
+    <div style="font-size:14px;font-weight:600;color:var(--fg)">接入模型</div>
+    <div style="font-size:11px;color:var(--dim);margin-top:2px">先从上游同步模型目录，再检测哪些真能用，勾选后保存</div>
   </div>
-  <div class="card">
-    <h2>运行状态</h2>
-    <div class="statgrid" id="statGrid"><div class="dim">加载中…</div></div>
-  </div>
-
-  <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
-    <div style="font-size:14px;font-weight:600;color:var(--fg)">WorkBuddy</div>
-    <div style="font-size:11px;color:var(--dim);margin-top:2px">自动任务与积分</div>
-  </div>
-  <div class="card">
-    <h2>WorkBuddy 任务中心</h2>
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 10px;background:#0b0f14;border-radius:8px">
-      <div>
-        <div style="font-size:13px">自动任务</div>
-        <div class="dim" style="font-size:11px">每天 <span id="autoHours">09:00 / 21:00</span> 自动跑全套 10 项：上报 → 签到 → 连登 → 赠礼 → 补偿 → 补签 → 领养 → 出行 → 抽奖</div>
-        <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap">
-          <span class="dim" style="font-size:11px">执行时间</span>
-          <input id="ckHoursInput" type="text" placeholder="9,21" style="width:90px;font-size:12px;padding:2px 6px" title="逗号分隔的小时，留空=关闭自动签到">
-          <span class="dim" style="font-size:11px">点</span>
-          <span class="dim" style="font-size:11px;margin-left:8px">检查间隔</span>
-          <input id="ckIntervalInput" type="number" min="1" max="60" placeholder="10" style="width:60px;font-size:12px;padding:2px 6px" title="多久看一眼时钟（分钟），1~60">
-          <span class="dim" style="font-size:11px">分钟</span>
-          <button class="btn sm" id="btnCkScheduleSave">保存</button>
-          <span class="dim" id="ckScheduleState" style="font-size:11px"></span>
-        </div>
-      </div>
-      <label style="position:relative;display:inline-block;width:48px;height:26px;flex-shrink:0">
-        <input type="checkbox" id="autoCheckinToggle" style="opacity:0;width:0;height:0">
-        <span id="autoCheckinSlider" style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;transition:.3s;border-radius:26px"></span>
-      </label>
-    </div>
-    <div class="hint" style="margin-top:0">
-      签到入口已合并到下方「各供应商额度 → 全部供应商签到」，覆盖 WorkBuddy / Trae / 小浣熊 / Loomy 等所有支持签到的供应商；每个账号的签到状态也在那一行里查。
-    </div>
-    <div id="checkinSummary" style="margin-top:8px"></div>
-    <div id="checkinBox"></div>
-  </div>
-
-  <div class="card">
-    <h2>全供应商签到 <span class="dim" id="ckAllHead"></span></h2>
-    <div class="btnrow" style="margin-top:0">
-      <button class="btn primary" id="btnCkAllRun">立即签到（全部供应商）</button>
-      <button class="btn" id="btnCkAllRefresh">刷新签到状态</button>
-    </div>
-    <div class="hint" style="margin-top:0">
-      覆盖 7 家：WorkBuddy / MiniMax / 小浣熊 / Loomy / Trae / ZCode / Qoder。
-      没登录的家也会列出来（显示「未登录」），登录完回来点「刷新签到状态」就能直接看到并签到。
-      自动签到由后台守护进程按上面的执行小时跑，面板关掉也照样跑。
-    </div>
-    <div id="ckAllBox" style="margin-top:10px"><span class="dim">点「刷新签到状态」看每家的今日状态</span></div>
-  </div>
-
-  <div class="card">
-    <h2>WorkBuddy 积分明细</h2>
-    <details class="fold">
-      <summary>
-        <span class="fold-title">包级明细</span>
-        <span class="fold-badge" id="creditTotal"></span>
-        <span class="fold-hint">点开看有效包 / 已耗尽</span>
-      </summary>
-      <div class="fold-body">
-        <div class="hint" style="margin-top:0">
-          只有 WorkBuddy 有「资源包」概念（其它供应商看上方「各供应商额度」即可）。这里显示每个包还剩多少、哪些已耗尽。
-        </div>
-        <div class="btnrow" style="margin-top:6px">
-          <button class="btn" id="btnRefreshCredits">刷新包明细</button>
-        </div>
-        <div id="creditBox" style="margin-top:10px"><span class="dim">点「刷新包明细」查询各账号的资源包</span></div>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2>各供应商额度 <span class="dim" id="allowTotal"></span></h2>
-    <div class="btnrow" style="margin-top:0">
-      <button class="btn" id="btnRefreshAllowance">刷新全部额度</button>
-      <button class="btn primary" id="btnCheckinAll">全部供应商签到</button>
-    </div>
-    <div class="hint" style="margin-top:0">
-      覆盖所有接了额度接口的供应商（WorkBuddy / Trae / 小浣熊 / Loomy 等）。「读不到」不等于「已用尽」。
-    </div>
-    <div id="allowBox" style="margin-top:10px"><span class="dim">点「刷新全部额度」逐个供应商查询</span></div>
-    <div id="checkinAllBox" style="margin-top:8px"></div>
-  </div>
-
-  <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
-    <div style="font-size:14px;font-weight:600;color:var(--fg)">调试与测试</div>
-    <div style="font-size:11px;color:var(--dim);margin-top:2px">手动触发、思考强度</div>
-  </div>
-  <div class="card">
-    <h2>手动执行</h2>
-    <div class="hint" style="margin-top:0">
-      立即跑一遍全套：活跃上报 → 签到 → 连登 → 领赠礼 → 补偿 → 补签卡 → 领养 → 出行 → 抽奖。
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnRunTasks">一键跑全套任务</button>
-      <button class="btn" id="btnTaskStatus">查看任务状态</button>
-    </div>
-    <div id="taskSummary" style="margin-top:8px"></div>
-    <div id="taskBox"></div>
-  </div>
-
-  <div class="card">
-    <h2>思考强度</h2>
-    <div class="hint" style="margin-top:0">
-      控制模型「想多久」。不同上游参数名不一样（reasoning_effort / thinking budget / thinking_enabled），
-      网关自动按协议翻译。客户端也能在模型名后面加后缀单独覆盖：<code>workbuddy/glm-5.3:high</code>
-    </div>
-    <div class="field">
-      <label>生效方式</label>
-      <select id="effortMode" autocomplete="off">
-        <option value="auto">auto — 客户端带了就用客户端的，没带用下面这个</option>
-        <option value="force">force — 无条件用下面这个，覆盖客户端</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>默认档位</label>
-      <select id="effortLevel" autocomplete="off">
-        <option value="">跟随请求（客户端发什么就是什么）</option>
-        <option value="off">关闭思考</option>
-        <option value="low">低 —— 快，省 token</option>
-        <option value="medium">中</option>
-        <option value="high">高 —— 默认推荐</option>
-        <option value="xhigh">极高</option>
-        <option value="max">拉满 —— 最慢最贵</option>
-      </select>
-    </div>
-    <div class="btnrow">
-      <button class="btn primary" id="btnSaveEffort">保存</button>
-      <button class="btn" id="btnReloadEffort">重新加载</button>
-    </div>
-    <div id="effortMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
-  </div>
-
   <div class="card">
     <h2>可用模型 <span class="dim" id="modelCount"></span></h2>
     <div class="btnrow" style="margin-top:0">
+      <button class="btn" id="btnOvSync">同步上游模型目录</button>
       <button class="btn" id="btnOvProbe">检测可用性</button>
       <button class="btn" id="btnOvOnlyOk">只勾可用</button>
       <button class="btn" id="btnOvAll">全选</button>
@@ -516,8 +383,21 @@
       不允许（账号类型不支持）、本站无（该站没这模型）、账号无额度（换有额度的号再测）、无产出（上游接了但没内容）。
     </div>
 
+    <div id="ovSyncMsg" style="margin-top:8px"></div>
     <div id="models" style="margin-top:10px"><span class="dim">加载中…</span></div>
     <div class="hint">勾中的模型才会出现在 <code>/v1/models</code>；未勾中的模型名调用会被拒。调用时写 <code>供应商id/模型名</code>，例如 <code>workbuddy/glm-5.3</code>。</div>
+  </div>
+
+  <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
+    <div style="font-size:14px;font-weight:600;color:var(--fg)">运行概览</div>
+    <div style="font-size:11px;color:var(--dim);margin-top:2px">进程健康、请求与账号池状态</div>
+  </div>
+  <div class="card">
+    <h2>运行状态</h2>
+    <div class="statgrid" id="statGrid"><div class="dim">加载中…</div></div>
+    <div class="hint" style="margin-bottom:0">
+      自动任务、签到、额度与手动执行已经移到独立的「任务」页（左下角第二个标签）。
+    </div>
   </div>
 </section>
 
@@ -598,14 +478,21 @@
       </summary>
       <div class="fold-body">
         <div class="dim" style="font-size:11px;margin-bottom:8px">
-          填了这里就走「自定义供应商」完整校验：id 必须以 <code>custom-</code> 开头，
+          打开总开关才按「自定义供应商」存盘（id 须以 <code>custom-</code> 开头，名称必填）。
           地址只接受 HTTP 或 HTTPS 根地址（不能带凭据/查询/路径穿越），
           请求头不能覆盖传输层与网关安全头。
         </div>
         <div class="field">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="fPcustomOn" style="width:auto;margin:0">
+            <span>按自定义中转站保存（覆盖当前供应商的协议/认证/请求头/Key 列表）</span>
+          </label>
+          <div class="dim" id="fPcustomState" style="font-size:11px;margin-top:4px"></div>
+        </div>
+        <div class="field">
           <label>上游协议</label>
           <select id="fPprotocol">
-            <option value="">（不用，走 kind 推导）</option>
+            <option value="">（自定义默认 openai；非自定义忽略此项）</option>
             <option value="openai">openai — /chat/completions</option>
             <option value="responses">responses — /responses</option>
             <option value="anthropic">anthropic — /messages</option>
@@ -831,6 +718,143 @@
     </div>
     <div id="ioBox" class="dim" style="margin-top:8px;font-size:12px"></div>
   </div>
+</section>
+
+<!-- ==================== 任务（自动任务 / 签到 / 额度） ==================== -->
+<section class="page" id="page-tasks">
+  <div class="grp-head" style="margin:0 0 8px;padding:6px 0">
+    <div style="font-size:14px;font-weight:600;color:var(--fg)">自动任务与签到</div>
+    <div style="font-size:11px;color:var(--dim);margin-top:2px">定时跑、手动跑、看每家的今日状态</div>
+  </div>
+  <div class="card">
+    <h2>WorkBuddy 任务中心</h2>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 10px;background:#0b0f14;border-radius:8px">
+      <div>
+        <div style="font-size:13px">自动任务</div>
+        <div class="dim" style="font-size:11px">每天 <span id="autoHours">09:00 / 21:00</span> 自动跑全套 10 项：上报 → 签到 → 连登 → 赠礼 → 补偿 → 补签 → 领养 → 出行 → 抽奖</div>
+        <div style="display:flex;align-items:center;gap:6px;margin-top:6px;flex-wrap:wrap">
+          <span class="dim" style="font-size:11px">执行时间</span>
+          <input id="ckHoursInput" type="text" placeholder="9,21" style="width:90px;font-size:12px;padding:2px 6px" title="逗号分隔的小时，留空=关闭自动签到">
+          <span class="dim" style="font-size:11px">点</span>
+          <span class="dim" style="font-size:11px;margin-left:8px">检查间隔</span>
+          <input id="ckIntervalInput" type="number" min="1" max="60" placeholder="10" style="width:60px;font-size:12px;padding:2px 6px" title="多久看一眼时钟（分钟），1~60">
+          <span class="dim" style="font-size:11px">分钟</span>
+          <button class="btn sm" id="btnCkScheduleSave">保存</button>
+          <span class="dim" id="ckScheduleState" style="font-size:11px"></span>
+        </div>
+      </div>
+      <label style="position:relative;display:inline-block;width:48px;height:26px;flex-shrink:0">
+        <input type="checkbox" id="autoCheckinToggle" style="opacity:0;width:0;height:0">
+        <span id="autoCheckinSlider" style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;transition:.3s;border-radius:26px"></span>
+      </label>
+    </div>
+    <div class="hint" style="margin-top:0">
+      签到入口就是下方「全供应商签到」，覆盖 WorkBuddy / Trae / 小浣熊 / Loomy 等所有支持签到的供应商；每个账号的签到状态也在那一行里查。
+    </div>
+    <div id="checkinSummary" style="margin-top:8px"></div>
+    <div id="checkinBox"></div>
+  </div>
+
+  <div class="card">
+    <h2>全供应商签到 <span class="dim" id="ckAllHead"></span></h2>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn primary" id="btnCkAllRun">立即签到（全部供应商）</button>
+      <button class="btn" id="btnCkAllRefresh">刷新签到状态</button>
+    </div>
+    <div class="hint" style="margin-top:0">
+      覆盖 7 家：WorkBuddy / MiniMax / 小浣熊 / Loomy / Trae / ZCode / Qoder。
+      没登录的家也会列出来（显示「未登录」），登录完回来点「刷新签到状态」就能直接看到并签到。
+      自动签到由后台守护进程按上面的执行小时跑，面板关掉也照样跑。
+    </div>
+    <div id="ckAllBox" style="margin-top:10px"><span class="dim">点「刷新签到状态」看每家的今日状态</span></div>
+  </div>
+
+  <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
+    <div style="font-size:14px;font-weight:600;color:var(--fg)">额度与积分</div>
+    <div style="font-size:11px;color:var(--dim);margin-top:2px">各供应商额度、WorkBuddy 资源包明细</div>
+  </div>
+  <div class="card">
+    <h2>各供应商额度 <span class="dim" id="allowTotal"></span></h2>
+    <div class="btnrow" style="margin-top:0">
+      <button class="btn" id="btnRefreshAllowance">刷新全部额度</button>
+      <button class="btn primary" id="btnCheckinAll">全部供应商签到</button>
+    </div>
+    <div class="hint" style="margin-top:0">
+      覆盖所有接了额度接口的供应商（WorkBuddy / Trae / 小浣熊 / Loomy 等）。「读不到」不等于「已用尽」。
+    </div>
+    <div id="allowBox" style="margin-top:10px"><span class="dim">点「刷新全部额度」逐个供应商查询</span></div>
+    <div id="checkinAllBox" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>WorkBuddy 积分明细</h2>
+    <details class="fold">
+      <summary>
+        <span class="fold-title">包级明细</span>
+        <span class="fold-badge" id="creditTotal"></span>
+        <span class="fold-hint">点开看有效包 / 已耗尽</span>
+      </summary>
+      <div class="fold-body">
+        <div class="hint" style="margin-top:0">
+          只有 WorkBuddy 有「资源包」概念（其它供应商看上方「各供应商额度」即可）。这里显示每个包还剩多少、哪些已耗尽。
+        </div>
+        <div class="btnrow" style="margin-top:6px">
+          <button class="btn" id="btnRefreshCredits">刷新包明细</button>
+        </div>
+        <div id="creditBox" style="margin-top:10px"><span class="dim">点「刷新包明细」查询各账号的资源包</span></div>
+      </div>
+    </details>
+  </div>
+
+  <div class="grp-head" style="margin:16px 0 8px;padding:6px 0;border-top:1px solid var(--line)">
+    <div style="font-size:14px;font-weight:600;color:var(--fg)">调试与测试</div>
+    <div style="font-size:11px;color:var(--dim);margin-top:2px">手动触发、思考强度</div>
+  </div>
+  <div class="card">
+    <h2>手动执行</h2>
+    <div class="hint" style="margin-top:0">
+      立即跑一遍全套：活跃上报 → 签到 → 连登 → 领赠礼 → 补偿 → 补签卡 → 领养 → 出行 → 抽奖。
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnRunTasks">一键跑全套任务</button>
+      <button class="btn" id="btnTaskStatus">查看任务状态</button>
+    </div>
+    <div id="taskSummary" style="margin-top:8px"></div>
+    <div id="taskBox"></div>
+  </div>
+
+  <div class="card">
+    <h2>思考强度</h2>
+    <div class="hint" style="margin-top:0">
+      控制模型「想多久」。不同上游参数名不一样（reasoning_effort / thinking budget / thinking_enabled），
+      网关自动按协议翻译。客户端也能在模型名后面加后缀单独覆盖：<code>workbuddy/glm-5.3:high</code>
+    </div>
+    <div class="field">
+      <label>生效方式</label>
+      <select id="effortMode" autocomplete="off">
+        <option value="auto">auto — 客户端带了就用客户端的，没带用下面这个</option>
+        <option value="force">force — 无条件用下面这个，覆盖客户端</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>默认档位</label>
+      <select id="effortLevel" autocomplete="off">
+        <option value="">跟随请求（客户端发什么就是什么）</option>
+        <option value="off">关闭思考</option>
+        <option value="low">低 —— 快，省 token</option>
+        <option value="medium">中</option>
+        <option value="high">高 —— 默认推荐</option>
+        <option value="xhigh">极高</option>
+        <option value="max">拉满 —— 最慢最贵</option>
+      </select>
+    </div>
+    <div class="btnrow">
+      <button class="btn primary" id="btnSaveEffort">保存</button>
+      <button class="btn" id="btnReloadEffort">重新加载</button>
+    </div>
+    <div id="effortMsg" class="dim" style="font-size:12px;margin-top:6px"></div>
+  </div>
+
 </section>
 
 <!-- ==================== 4. 用量 ==================== -->
@@ -1452,6 +1476,7 @@
 <!-- ==================== 底部标签栏 ==================== -->
 <nav class="tabs">
   <button class="tab active" data-tab="overview"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>总览</button>
+  <button class="tab" data-tab="tasks"><svg class="ico" viewBox="0 0 24 24"><path d="M8 4h9.5A2.5 2.5 0 0 1 20 6.5V20l-4-2.4L12 20l-4-2.4L4 20V6.5A2.5 2.5 0 0 1 6.5 4H8Z"/><path d="M8.5 9.5h7"/><path d="M8.5 13h4.5"/></svg>任务</button>
   <button class="tab" data-tab="providers"><svg class="ico" viewBox="0 0 24 24"><path d="M4 8.5 12 4l8 4.5-8 4.5-8-4.5Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg>供应商</button>
   <button class="tab" data-tab="groups"><svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="6" r="2.6"/><circle cx="12" cy="18" r="2.6"/><path d="M8.6 6h6.8"/><path d="M7.4 8.3 10.8 15.6"/><path d="M16.6 8.3 13.2 15.6"/></svg>路由</button>
   <button class="tab" data-tab="accounts"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.6-4 4.2-6 7.5-6s5.9 2 7.5 6"/></svg>账号</button>
@@ -1671,7 +1696,16 @@ on('keyTop', 'keydown', (e) => {
 
 /* ===================== 标签页切换 ===================== */
 const LOADERS = {
-  overview: async () => { await loadOverview(); await loadEffort(); await loadHealth(); await loadSchedule(); await loadPortNotice(); },
+  overview: async () => { await loadOverview(); await loadHealth(); await loadPortNotice(); },
+  // 「任务」页：自动任务开关与执行时间、签到、额度、积分、手动跑批、思考强度
+  tasks: async () => {
+    await loadSchedule();
+    await loadCheckinStatus();
+    await loadAllowanceAll();
+    await loadCredits();
+    await loadTaskStatus();
+    await loadEffort();
+  },
   providers: async () => { await loadProviders(); await loadProbeProviders(); },
   accounts: loadAccountsTab,
   // 注意：同一个键只能定义一次。之前 usage 写了两次，
@@ -2273,10 +2307,12 @@ on('btnCopyApiKey', 'click', () => {
 });
 
 // ---------- 模型目录同步 ----------
-async function syncModels() {
+// boxId 决定结果写哪里：供应商页写 syncMsg，总览页写 ovSyncMsg。
+async function syncModels(boxId) {
+  const out = el(typeof boxId === 'string' ? boxId : 'syncMsg') || el('syncMsg');
   const btn = el('btnSyncModels');
   if (btn) btn.disabled = true;
-  el('syncMsg').innerHTML = '<span class="dim">正在从上游拉取模型目录…</span>';
+  if (out) out.innerHTML = '<span class="dim">正在从上游拉取模型目录…</span>';
   try {
     const d = await api('/api/providers/sync', { method: 'POST', body: {} });
     const rows = d.providers || [];
@@ -2292,12 +2328,13 @@ async function syncModels() {
           esc(p.error || '失败') + '</span></div>';
       }
     });
-    el('syncMsg').innerHTML = html || '<span class="dim">没有可同步的供应商</span>';
+    if (out) out.innerHTML = html || '<span class="dim">没有可同步的供应商</span>';
     toast('模型目录已同步，共 ' + (d.modelTotal || 0) + ' 个模型', 'ok');
-    // 刷新模型列表
-    if (typeof loadProviders === 'function') loadProviders();
+    // 刷新供应商与模型列表（总览页的勾选列表要跟着变）
+    if (typeof loadProviders === 'function') await loadProviders();
+    try { await loadOverview(); } catch (e) { /* 忽略 */ }
   } catch (e) {
-    el('syncMsg').innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+    if (out) out.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
     toast(e.message, 'err');
   } finally { if (btn) btn.disabled = false; }
 }
@@ -2935,9 +2972,9 @@ on('btnRunTasks', 'click', async (e) => {
   } finally { btn.disabled = false; }
 });
 
-on('btnTaskStatus', 'click', async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
+// 任务状态（宠物 / 连登 / 补签卡）——「任务」页进来就自动刷一次
+async function loadTaskStatus() {
+  if (!el('taskBox')) return;
   el('taskBox').innerHTML = '<span class="dim">加载中…</span>';
   try {
     const d = await api('/api/workbuddy/tasks/status');
@@ -2966,8 +3003,13 @@ on('btnTaskStatus', 'click', async (e) => {
     el('taskSummary').innerHTML = '<span class="dim">只读查询，不会改动任何状态</span>';
   } catch (err) {
     el('taskBox').innerHTML = '<span class="err">' + esc(err.message) + '</span>';
-    toast(err.message, 'err');
-  } finally { btn.disabled = false; }
+  }
+}
+
+on('btnTaskStatus', 'click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try { await loadTaskStatus(); } finally { btn.disabled = false; }
 });
 
 on('btnCheckin', 'click', async (e) => {
@@ -3042,6 +3084,20 @@ function updateKindHint() {
 }
 
 on('fPkind', 'change', updateKindHint);
+
+// 自定义中转站总开关的状态提示：勾上就提示会覆盖哪些字段
+function updateCustomState() {
+  const on = !!(el('fPcustomOn') && el('fPcustomOn').checked);
+  const st = el('fPcustomState');
+  if (st) {
+    st.className = on ? 'warn' : 'dim';
+    st.textContent = on
+      ? '已启用：保存会写入协议 / 认证方式 / 请求头 / Key 列表，id 必须是 custom-*'
+      : '未启用：按普通供应商保存，下面的协议与请求头不会写进配置';
+  }
+  if (on && el('fPcustomBox') && !el('fPcustomBox').open) el('fPcustomBox').open = true;
+}
+on('fPcustomOn', 'change', updateCustomState);
 
 function renderProviderSelect() {
   const sel = el('fAprov');
@@ -3448,6 +3504,18 @@ function editProvider(id) {
   el('fPkey').value = '';               // 脱敏值不回填，留空 = 不改
   el('fPkey').placeholder = '留空表示不修改（现有 key 不回显）';
   el('fPmodels').value = (p.models || []).join(', ');
+  // 自定义中转站的字段要回填，否则「编辑 → 保存」会把已有的协议/认证/请求头清空，
+  // 后端随之判「不支持的上游协议」，表现为「改个名字也保存失败」。
+  const isCustom = p.type === 'custom-api' || String(p.id || '').toLowerCase().indexOf('custom-') === 0;
+  if (el('fPcustomOn')) el('fPcustomOn').checked = isCustom;
+  if (el('fPprotocol')) el('fPprotocol').value = p.protocol || '';
+  if (el('fPauthmode')) el('fPauthmode').value = p.authMode || 'auto';
+  if (el('fPheaders')) {
+    el('fPheaders').value = Object.keys(p.headers || {})
+      .map((k) => k + ': ' + p.headers[k]).join('\n');
+  }
+  if (el('fPkeys')) el('fPkeys').value = '';   // 已有 Key 不回显；留空 = 不改
+  updateCustomState();
   el('btnProvCancel').hidden = false;
   updateKindHint();
   el('provFormCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -3470,8 +3538,10 @@ function resetProviderForm() {
   if (el('fPauthmode')) el('fPauthmode').value = 'auto';
   if (el('fPheaders')) el('fPheaders').value = '';
   if (el('fPkeys')) el('fPkeys').value = '';
+  if (el('fPcustomOn')) el('fPcustomOn').checked = false;
   if (el('fPcustomBox')) el('fPcustomBox').open = false;
   el('btnProvCancel').hidden = true;
+  updateCustomState();
   updateKindHint();
 }
 
@@ -3510,11 +3580,22 @@ on('btnProvSave', 'click', async (e) => {
   const mwAuth = el('fPauthmode') ? el('fPauthmode').value : '';
   const mwHeaders = parseHeaderLines(el('fPheaders') ? el('fPheaders').value : '');
   const mwKeys = (el('fPkeys') ? el('fPkeys').value : '').split(/[\r\n]+/).map(x => x.trim()).filter(Boolean);
+  const customOn = !!(el('fPcustomOn') && el('fPcustomOn').checked);
   if (mwProto) body.protocol = mwProto;
-  if (mwAuth && mwAuth !== 'auto') body.authMode = mwAuth;
+  if (mwAuth) body.authMode = mwAuth;
   if (Object.keys(mwHeaders).length) body.headers = mwHeaders;
   if (mwKeys.length) body.keys = mwKeys;
-  if (id.toLowerCase().startsWith('custom-') || mwProto || mwAuth === 'headers' || mwKeys.length) {
+  if (customOn) {
+    if (!/^custom-[a-z0-9][a-z0-9-]{0,55}$/.test(id)) {
+      toast('自定义中转站的 id 必须以 custom- 开头（小写字母/数字/连字符）', 'err');
+      el('fPid').focus();
+      return;
+    }
+    if (!body.name) {
+      toast('自定义中转站必须填显示名称', 'err');
+      el('fPname').focus();
+      return;
+    }
     body.type = 'custom-api';
   }
   btn.disabled = true;
@@ -5560,7 +5641,18 @@ async function pollOnce(kind, start, gen, extra) {
   }
 }
 
-on('btnSyncModels', 'click', syncModels);
+on('btnSyncModels', 'click', () => syncModels('syncMsg'));
+// 总览页「同步上游模型目录」：和供应商页共用同一套逻辑，结果就近显示在接入模型卡里
+on('btnOvSync', 'click', (e) => {
+  const btn = e.currentTarget;
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '同步中…';
+  Promise.resolve(syncModels('ovSyncMsg')).finally(() => {
+    btn.disabled = false;
+    btn.textContent = old;
+  });
+});
 on('autoCheckinToggle', 'change', toggleAutoCheckin);
 on('btnPortSwitch', 'click', switchPort);
 on('btnPortKeep', 'click', () => { const b = el('portNotice'); if (b) b.style.display = 'none'; });

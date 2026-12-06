@@ -1,6 +1,15 @@
 # All In Go 版功能清单
 
-版本：v1.113.0-go（对齐上游 All-in 1.2.160）
+版本：v1.162.0-go（对齐上游 All-in 1.3.0-test）
+
+## v1.162.0 变更（2026-12-06）
+- **面板重构**：总览页顺序改为 接入配置 → 接入模型（同步上游模型 + 检测可用性 + 勾选）→ 运行概览；自动任务、签到、额度、积分、手动跑批、思考强度移到独立「任务」页。回归测试 `panel_layout_test.go` 锁住布局。
+- **修自定义中转站 bug**：编辑已有 custom 供应商再保存不再报「不支持的上游协议」——加显式「按自定义中转站保存」开关、编辑时回填协议/认证/请求头、后端对显式 `type=custom-api` 做协议/认证默认值兜底；`/api/providers` 回传 type/protocol/authMode/headers 供前端回填。
+- **对齐上游 1.3.0-test 协议兼容机制**（`internal/gateway/compat_retry.go`）：
+  - PrefillCompat：非原生 Anthropic 客户端以纯 assistant 消息结尾、上游拒 assistant prefill 时，补一条最小 user 轮（`Continue.` / compact 场景写摘要）单次重发；原生 `/v1/messages` 不代猜。
+  - AnthropicShapesPolicy：`messages[i].role == "system"` 被拒时，把内联 system 折叠到顶层 `system` 字段单次重发。
+  - 只认 400/422，畸形错误体视为证据不足放弃，同账号同 attempt 重发不消耗换号次数，`[COMPAT]` 日志可追踪。
+- 承接 v1.161.0：WorkBuddy 首字节超时 6s→20s、网络类失败禁用封顶 2 分钟、签到状态文案澄清。
 
 ## 协议入口
 - OpenAI：`/v1/chat/completions`、`/v1/models`、`/v1/responses`、`/v1/images/generations`

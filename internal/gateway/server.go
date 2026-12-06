@@ -680,6 +680,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// refusalRetried 记录 WorkBuddy「可修复拒答」的改写重发次数
 	// （unapproved channel / illegal api invocation，见 refusal.go）
 	refusalRetried := 0
+	// compatRetried 记录「协议兼容改写」重发次数（prefill / 内联 system，见 compat_retry.go）
+	compatRetried := 0
 	// reserveBlocked 表示本次失败是「保底严格模式拦住了所有账号」
 	reserveBlocked := false
 	softRetries := 0
@@ -1495,6 +1497,25 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					}
 				}
 
+				// 协议兼容改写（对齐上游 PrefillCompat / AnthropicShapesPolicy）。
+				// 这类拒绝同样带 retry:false，但属于「换个请求体就能过」，
+				// 必须放在 RetryForbidden 之前，和签名/拒答自愈同一个层次。
+				if compatRetried < maxCompatRetries {
+					// 原生 Anthropic /v1/messages 客户端的 prefill 不代补全；
+					// 但内联 system 折叠对所有客户端都适用。
+					nativeAnthropic := proto == protocolAnthropic
+					if fixed, why := TryCompatRewrite(stepBody, resp.StatusCode, string(sniff), nativeAnthropic); fixed != nil {
+						resp.Body.Close()
+						compatRetried++
+						stepBody = fixed
+						log.Printf("[COMPAT] %s，改写后重发第 %d 次: %s/%s",
+							why, compatRetried, sp.ID, acct.ID)
+						// 同账号、同 attempt 重发，不消耗换号次数
+						attempt--
+						continue
+					}
+				}
+
 				// 上游明确要求不重试时，直接停下。
 				// 继续换号只会白耗配额，还可能被上游判为异常调用。
 				if fallback.RetryForbidden(string(sniff)) {
@@ -2301,6 +2322,9 @@ const (
 	// maxRefusalRetries 是可修复拒答的最大改写次数。
 	// 先补逗号、再试 system→user，两次足够；再不过说明不是这两类问题。
 	maxRefusalRetries = 2
+	// maxCompatRetries 是协议兼容改写（prefill / 内联 system）的重发上限。
+	// 这类是确定性格式修正，一次就够；多次不成功说明问题不在这。
+	maxCompatRetries = 1
 )
 
 // maxSoftRetries 是「上游瞬态拒绝」的原地重发次数。
