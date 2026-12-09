@@ -462,12 +462,27 @@ func (sc ScheduleConfig) Hours() []int {
 }
 
 // APIKey 是发给客户端的调用凭据（可与主网关口令并存）。
+//
+// 限额字段（2026-12 从 38 服务器 keysvc 移植）：
+//   - ExpiresAt 毫秒时间戳；0 表示永不过期；
+//   - QuotaTokens 累计 token 上限；0 表示不限；
+//   - DailyQuota 每日 token 上限；0 表示不限；
+//   - IPAllowlist 允许的 IP/CIDR；空表示不限制；
+//   - Models 允许的模型白名单；空表示不限制，支持 `*` 后缀通配。
+//
+// 实际用量不写进配置文件：每次请求都回写整份 config 既慢又容易和面板编辑
+// 互相覆盖，单独落在 key-usage.json（见 gateway/key_usage.go）。
 type APIKey struct {
-	ID        string `json:"id"`
-	Note      string `json:"note,omitempty"`
-	Key       string `json:"key"`
-	Enabled   *bool  `json:"enabled,omitempty"`
-	CreatedAt int64  `json:"createdAt,omitempty"`
+	ID          string   `json:"id"`
+	Note        string   `json:"note,omitempty"`
+	Key         string   `json:"key"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+	CreatedAt   int64    `json:"createdAt,omitempty"`
+	ExpiresAt   int64    `json:"expiresAt,omitempty"`
+	QuotaTokens int64    `json:"quotaTokens,omitempty"`
+	DailyQuota  int64    `json:"dailyQuota,omitempty"`
+	IPAllowlist []string `json:"ipAllowlist,omitempty"`
+	Models      []string `json:"models,omitempty"`
 }
 
 // IsEnabled 默认启用。

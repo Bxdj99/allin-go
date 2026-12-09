@@ -3,4 +3,4 @@ name=All In
 version=v1.164.0-go
 versionCode=219800
 author=M0SS
-description=**v1.164.0 登录不再挤掉网关面板**：①OAuth 回调页去掉自动 location.href 跳回面板，改为静止回调页 + postMessage + 用户主动点的「切回网关面板」按钮；②「在浏览器打开」改新标签打开，网关页留在原地；③面板 onBackToPanel 兜底：visibilitychange / pageshow(bfcache) / focus 三处触发，切回来无条件恢复浮条并即时查登录态。承接 v1.163.0 登录竞态修复与流式复读熔断。
+description=**v1.164.0-go + 1235 移植**：新增 Anthropic `/v1/messages` 流式转换与 `/v1/messages/count_tokens`；API Key 支持到期/累计与每日 token 配额/IP 白名单/模型白名单（面板「API Key」→「限额」）；账号池按实测 tokens/s 优先快号，上游风控时自动暂停。原 v1.164.0：登录不再挤掉网关面板；OAuth 回调页改静止页 + postMessage；「在浏览器打开」改新标签；面板返回兜底；流式复读熔断。

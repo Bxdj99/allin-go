@@ -4784,6 +4784,12 @@ function failKind(msg) {
 
 // stateBadge: 一行渲染出当前状态（含冷却倒计时）
 function stateBadge(r) {
+  if (r.riskPaused === true) {
+    const sec = Number(r.riskRemainSec || 0);
+    const t = sec >= 60 ? Math.round(sec / 60) + ' 分钟' : sec + ' 秒';
+    return '<span class="badge err">风控暂停 · 剩 ' + esc(t) + '</span>' +
+      (r.riskReason ? '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.riskReason).slice(0, 40)) + '</div>' : '');
+  }
   if (r.cooling === true) {
     const sec = Number(r.coolRemainSec || 0);
     const k = failKind(r.lastFailure);
@@ -4899,7 +4905,9 @@ async function loadAccountStatus() {
         return '<tr><td>' + esc(accountLabel(r.key)) +
           '<div class="dim" style="font-size:11px">' + esc(providerLabel(r.key)) + '</div></td>' +
           '<td class="num">' + esc(bal) + '</td>' +
-          '<td>' + stateBadge(r) + '</td>' +
+          '<td>' + stateBadge(r) +
+            (r.speedTps ? '<div class="dim" style="font-size:11px">' + esc(r.speedTps) + ' tok/s</div>' : '') +
+          '</td>' +
           '<td class="num"><span class="ok">' + esc(r.successes || 0) + '</span>' +
             ' / <span class="err">' + esc(r.failures || 0) + '</span></td>' +
           '</tr>';
@@ -4929,6 +4937,7 @@ async function loadPool() {
         '<td class="num">' + esc(r.successes || 0) + '</td>' +
         '<td class="num">' + esc(r.failures || 0) + '</td>' +
         '<td>' + stateBadge(r) +
+        (r.speedTps ? '<div class="dim" style="font-size:11px">' + esc(r.speedTps) + ' tok/s</div>' : '') +
         (r.lastUsedSec != null ? '<div class="dim" style="font-size:11px">' + esc(fmtAgo(r.lastUsedSec)) + '用过</div>' : '') +
         '</td></tr>').join('') +
       '</tbody></table></div>';
@@ -5207,12 +5216,28 @@ async function loadKeys() {
     } else {
       html += '<div style="margin-top:8px">';
       rows.forEach(k => {
+        const quota = Number(k.quotaTokens) || 0;
+        const daily = Number(k.dailyQuota) || 0;
+        const used = Number(k.usedTokens) || 0;
+        const usedDaily = Number(k.usedDaily) || 0;
+        const limits = [];
+        limits.push('累计 ' + used + (quota > 0 ? ' / ' + quota : ' / 不限'));
+        if (daily > 0) limits.push('今日 ' + usedDaily + ' / ' + daily);
+        if (k.expiresAt) {
+          const exp = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
+          limits.push('到期 ' + new Date(exp).toLocaleDateString());
+        }
+        if (k.ipAllowlist && k.ipAllowlist.length) limits.push('IP ' + k.ipAllowlist.join(','));
+        if (k.models && k.models.length) limits.push('模型 ' + k.models.join(','));
         html += '<div class="kv" style="align-items:center">' +
           '<span>' + esc(k.note || k.id) + ' <code class="dim">' + esc(k.preview) + '</code>' +
-          (k.enabled ? '' : ' <span class="err">(已停用)</span>') + '</span>' +
+          (k.enabled ? '' : ' <span class="err">(已停用)</span>') +
+          '<span class="dim" style="display:block;font-size:12px;margin-top:2px">' + esc(limits.join(' · ')) + '</span>' +
+          '</span>' +
           '<span>' +
             '<button class="btn sm" data-keytoggle="' + esc(k.id) + '" data-on="' + (k.enabled ? '0' : '1') + '">' +
               (k.enabled ? '停用' : '启用') + '</button> ' +
+            '<button class="btn sm" data-keyedit="' + esc(k.id) + '">限额</button> ' +
             '<button class="btn sm danger" data-keydel="' + esc(k.id) + '">删除</button>' +
           '</span></div>';
       });
@@ -5239,8 +5264,81 @@ async function loadKeys() {
         } catch (e) { toast(e.message, 'err'); }
       });
     });
+    box.querySelectorAll('[data-keyedit]').forEach(b => {
+      b.addEventListener('click', () => {
+        const k = rows.find(r => r.id === b.dataset.keyedit);
+        editKeyLimits(k);
+      });
+    });
   } catch (e) {
     box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+// keyLimitString 把当前限额拼成一行，供「限额」按钮的输入框回显。
+function keyLimitString(k) {
+  if (!k) return '';
+  const parts = [];
+  if (k.quotaTokens) parts.push('quota=' + k.quotaTokens);
+  if (k.dailyQuota) parts.push('daily=' + k.dailyQuota);
+  if (k.expiresAt) {
+    const ms = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
+    parts.push('expire=' + new Date(ms).toISOString().slice(0, 10));
+  }
+  if (k.ipAllowlist && k.ipAllowlist.length) parts.push('ips=' + k.ipAllowlist.join(','));
+  if (k.models && k.models.length) parts.push('models=' + k.models.join(','));
+  return parts.join('; ');
+}
+
+// editKeyLimits 用一个单行格式编辑限额，避免为五种字段各弹一次输入框。
+// 留空表示「全部不限/清空」；quota=0 / daily=0 / expire=0 也可显式清除。
+async function editKeyLimits(k) {
+  if (!k) return;
+  const raw = prompt(
+    '限额设置（留空=全部不限/清空）\n' +
+    '格式：quota=累计token; daily=每日token; expire=YYYY-MM-DD; ips=IP或CIDR,逗号分隔; models=模型名,支持 workbuddy/*\n' +
+    '示例：quota=2000000; daily=200000; expire=2027-01-01; ips=127.0.0.1,192.168.1.0/24; models=workbuddy/glm-5.4',
+    keyLimitString(k));
+  if (raw === null) return;
+  const body = {
+    id: k.id,
+    quotaTokens: 0,
+    dailyQuota: 0,
+    expiresAt: 0,
+    ipAllowlist: [],
+    models: [],
+  };
+  for (const part of raw.split(/[;\n]+/)) {
+    const seg = part.trim();
+    if (!seg) continue;
+    const i = seg.indexOf('=');
+    if (i < 0) continue;
+    const key = seg.slice(0, i).trim().toLowerCase();
+    const val = seg.slice(i + 1).trim();
+    if (key === 'quota') body.quotaTokens = Math.max(0, parseInt(val, 10) || 0);
+    else if (key === 'daily') body.dailyQuota = Math.max(0, parseInt(val, 10) || 0);
+    else if (key === 'expire') {
+      if (!val || val === '0') { body.expiresAt = 0; continue; }
+      let ms = 0;
+      if (/^\d+$/.test(val)) {
+        ms = Number(val) < 1e12 ? Number(val) * 1000 : Number(val);
+      } else {
+        ms = new Date(val + 'T23:59:59').getTime();
+      }
+      if (!ms || isNaN(ms)) { toast('到期时间格式不对：' + val, 'err'); return; }
+      body.expiresAt = ms;
+    } else if (key === 'ips') {
+      body.ipAllowlist = val ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+    } else if (key === 'models') {
+      body.models = val ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+    }
+  }
+  try {
+    await api('/api/keys', { method: 'POST', body });
+    toast('限额已保存', 'ok');
+    loadKeys();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
   }
 }
 

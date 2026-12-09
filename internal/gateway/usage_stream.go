@@ -405,6 +405,9 @@ type usageCtx struct {
 	// accountID 是本次实际使用的账号，用于按账号统计积分消耗。
 	// 用户反馈「积分莫名少了」时，只能靠这个数据自证。
 	accountID string
+	// keyID 是本次请求使用的客户端 API Key（主口令为空）。
+	// 成功请求结束后按 in+out 累加到该 key 的配额用量。
+	keyID string
 	// creditStats 表示是否记账号级积分统计（面板可关）。
 	creditStats bool
 
@@ -417,6 +420,9 @@ type usageCtx struct {
 
 	// onCacheRate 把本次命中情况喂给账号池，供保底判断参考。
 	onCacheRate func(cacheRead, prompt int64, known bool)
+
+	// onSpeed 把本次生成速度喂给账号池，供「快号优先」排序使用。
+	onSpeed func(providerID, accountID string, tokens int, elapsed time.Duration)
 
 	// latencyMS 记录本次上游耗时，写进逐请求明细。
 	latencyMS int64
@@ -540,6 +546,10 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 		usageModel = c.defaultModel
 	}
 	recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	if ok && c.keyID != "" {
+		// 配额按「输入 + 输出」计；失败请求不扣，避免上游抖动把额度烧光。
+		recordKeyUsage(c.keyID, int64(u.In+u.Out))
+	}
 	if c.creditStats && c.accountID != "" {
 		recordAccountUsage(usageProvider, c.accountID, ok, u)
 	}
@@ -556,6 +566,12 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 				c.onCacheRate(u.CacheRead, int64(u.In), true)
 			}
 		}
+	}
+
+	// 生成速度：成功且确有输出时采样。非流式请求的 elapsed 里包含首字等待，
+	// 比真实吐字速度略低，但有 50 token 的样本门槛兜底，只影响排序不影响正确性。
+	if ok && c.onSpeed != nil && u.Out >= 50 && c.accountID != "" {
+		c.onSpeed(usageProvider, c.accountID, u.Out, time.Since(c.started))
 	}
 
 	// 把真实 token 数喂给选号调度器。

@@ -128,6 +128,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/models", s.withAuth(s.handleModels))
 	s.mux.HandleFunc("/v1/chat/completions", s.withAuth(s.handleChat))
 	s.mux.HandleFunc("/v1/messages", s.withAuth(s.handleMessages))
+	s.mux.HandleFunc("/v1/messages/count_tokens", s.withAuth(s.handleCountTokens))
 	s.mux.HandleFunc("/v1/responses", s.withAuth(s.handleResponses))
 	s.mux.HandleFunc("/v1/images/generations", s.withAuth(s.handleImages))
 	s.mux.HandleFunc("/v1/images/edits", s.withAuth(s.handleImagesEdits))
@@ -259,6 +260,9 @@ func (s *Server) Start(ctx context.Context) {
 	// 账号用量：启动时从磁盘恢复，之后定期落盘
 	s.loadAccountUsage()
 	s.startAccountUsageSaver(ctx)
+	// 客户端 API Key 的配额用量：同样启动时恢复、定期落盘。
+	s.loadKeyUsage()
+	s.startKeyUsageSaver(ctx)
 	// 质量/工具统计：同样落盘，避免重启归零（用户要求能长期统计）
 	s.initQualityPersist()
 	done := make(chan struct{})
@@ -286,14 +290,26 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		if got == "" {
 			got = r.URL.Query().Get("key")
 		}
-		if !keyAllowed(cfg, got) {
+		// 主口令直接放行（不参与 API Key 的到期/IP/配额约束）。
+		if cfg.Server.AuthKey != "" && got == cfg.Server.AuthKey {
+			next(w, r)
+			return
+		}
+		k := matchAPIKey(cfg, got)
+		if k == nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": "需要网关口令",
 				"hint":  "请求头带 Authorization: Bearer <authKey>，或在 URL 加 ?key=<authKey>",
 			})
 			return
 		}
-		next(w, r)
+		// 停用/过期/IP 白名单是「与请求内容无关」的约束，在鉴权阶段就拦住。
+		// 配额与模型白名单要等解析出 model 后再查（见 forward / count_tokens）。
+		if err := checkKeyStatus(k, clientIP(r)); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), apiKeyCtxKey{}, k)))
 	}
 }
 
@@ -497,12 +513,34 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 
 	var head struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
+		Model    string          `json:"model"`
+		Stream   bool            `json:"stream"`
+		Thinking json.RawMessage `json:"thinking"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil {
 		s.fail(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
 		return
+	}
+	// 只有客户端显式开启思考（thinking.type == "enabled"）才回 thinking 块；
+	// 没开启的客户端不认这种块，多出来反而可能被当异常。
+	thinkingOn := false
+	if len(head.Thinking) > 0 {
+		var th struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(head.Thinking, &th) == nil && th.Type == "enabled" {
+			thinkingOn = true
+		}
+	}
+
+	// API Key 的配额与模型白名单：必须在发往上游之前拦住，否则等于白花额度。
+	// 主口令没有这两项约束（apiKeyFromContext 为 nil）。
+	if k := apiKeyFromContext(r.Context()); k != nil {
+		if err := checkKeyAccess(k, clientIP(r), head.Model); err != nil {
+			log.Printf("[KEY] 拒绝 %s model=%q: %s", k.ID, head.Model, err.Error())
+			s.fail(w, keyErrStatus(err), err.Error())
+			return
+		}
 	}
 	// 工具使用统计：扫一遍请求体的 tools 与历史 tool_calls。
 	// 只读，不改 body —— 任何改写都会打乱缓存前缀。
@@ -542,6 +580,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 最终记账以真正提供服务的那个供应商/模型为准（见 usageCtx）。
 	uc := newUsageCtx(head.Model)
 	uc.creditStats = cfg.Server.CreditStatsEnabled()
+	uc.onSpeed = s.pool.RecordSpeed
+	if k := apiKeyFromContext(r.Context()); k != nil {
+		uc.keyID = k.ID
+	}
 	// 模型名允许带思考档位后缀：workbuddy/glm-5.3:high
 	modelNoSuffix, effortSuffix := splitModelEffort(head.Model)
 	// 客户端请求体里的档位也要能读到（resolveEffort 需要它做 auto 模式判断）
@@ -612,7 +654,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 必须走 forwardWebChat。之前漏了它 —— 请求掉进下面的通用转发，
 		// 原样发给 doubao.com 拿到 SSR HTML 直接透传，
 		// 客户端看到的是「HTTP 200 + 一堆网页」，也就是「假成功」。
-		s.forwardWebChat(w, r, p, kind, realModel, body, head.Stream, proto, uc)
+		s.forwardWebChat(w, r, p, kind, realModel, body, head.Stream, proto, thinkingOn, uc)
 		return
 	}
 	// DeepSeek 网页版整条链路自己走：端点、PoW、会话链、patch 流都和 OpenAI 兼容
@@ -641,9 +683,14 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 	if needBridge {
 		if head.Stream {
-			s.fail(w, http.StatusBadRequest,
-				"当前版本还不支持跨协议的流式转换（客户端是 "+string(proto)+"，上游是 "+string(upstreamProto)+"），请把 stream 设为 false")
-			return
+			// Anthropic 客户端 → OpenAI 上游的流式转换已实现（见
+			// relayAnthropicStream）。反方向（OpenAI 客户端 → Anthropic 上游）
+			// 仍只支持非流式，明确报错而不是把两种协议的 SSE 硬拼在一起。
+			if !(proto == protocolAnthropic && upstreamProto == protocolOpenAI) {
+				s.fail(w, http.StatusBadRequest,
+					"当前版本还不支持从 "+string(upstreamProto)+" 上游向 "+string(proto)+" 客户端的流式转换，请把 stream 设为 false")
+				return
+			}
 		}
 		if proto == protocolAnthropic && upstreamProto == protocolOpenAI {
 			upstreamBody, err = bridge.AnthropicToOpenAI(body, realModel)
@@ -1677,7 +1724,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				s.relayTrae(w, resp, head.Stream, needBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
 				return
 			}
-			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, sp.ID, r.Context(), uc, sigScope)
+			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, thinkingOn, sp.ID, r.Context(), uc, sigScope)
 			return
 		}
 
@@ -1742,7 +1789,7 @@ func hasOtherProviderAfter(chain []fallback.Step, cur fallback.Step, skip map[st
 // providerID 是真正提供服务的供应商（换号换模型后可能与请求最初选中的不同），
 // uc 是这条客户端请求的记账上下文。
 // sigScope 非空时，逐帧采集 WorkBuddy 的工具签名（见 wbSignatureScope）。
-func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
+func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, thinking bool, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
 	// 关闭传播：客户端断开后，上游读取要跟着退出。
 	//
 	// 之前这里是 `ctx, cancel := context.WithCancel(...)` 然后把 ctx 用 _ 丢掉，
@@ -1754,6 +1801,18 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	}
 	defer resp.Body.Close()
+
+	// 跨协议流式：Anthropic 客户端 → OpenAI 上游，逐帧翻译成 Anthropic 事件流。
+	if stream && needBridge {
+		if clientProto == protocolAnthropic {
+			s.relayAnthropicStream(w, resp, model, thinking, providerID, clientCtx, uc, sigScope)
+			return
+		}
+		// 反方向已在 forward 阶段拒绝；走到这里说明状态不一致，按失败处理。
+		uc.fail(providerID, model)
+		s.fail(w, http.StatusBadGateway, "不支持的流式协议转换")
+		return
+	}
 
 	// 流式且不需要转换：边透传边扫 usage（SSE 最后一帧里），不缓存整条响应
 	if stream && !needBridge {
@@ -1831,18 +1890,21 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		u = usageFromJSON(raw)
 	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	// 上游只接受流式时（WorkBuddy / 豆包等被 ForceStream），raw 是一整段
+	// SSE 文本，但客户端要的是 JSON。这里必须聚合，不能原样透传 ——
+	// 否则客户端拿到 Content-Type: application/json 但内容是 "data: {...}"，
+	// 解析必然失败（实测 workbuddy 三家全 JSONDecodeError）。
+	//
+	// 聚合必须在跨协议转换之前：bridge.OpenAIToAnthropic 只认完整的
+	// chat.completion，把 SSE 文本直接喂进去会报「invalid character ':'」。
+	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
+		(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
+		if agg := aggregateSSEToCompletion(raw, model); agg != nil {
+			raw = agg
+		}
+	}
 	if !needBridge {
 		uc.record(providerID, model, ok, u)
-		// 上游只接受流式时（WorkBuddy / 豆包等被 ForceStream），raw 是一整段
-		// SSE 文本，但客户端要的是 JSON。这里必须聚合，不能原样透传 ——
-		// 否则客户端拿到 Content-Type: application/json 但内容是 "data: {...}"，
-		// 解析必然失败（实测 workbuddy 三家全 JSONDecodeError）。
-		if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
-			(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
-			if agg := aggregateSSEToCompletion(raw, model); agg != nil {
-				raw = agg
-			}
-		}
 		ct := resp.Header.Get("Content-Type")
 		if ct == "" || strings.Contains(ct, "text/event-stream") {
 			ct = "application/json"

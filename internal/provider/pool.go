@@ -60,6 +60,18 @@ type acctState struct {
 	creditTotal float64   // 当前周期总额度，用于算余额比例
 	resetAt     time.Time // 最近一次额度重置/到期时间，零值表示未知
 
+	// speed 是该账号近期生成速度的 EWMA（tokens/秒），只用成功且 token 足够
+	// 的流式请求采样。选号时快号优先 —— 对齐 38 的 speed health：慢号在
+	// 云端治不了，本地能做的是少派活给它。
+	speed       float64
+	speedN      int
+	lastSpeedAt time.Time
+
+	// riskUntil / riskReason 是「账号风险暂停」：上游明确返回风控/异常环境
+	// 一类拒绝时，短时间不再派活，避免越撞越重。
+	riskUntil  time.Time
+	riskReason string
+
 	// spentSinceSnap 是「快照之后又花掉多少」的估算值（单位与 remaining 一致）。
 	//
 	// 为什么必须有它（2026-12-02 实测）：
@@ -403,6 +415,10 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 			p.mu.Unlock()
 			return nil, false
 		}
+		if st != nil && now.Before(st.riskUntil) {
+			p.mu.Unlock()
+			return nil, false
+		}
 		// 凭据已失效：已绑定的会话也要解绑换号，不能让死号继续吃流量。
 		if st != nil && st.needRelogin {
 			p.mu.Unlock()
@@ -601,6 +617,17 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			return la < lb
 		}
 
+		// 速度健康：负载接近时快号优先。阈值取 1.25 倍，避免测量噪声
+		// 让两个号来回翻；样本不足（<2）不参与比较。
+		if sa != nil && sb != nil && sa.speedN >= 2 && sb.speedN >= 2 && sa.speed > 0 && sb.speed > 0 {
+			if sa.speed > sb.speed*1.25 {
+				return true
+			}
+			if sb.speed > sa.speed*1.25 {
+				return false
+			}
+		}
+
 		// 轮转兜底：成功次数少的先上
 		var as, bs int64
 		if sa != nil {
@@ -631,6 +658,11 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			continue
 		}
 		st := p.state[key(prov.ID, a.ID)]
+		if st != nil && now.Before(st.riskUntil) {
+			// 风控暂停：短期不派活，也不进「最早冷却」兜底，
+			// 否则恢复窗口一到又会被选中继续撞。
+			continue
+		}
 		if st != nil && now.Before(st.coolUntil) {
 			// 凭据已判死的账号不参与兜底。
 			//
@@ -864,8 +896,79 @@ func (p *Pool) Success(pid, aid string) {
 	st.coolUntil = time.Time{}
 	st.lastFailure = ""
 	st.needRelogin = false
+	st.riskUntil = time.Time{}
+	st.riskReason = ""
 	st.successes++
 	st.lastUsed = time.Now()
+}
+
+// RecordSpeed 记一次成功请求的生成速度（tokens/秒），用 EWMA 平滑。
+// 样本太短（<50 token）噪声大，直接不要。
+func (p *Pool) RecordSpeed(pid, aid string, tokens int, elapsed time.Duration) {
+	if tokens < 50 || elapsed <= 0 {
+		return
+	}
+	rate := float64(tokens) / elapsed.Seconds()
+	if rate <= 0 || rate > 10000 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		st = &acctState{}
+		p.state[key(pid, aid)] = st
+	}
+	if st.speedN == 0 {
+		st.speed = rate
+	} else {
+		st.speed = st.speed*0.7 + rate*0.3
+	}
+	st.speedN++
+	st.lastSpeedAt = time.Now()
+}
+
+// SpeedOf 返回账号的 EWMA 生成速度与是否有足够样本。
+func (p *Pool) SpeedOf(pid, aid string) (float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.speedN < 2 || st.speed <= 0 {
+		return 0, false
+	}
+	return st.speed, true
+}
+
+// MarkRiskPause 让账号在 d 时间内退出轮换（上游风控/异常环境）。
+func (p *Pool) MarkRiskPause(pid, aid, reason string, d time.Duration) {
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		st = &acctState{}
+		p.state[key(pid, aid)] = st
+	}
+	until := time.Now().Add(d)
+	if until.After(st.riskUntil) {
+		st.riskUntil = until
+	}
+	st.riskReason = reason
+}
+
+// looksLikeRisk 判断上游错误体是否属于账号风控/异常环境，而不是普通的
+// 参数错误或限流。命中后只做短期暂停，不做永久拉黑。
+func looksLikeRisk(text string) bool {
+	for _, kw := range []string{"风控", "风险", "异常环境", "登录异常", "验证环境",
+		"verify", "verification", "captcha", "suspicious", "unusual activity",
+		"risk control", "risk_control", "security check"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // Fail 记录一次失败，并按状态码决定冷却时长。
@@ -900,6 +1003,20 @@ func (p *Pool) fail(pid, aid string, status int, reason, errBody string) {
 	// 好处是单账号场景不会因一次抖动就被晾着；坏处是死号会被反复重试。
 	if !p.cooldownOnErrorOn() {
 		return
+	}
+
+	// 账号风险暂停：上游明确说风控/异常环境/需要验证时，短期不再派活。
+	// 这类错误继续撞只会让风控窗口变长，与普通 401/429 的恢复规律不同。
+	if status == 400 || status == 401 || status == 403 || status == 429 {
+		if looksLikeRisk(strings.ToLower(errBody + " " + reason)) {
+			until := time.Now().Add(10 * time.Minute)
+			if until.After(st.riskUntil) {
+				st.riskUntil = until
+			}
+			if st.riskReason == "" {
+				st.riskReason = "上游风控/异常环境，暂停 10 分钟"
+			}
+		}
 	}
 
 	var cool time.Duration
@@ -1000,6 +1117,15 @@ func (p *Pool) Snapshot() []map[string]any {
 		if st.needRelogin {
 			row["needRelogin"] = true
 		}
+		if st.speedN > 0 {
+			row["speedTps"] = float64(int(st.speed*10+0.5)) / 10
+			row["speedSamples"] = st.speedN
+		}
+		if now.Before(st.riskUntil) {
+			row["riskPaused"] = true
+			row["riskRemainSec"] = int64(st.riskUntil.Sub(now).Seconds())
+			row["riskReason"] = st.riskReason
+		}
 		if !st.creditsAt.IsZero() {
 			// creditsRemaining 报「扣掉估算消耗后」的有效余额 ——
 			// 面板要显示的是「现在还能花多少」，不是几小时前的快照值。
@@ -1048,6 +1174,9 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		}
 		st := p.state[key(prov.ID, a.ID)]
 		if st != nil && now.Before(st.coolUntil) {
+			continue
+		}
+		if st != nil && now.Before(st.riskUntil) {
 			continue
 		}
 		// 凭据已失效的账号直接排除：它不可能成功，不该占用会话绑定位。
