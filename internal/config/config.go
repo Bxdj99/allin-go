@@ -88,6 +88,24 @@ type Server struct {
 	// 设为正数时，请求里的 max_tokens / max_completion_tokens 会被封到这个值以内
 	// （只在客户端传得更大时才下调，不会把小的改大）。
 	MaxOutputTokens *int `json:"maxOutputTokens,omitempty"`
+	// RequestBudgetMS 是整个请求的总时限（含换号重试），默认 15 分钟，最高 30 分钟。
+	RequestBudgetMS int64 `json:"requestBudgetMs,omitempty"`
+	// AttemptBudgetMS 是单次尝试的窗口，默认 5 分钟，最高 5 分钟。
+	// 首字节仍有 20 秒硬上限；这个窗口主要防「拿到响应头后彻底卡住」。
+	AttemptBudgetMS int64 `json:"attemptBudgetMs,omitempty"`
+}
+
+// BudgetMap 把两个预算字段交给 gateway 的 RequestBudget/AttemptBudget。
+// 没有配置时返回空 map，由 request_timing.go 里的默认值兜底。
+func (s *Server) BudgetMap() map[string]any {
+	m := map[string]any{}
+	if s != nil && s.RequestBudgetMS > 0 {
+		m["requestBudgetMs"] = s.RequestBudgetMS
+	}
+	if s != nil && s.AttemptBudgetMS > 0 {
+		m["attemptBudgetMs"] = s.AttemptBudgetMS
+	}
+	return m
 }
 
 // CreditReserveEnabled 返回切号保底是否开启（未配置视为关闭）。

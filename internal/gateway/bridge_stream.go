@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -82,6 +83,7 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 	}
 
 	buf := make([]byte, 32<<10)
+	var readErr error
 	for {
 		if clientCtx != nil && clientCtx.Err() != nil {
 			break
@@ -94,6 +96,7 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 			}
 		}
 		if err != nil {
+			readErr = err
 			break
 		}
 	}
@@ -106,6 +109,22 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 		tr.Fail("上游输出陷入重复循环，已自动中断以节省额度")
 		quality.RecordError("loop_guard")
 	}
+	// 流在产出正文前就断了：翻译器只开了思考块，也没有 finish_reason。
+	// 以前这种情况会安静地收尾成 end_turn，客户端看到一条「只有思考、没有回答」
+	// 的正常消息；现在明确回 error，让客户端/用户知道是被中断而不是模型答完了。
+	incomplete := tr.Incomplete()
+	canceled := clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled)
+	if incomplete && !canceled {
+		msg := "上游在生成正文前中断了连接（已收到思考，未收到回答）"
+		if clientCtx != nil && errors.Is(clientCtx.Err(), context.DeadlineExceeded) {
+			msg = "上游生成超时（单次尝试时限），未生成正文"
+		} else if readErr != nil && !errors.Is(readErr, io.EOF) {
+			msg += "：" + readErr.Error()
+		}
+		log.Printf("[STREAM-INCOMPLETE] %s/%s %s", providerID, model, msg)
+		tr.Fail(msg + "；请重试或降低思考档位")
+		quality.RecordError("stream_incomplete")
+	}
 	tr.Finish()
 	if tap != nil {
 		tap.Finish()
@@ -114,7 +133,7 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 		log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
 		quality.RecordError("toolpair")
 	}
-	uc.record(providerID, model, resp.StatusCode < 400, finalUsage)
+	uc.record(providerID, model, resp.StatusCode < 400 && !(incomplete && !canceled), finalUsage)
 }
 
 // openAICompletionFrame 把非流式的 OpenAI chat.completion 压成一帧伪 SSE

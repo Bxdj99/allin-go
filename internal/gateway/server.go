@@ -610,8 +610,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 2026-11-30 补：这个文件之前是死代码 —— 换号重试其实是无上限的，
 	// 第一个账号卡住就只能等它自己超时，客户端可能等到天荒地老。
 	// 现在分两层：整个请求有时间上限（默认 15 分钟，最高 30 分钟），
-	// 单次尝试也有自己的窗口（默认 60 秒），到点就换下一个号。
-	reqBudget := RequestBudget(nil)
+	// 单次尝试也有自己的窗口（默认 5 分钟），到点就换下一个号。
+	//
+	// 2026-12-10 修：这两个函数原来都传 nil，面板里写 requestBudgetMs /
+	// attemptBudgetMs 根本不生效。现在从 server 配置读，字段仍然可选。
+	budgetCfg := cfg.Server.BudgetMap()
+	reqBudget := RequestBudget(budgetCfg)
 	reqDeadline := time.Now().Add(reqBudget)
 	log.Printf("[BUDGET] 请求预算 %s", reqBudget)
 
@@ -1336,7 +1340,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			// 单次尝试窗口：取「单次预算」与「剩余总预算」里更小的那个。
 			// 不收紧的话，一个卡死的账号会把整个请求预算吃光。
-			attemptBudget := AttemptBudget(nil)
+			attemptBudget := AttemptBudget(budgetCfg)
 			if remaining < attemptBudget {
 				attemptBudget = remaining
 			}

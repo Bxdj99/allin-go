@@ -39,6 +39,7 @@ type AnthropicStream struct {
 	toolIndex  int
 	thinkIndex int
 	nextIndex  int
+	textSeen   bool
 	toolSeen   bool
 	thinkBuf   strings.Builder
 
@@ -69,6 +70,13 @@ func NewAnthropicStream(w io.Writer, model string, thinking bool) *AnthropicStre
 
 // Failed 表示已经写过 error 事件或输出失败，调用方应停止读上游。
 func (t *AnthropicStream) Failed() bool { return t.failed }
+
+// Incomplete 表示上游在产出任何正文/工具调用之前就断了，而且没有给
+// finish_reason。典型场景是单次尝试超时：思考块收到一半，连接被取消。
+// 调用方应发 error 事件，而不是让客户端看到一条「只有思考」的正常消息。
+func (t *AnthropicStream) Incomplete() bool {
+	return !t.failed && !t.textSeen && !t.toolSeen && t.finishReason == ""
+}
 
 // Fail 发一个 Anthropic error 事件。重复调用只发一次。
 func (t *AnthropicStream) Fail(message string) {
@@ -175,6 +183,7 @@ func (t *AnthropicStream) Feed(data string) {
 	if delta.Content != nil && *delta.Content != "" {
 		// 切到正文前先关思考块（含签名），再关工具块。
 		t.closeThink()
+		t.textSeen = true
 		if t.toolIndex >= 0 {
 			t.closeBlock(t.toolIndex)
 			t.toolIndex = -1
@@ -272,6 +281,28 @@ func (t *AnthropicStream) Finish() {
 	if t.toolIndex >= 0 {
 		t.closeBlock(t.toolIndex)
 		t.toolIndex = -1
+	}
+
+	// max_tokens 被思考吃光：上游只回了 reasoning，没有正文，finish_reason=length。
+	// 插一句可见提示，否则客户端显示一条完全空白的回复，用户以为模型坏了。
+	if t.finishReason == "length" && t.thinking && !t.textSeen && !t.toolSeen && t.thinkBuf.Len() > 0 {
+		idx := t.nextIndex
+		t.nextIndex++
+		t.writeEvent("content_block_start", map[string]any{
+			"type":  "content_block_start",
+			"index": idx,
+			"content_block": map[string]any{
+				"type": "text",
+				"text": "",
+			},
+		})
+		t.writeEvent("content_block_delta", map[string]any{
+			"type":  "content_block_delta",
+			"index": idx,
+			"delta": map[string]any{"type": "text_delta", "text": ThinkingTruncationNotice},
+		})
+		t.closeBlock(idx)
+		t.textSeen = true
 	}
 
 	reason := t.finishReason
