@@ -90,7 +90,10 @@ var HTTPClient = &http.Client{
 		// 6s 意味着 agent 客户端一发 200KB 以上的上下文就必然被判「网络失败」，
 		// 目标随即被失败禁用，表现成「账号全不能用」——不是账号问题，是超时太短。
 		ResponseHeaderTimeout: 20 * time.Second,
-		ForceAttemptHTTP2:     true,
+		// WorkBuddy /v2/chat/completions 在 h2 下会一直等不到响应头
+		// （2026-12-09 实测：h2 20s 超时，HTTP/1.1 0.8s 返回 200 + SSE）。
+		// 网关用这个 client 转发上游聊天，统一走 HTTP/1.1。
+		ForceAttemptHTTP2:     false,
 	},
 }
 
@@ -155,7 +158,10 @@ func init() {
 	cline.HTTPClient.Transport = sharedTransport
 	minimax.HTTPClient.Transport = sharedTransport
 	catpaw.HTTPClient.Transport = sharedTransport
-	workbuddy.HTTPClient.Transport = sharedTransport
+	// WorkBuddy 的聊天端点在 h2 下会卡住；给它单独一份 HTTP/1.1 transport。
+	wbTransport := sharedTransport.Clone()
+	wbTransport.ForceAttemptHTTP2 = false
+	workbuddy.HTTPClient.Transport = wbTransport
 	zcode.HTTPClient.Transport = sharedTransport
 	// antigravity 必须禁 HTTP/2（cloudcode-pa 协商到 h2 会被 reset），单独一份
 	agTransport := sharedTransport.Clone()
