@@ -195,6 +195,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/usage/providers", s.withAuth(s.handleUsageProviderStats))
 	s.mux.HandleFunc("/api/usage/hourly", s.withAuth(s.handleUsageHourly))
 	s.mux.HandleFunc("/api/usage/recent", s.withAuth(s.handleUsageRecent))
+	s.mux.HandleFunc("/api/usage/manager", s.withAuth(s.handleUsageManager))
+	s.mux.HandleFunc("/api/usage/repair", s.withAuth(s.handleUsageRepair))
+	s.mux.HandleFunc("/api/usage/rebuild", s.withAuth(s.handleUsageRebuild))
 	// 逐请求明细：每次请求一行，含估算积分消耗，用于对账。
 	s.mux.HandleFunc("/api/usage/requests", s.withAuth(s.handleRequestLog))
 	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
@@ -263,6 +266,9 @@ func (s *Server) Start(ctx context.Context) {
 	// 客户端 API Key 的配额用量：同样启动时恢复、定期落盘。
 	s.loadKeyUsage()
 	s.startKeyUsageSaver(ctx)
+	// 逐请求用量账本：启动时重放 JSONL，之后定期刷盘。
+	s.loadUsageLedger()
+	s.startUsageLedgerSaver(ctx)
 	// 质量/工具统计：同样落盘，避免重启归零（用户要求能长期统计）
 	s.initQualityPersist()
 	done := make(chan struct{})
@@ -450,6 +456,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 首字延迟归因用：从收到请求开始计时，各阶段累加进 ttft。
 	// 只用于日志，不参与任何逻辑判断。
 	tReq := time.Now()
+	usageInflight.Add(1)
+	defer usageInflight.Add(-1)
+	for {
+		cur := usageInflight.Load()
+		old := usageInflightPeak.Load()
+		if cur <= old || usageInflightPeak.CompareAndSwap(old, cur) {
+			break
+		}
+	}
 	// 每个请求一个短 ID，把「入站→逐模型尝试→降级→成功/失败」的日志串成一条线。
 	reqID := fmt.Sprintf("%x", time.Now().UnixNano()&0xffffff)
 
@@ -581,6 +596,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	uc := newUsageCtx(head.Model)
 	uc.creditStats = cfg.Server.CreditStatsEnabled()
 	uc.onSpeed = s.pool.RecordSpeed
+	uc.stream = head.Stream
 	if k := apiKeyFromContext(r.Context()); k != nil {
 		uc.keyID = k.ID
 	}
@@ -637,6 +653,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 「客户端到底发了个什么名字」这类问题。
 		log.Printf("[400 模型解析失败] model=%q err=%v bodyHead=%s",
 			head.Model, err, truncate(string(body), 300))
+		uc.status = http.StatusBadRequest
+		uc.fail()
 		s.failModel(w, err.Error(), cfg)
 		return
 	}
@@ -1434,6 +1452,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			totalMs := time.Since(tReq).Milliseconds()
 			// 写进逐请求明细，面板上能看到「这次请求上游用了多久」。
 			uc.latencyMS = upMs
+			uc.status = resp.StatusCode
 			log.Printf("[TTFT] id=%s step=[%d/%d] %s/%s upstream=%dms attempt=%d acct=%s status=%d total=%dms",
 				reqID, stepIdx+1, len(chain), sp.ID, step.Model,
 				upMs, attempt+1, acct.ID, resp.StatusCode, totalMs)
@@ -1790,6 +1809,9 @@ func hasOtherProviderAfter(chain []fallback.Step, cur fallback.Step, skip map[st
 // uc 是这条客户端请求的记账上下文。
 // sigScope 非空时，逐帧采集 WorkBuddy 的工具签名（见 wbSignatureScope）。
 func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, thinking bool, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
+	if uc != nil {
+		uc.status = resp.StatusCode
+	}
 	// 关闭传播：客户端断开后，上游读取要跟着退出。
 	//
 	// 之前这里是 `ctx, cancel := context.WithCancel(...)` 然后把 ctx 用 _ 丢掉，
@@ -1945,6 +1967,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 // Trae 上游只会回它自己的 SSE（event/data 帧），必须逐帧转换后写给客户端，
 // 不能像其他供应商那样直接透传字节流；客户端要非流式时用 ConvertStream 整条聚合。
 func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, tools []trae.ToolSpec, providerID string, uc *usageCtx) {
+	if uc != nil {
+		uc.status = resp.StatusCode
+	}
 	// 会话账单结算：补流内缺失的缓存命中与已结算积分。
 	// token 与 session 从 uc 里取（由调用方在发请求时写入）。
 	settle := s.traeSettlement.Begin(uc.settlementKey())

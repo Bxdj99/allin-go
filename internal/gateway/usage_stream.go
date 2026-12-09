@@ -408,6 +408,10 @@ type usageCtx struct {
 	// keyID 是本次请求使用的客户端 API Key（主口令为空）。
 	// 成功请求结束后按 in+out 累加到该 key 的配额用量。
 	keyID string
+	// stream 表示客户端是否要求流式；status 是上游最终状态码（0=未知）。
+	// 两者只用于用量账本的维度统计。
+	stream bool
+	status int
 	// creditStats 表示是否记账号级积分统计（面板可关）。
 	creditStats bool
 
@@ -546,6 +550,27 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 		usageModel = c.defaultModel
 	}
 	recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	status := c.status
+	if status == 0 && ok {
+		status = 200
+	}
+	at := time.Now().UnixMilli()
+	start := c.started.UnixMilli()
+	if start <= 0 || start > at {
+		start = at
+	}
+	lat := c.latencyMS
+	if lat <= 0 {
+		lat = at - start
+	}
+	recordUsageEvent(usageEvent{
+		At: at, Start: start,
+		Provider: usageProvider, Account: c.accountID, Model: usageModel,
+		KeyID: c.keyID, OK: ok, Status: status,
+		In: u.In, Out: u.Out,
+		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheKnown: u.HasCacheInfo(),
+		Credit: u.Credit, LatencyMS: lat, Stream: c.stream,
+	})
 	if ok && c.keyID != "" {
 		// 配额按「输入 + 输出」计；失败请求不扣，避免上游抖动把额度烧光。
 		recordKeyUsage(c.keyID, int64(u.In+u.Out))

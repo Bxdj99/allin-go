@@ -39,6 +39,9 @@ import (
 
 // forwardWebChat 处理三家网页版协议的聊天请求。
 func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *config.Provider, kind, realModel string, body []byte, stream bool, proto protocol, thinking bool, uc *usageCtx) {
+	if uc != nil {
+		uc.stream = stream
+	}
 	// 客户端说 Anthropic 形态时先转成 OpenAI 请求内部使用。
 	// 流式时用 bridge.AnthropicStream 逐帧翻译（与通用 OpenAI 上游同一条路）。
 	needBridge := proto == protocolAnthropic
@@ -167,6 +170,9 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 
 		lastErr = err
 		status := webChatStatus(err)
+		if uc != nil {
+			uc.status = status
+		}
 		// 已经往客户端写过帧：状态码改不了了，只能记日志收尾。
 		if gate != nil && gate.opened {
 			if bridgeW != nil {
