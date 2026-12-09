@@ -15,8 +15,8 @@ import (
 // 累计请求与 token、积分、缓存命中、成功率、吞吐、按模型/Key/账号/账号-模型
 // 聚合、每日/每小时趋势、额度流水和上游账号状态。
 //
-// 与 Manager 的差异：本模块没有模型价目表，cost 字段返回 null，界面显示“未
-// 配置价目”，不伪造金额；上游槽位并发没有单独的配置，capacity 返回 null
+// cost 字段按 DeepSeek 官方价目估算（见 pricing.go）；未收录价目的模型不计入
+// 估算，界面显示“—”，不伪造金额。上游槽位并发没有单独配置，capacity 返回 null
 // （界面显示“不限”）。
 
 func (s *Server) handleUsageManager(w http.ResponseWriter, r *http.Request) {
@@ -143,8 +143,8 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 			"today_prompt_tokens":     todayAgg.In,
 			"today_completion_tokens": todayAgg.Out,
 			"today_credit":            round4(todayAgg.Credit),
-			"today_cost":              nil,
-			"today_unpriced":          todayAgg.Requests,
+			"today_cost":              aggCost(&todayAgg),
+			"today_unpriced":          aggUnpriced(&todayAgg),
 			"today_failed":            todayAgg.Failures,
 			"today_4xx":               todayAgg.Fail4xx,
 			"today_5xx":               todayAgg.Fail5xx,
@@ -161,8 +161,8 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 			"week_prompt_tokens":     week.In,
 			"week_completion_tokens": week.Out,
 			"week_credit":            round4(week.Credit),
-			"week_cost":              nil,
-			"week_unpriced":          week.Requests,
+			"week_cost":              aggCost(&week),
+			"week_unpriced":          aggUnpriced(&week),
 			"week_failed":            week.Failures,
 			"week_cache_hit_rate":    aggCacheHit(&week),
 			"week_success_rate":      aggSuccess(&week),
@@ -174,8 +174,8 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 			"total_prompt_tokens":     total.In,
 			"total_completion_tokens": total.Out,
 			"total_credit":            round4(total.Credit),
-			"total_cost":              nil,
-			"total_unpriced":          total.Requests,
+			"total_cost":              aggCost(&total),
+			"total_unpriced":          aggUnpriced(&total),
 			"total_failed":            total.Failures,
 			"total_cache_hit_rate":    aggCacheHit(&total),
 			"total_success_rate":      aggSuccess(&total),
@@ -184,7 +184,7 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 
 			"active_keys":    activeKeysToday(allSnaps, today),
 			"top_model":      topModelName(byModel),
-			"cost_available": false,
+			"cost_available": true,
 			"cost_currency":  "CNY",
 			"usage_health": map[string]any{
 				"ok": true, "logs_today": todayAgg.Requests, "detail": "",
@@ -242,6 +242,28 @@ func topModelName(byModel map[string]*ledgerAgg) string {
 	return best
 }
 
+// aggCost 返回该聚合的估算费用（元）；没有任何已计价请求时返回 nil，
+// 界面显示「—」而不是 0，避免误以为不花钱。
+// aggUnpriced 只统计「确实产生了 token 但没算钱」的请求；失败/无 token 的请求
+// 不算未计价，否则界面会把所有报错都算成「未收录价目」。
+func aggUnpriced(a *ledgerAgg) int64 {
+	if a == nil || a.In+a.Out == 0 {
+		return 0
+	}
+	n := a.Requests - a.CostN
+	if n < 0 {
+		n = 0
+	}
+	return n
+}
+
+func aggCost(a *ledgerAgg) any {
+	if a == nil || a.CostN <= 0 {
+		return nil
+	}
+	return round4(a.CostYuan)
+}
+
 func aggCacheHit(a *ledgerAgg) any {
 	if a == nil || a.CacheKnown == 0 || a.In <= 0 {
 		return nil
@@ -290,8 +312,8 @@ func usageDimensionRows(m map[string]*ledgerAgg, name func(string) string, withT
 			"cache_read":        a.CacheRead,
 			"cache_write":       a.CacheWrite,
 			"cache_hit_rate":    aggCacheHit(a),
-			"cost":              nil,
-			"unpriced_requests": a.Requests,
+			"cost":              aggCost(a),
+			"unpriced_requests": aggUnpriced(a),
 		}
 		if withThroughput {
 			row["tokens_per_sec"] = aggThroughput(a)
@@ -333,7 +355,8 @@ func usageAccountRows(m map[string]*ledgerAgg, names map[string]string) []map[st
 			"failed":            a.Failures,
 			"success_rate":      aggSuccess(a),
 			"avg_latency_ms":    aggAvgLatency(a),
-			"cost":              nil,
+			"cost":              aggCost(a),
+			"unpriced_requests": aggUnpriced(a),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -372,7 +395,8 @@ func usageAccountModelRows(m map[string]*ledgerAgg, names map[string]string) []m
 			"credit":            round4(a.Credit),
 			"failed":            a.Failures,
 			"success_rate":      aggSuccess(a),
-			"cost":              nil,
+			"cost":              aggCost(a),
+			"unpriced_requests": aggUnpriced(a),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool {
@@ -407,8 +431,8 @@ func usageDailyRows(snaps []ledgerDaySnapshot) []map[string]any {
 			"cache_read":        d.Total.CacheRead,
 			"cache_hit_rate":    aggCacheHit(&d.Total),
 			"tokens_per_sec":    aggThroughput(&d.Total),
-			"cost":              nil,
-			"unpriced_requests": d.Total.Requests,
+			"cost":              aggCost(&d.Total),
+			"unpriced_requests": aggUnpriced(&d.Total),
 		})
 	}
 	return rows
@@ -428,6 +452,7 @@ func usageHourlyRows(snaps []ledgerDaySnapshot) []map[string]any {
 			"requests": hours[i].Requests,
 			"tokens":   hours[i].In + hours[i].Out,
 			"credit":   round4(hours[i].Credit),
+			"cost":     aggCost(&hours[i]),
 			"failed":   hours[i].Failures,
 		})
 	}
@@ -442,6 +467,7 @@ func usageCreditRows(snaps []ledgerDaySnapshot) []map[string]any {
 		}
 		out = append(out, map[string]any{
 			"day": d.Day, "requests": d.Total.Requests, "credit": round4(d.Total.Credit),
+			"cost": aggCost(&d.Total),
 		})
 	}
 	return out

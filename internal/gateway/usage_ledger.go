@@ -42,6 +42,8 @@ type usageEvent struct {
 	CacheWrite int64   `json:"cacheWrite,omitempty"`
 	CacheKnown bool    `json:"cacheKnown,omitempty"`
 	Credit     float64 `json:"credit,omitempty"`
+	CostYuan   float64 `json:"costYuan,omitempty"`
+	CostKnown  bool    `json:"costKnown,omitempty"`
 	LatencyMS  int64   `json:"latencyMs,omitempty"`
 	Stream     bool    `json:"stream,omitempty"`
 }
@@ -57,6 +59,8 @@ type ledgerAgg struct {
 	CacheWrite int64
 	CacheKnown int64
 	Credit     float64
+	CostYuan   float64
+	CostN      int64
 	LatencyMS  int64
 	LatencyN   int64
 }
@@ -82,6 +86,10 @@ func (a *ledgerAgg) add(e usageEvent) {
 		a.CacheKnown++
 	}
 	a.Credit += e.Credit
+	a.CostYuan += e.CostYuan
+	if e.CostKnown {
+		a.CostN++
+	}
 	if e.LatencyMS > 0 {
 		a.LatencyMS += e.LatencyMS
 		a.LatencyN++
@@ -102,6 +110,8 @@ func (a *ledgerAgg) merge(b *ledgerAgg) {
 	a.CacheWrite += b.CacheWrite
 	a.CacheKnown += b.CacheKnown
 	a.Credit += b.Credit
+	a.CostYuan += b.CostYuan
+	a.CostN += b.CostN
 	a.LatencyMS += b.LatencyMS
 	a.LatencyN += b.LatencyN
 }
@@ -182,6 +192,15 @@ func applyUsageEventLocked(e usageEvent) {
 	}
 	if e.Model == "" {
 		e.Model = "unknown"
+	}
+	// 旧账本（价目功能上线前写入）没有 cost 字段：读取/重建时按事件自己的
+	// 时间戳补算一次，这样历史用量也能显示「按官方价估算」，而不是只有新请求
+	// 才有费用。新事件在写入前已经算过，CostKnown=true，不会重复计算。
+	if !e.CostKnown {
+		if cost, ok := estimateCostYuan(e.Model, e.In, e.Out, e.CacheRead, e.CacheKnown, time.UnixMilli(e.At)); ok {
+			e.CostYuan = cost
+			e.CostKnown = true
+		}
 	}
 	d := ledgerDayForLocked(e.At)
 	d.Total.add(e)

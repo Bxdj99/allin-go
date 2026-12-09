@@ -81,6 +81,9 @@ type Server struct {
 	// 如果你更在意性能或不想在磁盘上留记录，可以关掉——
 	// 关闭后不再累加新数据，已有数据保留不动。
 	CreditStats *bool `json:"creditStats,omitempty"`
+	// PricingOverride 是面板贴进去的价目覆盖 JSON（结构同 pricing.json），
+	// 空串表示用内置官方价目。
+	PricingOverride string `json:"pricingOverride,omitempty"`
 	// MaxOutputTokens 是输出 token 上限。0 表示不改写客户端请求。
 	// 设为正数时，请求里的 max_tokens / max_completion_tokens 会被封到这个值以内
 	// （只在客户端传得更大时才下调，不会把小的改大）。

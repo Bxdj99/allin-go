@@ -472,6 +472,10 @@
   .um-legend { display:flex; gap:12px; font-size:10px; color:var(--dim); margin-top:6px; flex-wrap:wrap; }
   .um-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:4px; vertical-align:1px; }
   .um-tablewrap { overflow-x:auto; border:1px solid var(--line); border-radius:14px; }
+  .um-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:flex-end; }
+  .um-ta { width:100%; box-sizing:border-box; font:12px/1.5 ui-monospace,Menlo,monospace; padding:10px 12px; border-radius:12px; border:1px solid var(--line); background:var(--inner); color:var(--fg); resize:vertical; }
+  .btn-sm { font-size:12px; padding:6px 12px; }
+  .btn-primary { background:var(--accent); color:#fff; border-color:transparent; }
   table.um-tbl { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; }
   table.um-tbl th { text-align:left; padding:7px 7px; font-size:9.5px; font-weight:500; color:var(--dim); letter-spacing:.02em; border-bottom:1px solid var(--line); white-space:nowrap; }
   table.um-tbl td { padding:7px 7px; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; font-size:11px; }
@@ -1055,6 +1059,25 @@
 
 <!-- ==================== 4. 用量 ==================== -->
 <section class="page" id="page-usage">
+  <div class="card" id="umPricingCard" hidden style="margin-bottom:12px">
+    <div class="um-head">
+      <div>
+        <div class="um-title">计费价格（DeepSeek 官方价）</div>
+        <div class="dim um-desc" id="umPriceMeta">加载中…</div>
+      </div>
+      <div class="um-actions">
+        <button class="btn btn-sm" id="umPriceClose">关闭</button>
+      </div>
+    </div>
+    <div id="umPriceBody" style="margin-top:10px"></div>
+    <div class="um-subhead" style="margin-top:14px">自定义价目（覆盖）</div>
+    <div class="dim" style="margin:6px 0 8px">官方调价后不必等新版本：把新版本 JSON 贴进来，effective_from 写生效日期即可（可以只写 models，峰谷时段与节假日会自动继承）。只影响该日期之后的调用，历史账不重算。清空后保存 = 恢复默认。</div>
+    <textarea id="umPriceOverride" class="um-ta" rows="8" placeholder='{"versions":[{"effective_from":"2026-12-01","verified_at":"2026-12-01","models":{"deepseek-v4.1-flash":{...}}}]}'></textarea>
+    <div class="um-actions" style="margin-top:8px">
+      <button class="btn btn-primary btn-sm" id="umPriceSave">保存价目</button>
+      <button class="btn btn-sm" id="umPriceReset">恢复默认价目</button>
+    </div>
+  </div>
   <div class="card">
     <div class="um-head">
       <div>
@@ -6838,6 +6861,15 @@ function umNum(n) { return (Number(n) || 0).toLocaleString('zh-CN'); }
 function umPct(v) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%'; }
 function umPct100(v) { return v == null ? '—' : Number(v).toFixed(1) + '%'; }
 function umCredit(v) { return fmtCreditCompact(Number(v) || 0); }
+// 估算费用：未收录价目的行传 null，显示「—」而不是 0。
+function umYuan(v) {
+  if (v == null || v === '') return '—';
+  const n = Number(v) || 0;
+  if (n === 0) return '¥0';
+  if (n < 0.01) return '¥' + n.toFixed(4);
+  if (n < 1) return '¥' + n.toFixed(3);
+  return '¥' + n.toFixed(2);
+}
 function umCard(label, value, hint) {
   return '<div class="stat"><div class="k">' + esc(label) + '</div>' +
     '<div class="v">' + value + '</div>' +
@@ -6894,13 +6926,17 @@ function umRender(data) {
     '<div class="um-legend"><span><i class="um-dot" style="background:var(--accent)"></i>完成请求</span>' +
     '<span>当前并发 ' + umNum(rt.client_inflight) + ' · 峰值 ' + umNum((rt.peaks || {}).concurrency) + '</span></div></div>';
 
-  el('umCost').innerHTML = '<div class="um-subhead">费用与积分' +
-    '<span class="dim">' + (s.cost_available ? '按模型价目估算' : '未配置模型价目，费用显示 —') + '</span></div>' +
+  el('umCost').innerHTML = '<div class="um-subhead">按 DeepSeek 官方价估算' +
+    '<span class="dim">' + (s.cost_available ? '分高峰/空闲、缓存命中/未命中，仅供参考' : '价目未加载，费用显示 —') +
+    ' · <a href="#" id="umPricingLink">价目与说明 →</a></span></div>' +
     '<div class="statgrid">' +
-    umCard('今日费用', '—', '未配置价目') +
-    umCard('本周费用', '—', '未配置价目') +
-    umCard('今日积分', umCredit(s.today_credit), '今日实际扣费') +
-    umCard('累计积分', umCredit(s.total_credit), '账本内累计') +
+    umCard('今日费用', s.today_cost == null ? '—' : umYuan(s.today_cost), '按调用时刻官方价') +
+    umCard('本周费用', s.week_cost == null ? '—' : umYuan(s.week_cost), '近 7 天') +
+    umCard('累计费用', s.total_cost == null ? '—' : umYuan(s.total_cost), '账本内累计') +
+    umCard('今日积分', umCredit(s.today_credit), '上游实际扣费') +
+    '</div>' +
+    '<div class="dim" style="margin-top:6px">按每次调用时刻的官方价目估算（分高峰/空闲、缓存命中/未命中），仅供参考。上游真实扣的积分见右边的「今日积分」。' +
+    (s.today_unpriced > 0 ? ' 今日另有 ' + umNum(s.today_unpriced) + ' 次未收录价目，未计入费用。' : '') +
     '</div>';
 
   const daily = data.daily || [];
@@ -6928,7 +6964,13 @@ function umRender(data) {
     '<span class="dim">按天</span></div>' +
     umBars(creditVals, { axis: dayAxis, fmt: umCredit, tip: function (i) { return credits[i].day; } }) +
     '<div class="um-legend"><span><i class="um-dot" style="background:var(--accent)"></i>积分</span>' +
-    '<span>累计 ' + umCredit(s.total_credit) + '</span></div></div>';
+    '<span>累计 ' + umCredit(s.total_credit) + '</span></div></div>' +
+    '<div class="um-subcard" style="margin-top:12px"><div class="um-subhead">费用趋势' +
+    '<span class="dim">按天 · 元（官方价估算）</span></div>' +
+    umBars(daily.map(function (x) { return x.cost; }), { alt: true, axis: dayAxis, fmt: umYuan, tip: function (i) { return daily[i].day; } }) +
+    '<div class="um-legend"><span><i class="um-dot" style="background:var(--warn)"></i>估算费用</span>' +
+    '<span>累计 ' + umYuan(s.total_cost) + ' 元</span></div></div>';
+  if (el('umPricingLink')) el('umPricingLink').addEventListener('click', function (e) { e.preventDefault(); showPricing(); });
 
   el('umByModel').innerHTML = umTable('按模型', data.by_model, [
     { key: 'name', label: '模型' },
@@ -6938,6 +6980,7 @@ function umRender(data) {
     { key: 'cache_hit_rate', label: '缓存命中', num: true, fmt: function (r) { return umPct(r.cache_hit_rate); } },
     { key: 'tokens_per_sec', label: '速度', num: true, fmt: function (r) { return r.tokens_per_sec == null ? '—' : Number(r.tokens_per_sec).toFixed(1) + ' tok/s'; } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
     { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
   ]);
   el('umByKey').innerHTML = umTable('按密钥', data.by_key, [
@@ -6946,6 +6989,7 @@ function umRender(data) {
     { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
     { key: 'cache_hit_rate', label: '缓存命中', num: true, fmt: function (r) { return umPct(r.cache_hit_rate); } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
     { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
   ]);
   el('umByAccount').innerHTML = umTable('按账号', data.by_account, [
@@ -6953,6 +6997,7 @@ function umRender(data) {
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
     { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
     { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
   ]);
   el('umByAccountModel').innerHTML = umTable('按账号 × 模型', data.by_account_model, [
@@ -6961,6 +7006,7 @@ function umRender(data) {
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
     { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
   ]);
   el('umUpstream').innerHTML = umTable('上游账号状态', data.upstream, [
     { key: 'account', label: '账号', fmt: function (r) { return (r.account || '—') + ' · ' + (r.provider || ''); } },
@@ -6979,9 +7025,44 @@ function umRender(data) {
     { key: 'day', label: '日期' },
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
   ]);
 }
 
+function umPctOf(v) { return Number(v || 0).toFixed(1) + '%'; }
+async function showPricing() {
+  const card = el('umPricingCard');
+  card.hidden = false;
+  try {
+    const p = await api('/api/pricing');
+    const money = function (v) { return v == null || v === '' ? '—' : v; };
+    let html = '<div>当前' + (p.peak ? '<b>高峰</b>' : '空闲') + '时段 · 生效版本 ' + esc(p.effective_from || '—') +
+      (p.days_since_checked != null ? ' · 上次核对官方价 ' + p.days_since_checked + ' 天前' : '') + '</div>' +
+      '<div>高峰：北京时间周一至周五 9:00-12:00、14:00-18:00（不含法定节假日）；其余时段空闲，单价是高峰的一半。</div>';
+    if (p.days_since_checked > 30) html += '<div class="err">价目已超过 ' + p.days_since_checked + ' 天没核对，可能已经调价，请核对官方价目。</div>';
+    if (p.missing_holiday_years && p.missing_holiday_years.length) html += '<div class="warn">缺少 ' + p.missing_holiday_years.join('、') + ' 年的节假日安排：这些日期只按周几判断，节假日会被按高峰价计（偏高）。</div>';
+    const rows = p.models || [];
+    if (rows.length) {
+      html += '<div class="um-tablewrap" style="margin-top:8px"><table class="um-tbl"><thead><tr><th>模型</th><th class="num">缓存命中 高峰/空闲</th><th class="num">缓存未命中 高峰/空闲</th><th class="num">输出 高峰/空闲</th></tr></thead><tbody>';
+      rows.forEach(function (m) {
+        html += '<tr><td>' + esc(m.model) + '</td><td class="num">' + money(m.cache_hit_peak) + ' / ' + money(m.cache_hit_idle) + '</td><td class="num">' + money(m.cache_miss_peak) + ' / ' + money(m.cache_miss_idle) + '</td><td class="num">' + money(m.output_peak) + ' / ' + money(m.output_idle) + '</td></tr>';
+      });
+      html += '</tbody></table></div><div class="dim" style="margin-top:4px;font-size:11px">单位：元 / 百万 tokens。「—」表示该版本没收录这一档价（例如不区分缓存命中）。全部已收录模型：' + esc((p.priced_models || []).join('、') || '—') + '。</div>';
+    }
+    el('umPriceBody').innerHTML = html;
+    el('umPriceOverride').value = p.override || '';
+  } catch (e) {
+    el('umPriceBody').innerHTML = '<span class="err">加载价目失败：' + esc(e.message) + '</span>';
+  }
+}
+async function umSavePricing(raw) {
+  try {
+    await api('/api/pricing/set', { method: 'POST', body: { override: raw } });
+    toast(raw ? '价目已保存' : '已恢复默认价目');
+    showPricing();
+    loadUsageManager();
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+}
 async function loadUsageManager() {
   try {
     const d = await api('/api/usage/manager?days=' + encodeURIComponent(_umDays));
@@ -7011,6 +7092,9 @@ on('umRange', 'change', function () {
 });
 on('umRepair', 'click', function () { umAction('/api/usage/repair', '修复统计'); });
 on('umRebuild', 'click', function () { umAction('/api/usage/rebuild', '重建统计'); });
+on('umPriceSave', 'click', function () { umSavePricing(el('umPriceOverride').value.trim()); });
+on('umPriceReset', 'click', function () { el('umPriceOverride').value = ''; umSavePricing(''); });
+on('umPriceClose', 'click', function () { el('umPricingCard').hidden = true; });
 
 async function loadUsage() {
   const box = el('usageBox');

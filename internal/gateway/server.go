@@ -198,6 +198,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/usage/manager", s.withAuth(s.handleUsageManager))
 	s.mux.HandleFunc("/api/usage/repair", s.withAuth(s.handleUsageRepair))
 	s.mux.HandleFunc("/api/usage/rebuild", s.withAuth(s.handleUsageRebuild))
+	s.mux.HandleFunc("/api/pricing", s.withAuth(s.handlePricing))
+	s.mux.HandleFunc("/api/pricing/set", s.withAuth(s.handlePricingSet))
 	// 逐请求明细：每次请求一行，含估算积分消耗，用于对账。
 	s.mux.HandleFunc("/api/usage/requests", s.withAuth(s.handleRequestLog))
 	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
@@ -266,6 +268,10 @@ func (s *Server) Start(ctx context.Context) {
 	// 客户端 API Key 的配额用量：同样启动时恢复、定期落盘。
 	s.loadKeyUsage()
 	s.startKeyUsageSaver(ctx)
+	// 面板自定义价目（覆盖内置官方价目），启动时灌入估算器。
+	if cfg := s.store.Snapshot(); cfg != nil {
+		setPricingOverride(cfg.Server.PricingOverride)
+	}
 	// 逐请求用量账本：启动时重放 JSONL，之后定期刷盘。
 	s.loadUsageLedger()
 	s.startUsageLedgerSaver(ctx)
@@ -528,23 +534,41 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 
 	var head struct {
-		Model    string          `json:"model"`
-		Stream   bool            `json:"stream"`
-		Thinking json.RawMessage `json:"thinking"`
+		Model        string          `json:"model"`
+		Stream       bool            `json:"stream"`
+		Thinking     json.RawMessage `json:"thinking"`
+		OutputConfig json.RawMessage `json:"output_config"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil {
 		s.fail(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
 		return
 	}
-	// 只有客户端显式开启思考（thinking.type == "enabled"）才回 thinking 块；
-	// 没开启的客户端不认这种块，多出来反而可能被当异常。
+	// 是否回 thinking 块：enabled / adaptive 都算开启；新客户端可能只给
+	// output_config.effort（Claude Code 2.1.3xx）。显式 disabled 优先。
 	thinkingOn := false
 	if len(head.Thinking) > 0 {
 		var th struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(head.Thinking, &th) == nil && th.Type == "enabled" {
-			thinkingOn = true
+		if json.Unmarshal(head.Thinking, &th) == nil {
+			switch th.Type {
+			case "enabled", "adaptive":
+				thinkingOn = true
+			case "disabled":
+				thinkingOn = false
+			}
+		}
+	}
+	if !thinkingOn && len(head.OutputConfig) > 0 {
+		var oc struct {
+			Effort string `json:"effort"`
+		}
+		if json.Unmarshal(head.OutputConfig, &oc) == nil {
+			switch strings.ToLower(strings.TrimSpace(oc.Effort)) {
+			case "", "off", "none", "disabled":
+			default:
+				thinkingOn = true
+			}
 		}
 	}
 

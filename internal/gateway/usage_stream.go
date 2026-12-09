@@ -563,13 +563,14 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	if lat <= 0 {
 		lat = at - start
 	}
+	cost, priced := estimateCostYuan(usageModel, u.In, u.Out, u.CacheRead, u.HasCacheInfo(), time.UnixMilli(at))
 	recordUsageEvent(usageEvent{
 		At: at, Start: start,
 		Provider: usageProvider, Account: c.accountID, Model: usageModel,
 		KeyID: c.keyID, OK: ok, Status: status,
 		In: u.In, Out: u.Out,
 		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheKnown: u.HasCacheInfo(),
-		Credit: u.Credit, LatencyMS: lat, Stream: c.stream,
+		Credit: u.Credit, CostYuan: cost, CostKnown: priced, LatencyMS: lat, Stream: c.stream,
 	})
 	if ok && c.keyID != "" {
 		// 配额按「输入 + 输出」计；失败请求不扣，避免上游抖动把额度烧光。
