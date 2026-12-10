@@ -77,7 +77,7 @@ func (g *preUseGuard) markDone(key string, now time.Time) {
 //   - 查到且够用
 //   - 这家不支持查余额（未知不等于没额度）
 //   - 查询失败（不让额度接口抖动导致全线不可用，交给换号重试兜底）
-func (s *Server) refreshCreditsBeforeUse(providerID, accountID string) bool {
+func (s *Server) refreshCreditsBeforeUse(ctx context.Context, providerID, accountID string) bool {
 	if !provider.SupportsAllowance(providerID) {
 		return true
 	}
@@ -97,7 +97,11 @@ func (s *Server) refreshCreditsBeforeUse(providerID, accountID string) bool {
 		return true
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), creditsPreUseTimeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// 用请求总预算派生，余额查询也不能拖过用户配置的总时限。
+	ctx, cancel := context.WithTimeout(ctx, creditsPreUseTimeout)
 	defer cancel()
 
 	al, err := provider.FetchAllowance(ctx, providerID, acc)

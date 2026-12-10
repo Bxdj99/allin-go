@@ -81,10 +81,56 @@ type Server struct {
 	// 如果你更在意性能或不想在磁盘上留记录，可以关掉——
 	// 关闭后不再累加新数据，已有数据保留不动。
 	CreditStats *bool `json:"creditStats,omitempty"`
+	// PricingOverride 是面板贴进去的价目覆盖 JSON（结构同 pricing.json），
+	// 空串表示用内置官方价目。
+	PricingOverride string `json:"pricingOverride,omitempty"`
 	// MaxOutputTokens 是输出 token 上限。0 表示不改写客户端请求。
 	// 设为正数时，请求里的 max_tokens / max_completion_tokens 会被封到这个值以内
 	// （只在客户端传得更大时才下调，不会把小的改大）。
 	MaxOutputTokens *int `json:"maxOutputTokens,omitempty"`
+	// RequestBudgetMS 是整个请求的总时限（含换号重试），默认 15 分钟，最高 30 分钟。
+	RequestBudgetMS Millis `json:"requestBudgetMs,omitempty"`
+	// AttemptBudgetMS 是单次尝试的窗口，默认 5 分钟，最高 5 分钟。
+	// 首字节仍有 20 秒硬上限；这个窗口主要防「拿到响应头后彻底卡住」。
+	AttemptBudgetMS Millis `json:"attemptBudgetMs,omitempty"`
+}
+
+// Millis 是毫秒数；兼容旧配置里的十进制字符串（例如 "300000"）。
+// 直接声明成 int64 会让含字符串的老配置在启动解码时失败，进程起不来。
+type Millis int64
+
+func (m *Millis) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" || s == "" {
+		*m = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		*m = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("毫秒预算必须是整数或十进制字符串: %q", s)
+	}
+	*m = Millis(n)
+	return nil
+}
+
+// BudgetMap 把两个预算字段交给 gateway 的 RequestBudget/AttemptBudget。
+// 没有配置时返回空 map，由 request_timing.go 里的默认值兜底。
+func (s *Server) BudgetMap() map[string]any {
+	m := map[string]any{}
+	if s != nil && s.RequestBudgetMS > 0 {
+		m["requestBudgetMs"] = int64(s.RequestBudgetMS)
+	}
+	if s != nil && s.AttemptBudgetMS > 0 {
+		m["attemptBudgetMs"] = int64(s.AttemptBudgetMS)
+	}
+	return m
 }
 
 // CreditReserveEnabled 返回切号保底是否开启（未配置视为关闭）。
@@ -462,12 +508,27 @@ func (sc ScheduleConfig) Hours() []int {
 }
 
 // APIKey 是发给客户端的调用凭据（可与主网关口令并存）。
+//
+// 限额字段（2026-12 从 38 服务器 keysvc 移植）：
+//   - ExpiresAt 毫秒时间戳；0 表示永不过期；
+//   - QuotaTokens 累计 token 上限；0 表示不限；
+//   - DailyQuota 每日 token 上限；0 表示不限；
+//   - IPAllowlist 允许的 IP/CIDR；空表示不限制；
+//   - Models 允许的模型白名单；空表示不限制，支持 `*` 后缀通配。
+//
+// 实际用量不写进配置文件：每次请求都回写整份 config 既慢又容易和面板编辑
+// 互相覆盖，单独落在 key-usage.json（见 gateway/key_usage.go）。
 type APIKey struct {
-	ID        string `json:"id"`
-	Note      string `json:"note,omitempty"`
-	Key       string `json:"key"`
-	Enabled   *bool  `json:"enabled,omitempty"`
-	CreatedAt int64  `json:"createdAt,omitempty"`
+	ID          string   `json:"id"`
+	Note        string   `json:"note,omitempty"`
+	Key         string   `json:"key"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+	CreatedAt   int64    `json:"createdAt,omitempty"`
+	ExpiresAt   int64    `json:"expiresAt,omitempty"`
+	QuotaTokens int64    `json:"quotaTokens,omitempty"`
+	DailyQuota  int64    `json:"dailyQuota,omitempty"`
+	IPAllowlist []string `json:"ipAllowlist,omitempty"`
+	Models      []string `json:"models,omitempty"`
 }
 
 // IsEnabled 默认启用。

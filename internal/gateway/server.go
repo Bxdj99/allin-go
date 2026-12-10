@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -128,117 +129,123 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/v1/models", s.withAuth(s.handleModels))
 	s.mux.HandleFunc("/v1/chat/completions", s.withAuth(s.handleChat))
 	s.mux.HandleFunc("/v1/messages", s.withAuth(s.handleMessages))
+	s.mux.HandleFunc("/v1/messages/count_tokens", s.withAuth(s.handleCountTokens))
 	s.mux.HandleFunc("/v1/responses", s.withAuth(s.handleResponses))
 	s.mux.HandleFunc("/v1/images/generations", s.withAuth(s.handleImages))
 	s.mux.HandleFunc("/v1/images/edits", s.withAuth(s.handleImagesEdits))
 
 	// 管理接口
-	s.mux.HandleFunc("/api/status", s.withAuth(s.handleStatus))
-	s.mux.HandleFunc("/api/config", s.withAuth(s.handleConfig))
-	s.mux.HandleFunc("/api/models", s.withAuth(s.handleModels))
-	s.mux.HandleFunc("/api/accounts", s.withAuth(s.handleAccounts))
-	s.mux.HandleFunc("/api/health", s.withAuth(s.handleHealth))
-	s.mux.HandleFunc("/api/update/check", s.withAuth(s.handleUpdateCheck))
-	s.mux.HandleFunc("/api/update/apply", s.withAuth(s.handleUpdateApply))
-	s.mux.HandleFunc("/api/providers", s.withAuth(s.handleProvidersOrWrite))
+	s.mux.HandleFunc("/api/status", s.withAdmin(s.handleStatus))
+	s.mux.HandleFunc("/api/config", s.withAdmin(s.handleConfig))
+	s.mux.HandleFunc("/api/models", s.withAdmin(s.handleModels))
+	s.mux.HandleFunc("/api/accounts", s.withAdmin(s.handleAccounts))
+	s.mux.HandleFunc("/api/health", s.withAdmin(s.handleHealth))
+	s.mux.HandleFunc("/api/update/check", s.withAdmin(s.handleUpdateCheck))
+	s.mux.HandleFunc("/api/update/apply", s.withAdmin(s.handleUpdateApply))
+	s.mux.HandleFunc("/api/providers", s.withAdmin(s.handleProvidersOrWrite))
 	// 模型目录同步：POST 拉上游目录并写回配置，GET 只看不写。
-	s.mux.HandleFunc("/api/providers/sync", s.withAuth(s.handleProviderSync))
-	s.mux.HandleFunc("/api/providers/catalog", s.withAuth(s.handleProviderCatalog))
-	s.mux.HandleFunc("/api/providers/write", s.withAuth(s.handleProviderWrite))
+	s.mux.HandleFunc("/api/providers/sync", s.withAdmin(s.handleProviderSync))
+	s.mux.HandleFunc("/api/providers/catalog", s.withAdmin(s.handleProviderCatalog))
+	s.mux.HandleFunc("/api/providers/write", s.withAdmin(s.handleProviderWrite))
 	// 模型筛选：保存「对外暴露哪些模型」的勾选结果（见 expose.go）。
-	s.mux.HandleFunc("/api/providers/models/expose", s.withAuth(s.handleProviderExpose))
-	s.mux.HandleFunc("/api/accounts/write", s.withAuth(s.handleAccountWrite))
+	s.mux.HandleFunc("/api/providers/models/expose", s.withAdmin(s.handleProviderExpose))
+	s.mux.HandleFunc("/api/accounts/write", s.withAdmin(s.handleAccountWrite))
 	// 日志页：采样查询、总开关、清空
 	// 历史压缩设置
-	s.mux.HandleFunc("/api/compress", s.withAuth(s.handleCompressGet))
-	s.mux.HandleFunc("/api/compress/set", s.withAuth(s.handleCompressSet))
-	s.mux.HandleFunc("/api/logs", s.withAuth(s.handleLogs))
-	s.mux.HandleFunc("/api/logs/toggle", s.withAuth(s.handleLogsToggle))
-	s.mux.HandleFunc("/api/logs/clear", s.withAuth(s.handleLogsClear))
+	s.mux.HandleFunc("/api/compress", s.withAdmin(s.handleCompressGet))
+	s.mux.HandleFunc("/api/compress/set", s.withAdmin(s.handleCompressSet))
+	s.mux.HandleFunc("/api/logs", s.withAdmin(s.handleLogs))
+	s.mux.HandleFunc("/api/logs/toggle", s.withAdmin(s.handleLogsToggle))
+	s.mux.HandleFunc("/api/logs/clear", s.withAdmin(s.handleLogsClear))
 	// 账号级积分统计：谁花了多少，随时可查
 	// 账号健康检测：明确区分「能用 / 额度尽 / 需重登」
 	// 重启网关（应用更新 / 手动重启用）
-	s.mux.HandleFunc("/api/restart", s.withAuth(s.handleRestart))
-	s.mux.HandleFunc("/api/accounts/probe", s.withAuth(s.handleAccountsProbe))
-	s.mux.HandleFunc("/api/accounts/usage", s.withAuth(s.handleAccountUsage))
-	s.mux.HandleFunc("/api/accounts/usage/reset", s.withAuth(s.handleAccountUsageReset))
+	s.mux.HandleFunc("/api/restart", s.withAdmin(s.handleRestart))
+	s.mux.HandleFunc("/api/accounts/probe", s.withAdmin(s.handleAccountsProbe))
+	s.mux.HandleFunc("/api/accounts/usage", s.withAdmin(s.handleAccountUsage))
+	s.mux.HandleFunc("/api/accounts/usage/reset", s.withAdmin(s.handleAccountUsageReset))
 	// 请求质量：错误分类、裁剪省了多少、平均重试次数。
-	s.mux.HandleFunc("/api/quality", s.withAuth(s.handleQuality))
+	s.mux.HandleFunc("/api/quality", s.withAdmin(s.handleQuality))
 	// 工具使用统计：哪些工具是纯成本。
-	s.mux.HandleFunc("/api/tools/usage", s.withAuth(s.handleToolUsage))
+	s.mux.HandleFunc("/api/tools/usage", s.withAdmin(s.handleToolUsage))
 	// 换号策略：六类触发点的开关与阈值，附优缺点说明。
-	s.mux.HandleFunc("/api/switch-policy", s.withAuth(s.handleSwitchPolicy))
+	s.mux.HandleFunc("/api/switch-policy", s.withAdmin(s.handleSwitchPolicy))
 	// 选号规则：四种策略 + 优先账号，附优缺点说明。
-	s.mux.HandleFunc("/api/routing-rules", s.withAuth(s.handleRoutingRules))
+	s.mux.HandleFunc("/api/routing-rules", s.withAdmin(s.handleRoutingRules))
 	// 虚拟模型路由组：group/<id> 的增删改查 + 全局开关。
 	// 这功能原本只有后端解析（provider.Resolve）和配置字段，没有入口，
 	// 等于用户开不出来 —— 所以「上游有路由我这没有」。
-	s.mux.HandleFunc("/api/groups", s.withAuth(s.handleGroups))
+	s.mux.HandleFunc("/api/groups", s.withAdmin(s.handleGroups))
 	// 失败自动禁用：把反复失败的「供应商/模型」目标整体禁用一段时间，
 	// 避免每个请求都先撞一遍已知的坏渠道（实测平均白等 7 秒）。
 	// 开关与时长都可配，关掉后行为回到改动前。
-	s.mux.HandleFunc("/api/fail-disable", s.withAuth(s.handleFailDisable))
+	s.mux.HandleFunc("/api/fail-disable", s.withAdmin(s.handleFailDisable))
 	// 手动触发 Token 保活：立刻把所有带 refresh 的账号续一遍。
-	s.mux.HandleFunc("/api/tokens/keepalive", s.withAuth(s.handleTokenKeepalive))
-	s.mux.HandleFunc("/api/accounts/export", s.withAuth(s.handleAccountsExport))
-	s.mux.HandleFunc("/api/accounts/import", s.withAuth(s.handleAccountsImport))
-	s.mux.HandleFunc("/api/effort", s.withAuth(s.handleEffort))
-	s.mux.HandleFunc("/api/prompt", s.withAuth(s.handlePrompt))
-	s.mux.HandleFunc("/api/keys", s.withAuth(s.handleKeys))
-	s.mux.HandleFunc("/api/keys/toggle", s.withAuth(s.handleKeyToggle))
-	s.mux.HandleFunc("/api/usage", s.withAuth(s.handleUsage))
-	s.mux.HandleFunc("/api/usage/summary", s.withAuth(s.handleUsageSummary))
-	s.mux.HandleFunc("/api/usage/heatmap", s.withAuth(s.handleUsageHeatmap))
-	s.mux.HandleFunc("/api/usage/csv", s.withAuth(s.handleUsageCSV))
+	s.mux.HandleFunc("/api/tokens/keepalive", s.withAdmin(s.handleTokenKeepalive))
+	s.mux.HandleFunc("/api/accounts/export", s.withAdmin(s.handleAccountsExport))
+	s.mux.HandleFunc("/api/accounts/import", s.withAdmin(s.handleAccountsImport))
+	s.mux.HandleFunc("/api/effort", s.withAdmin(s.handleEffort))
+	s.mux.HandleFunc("/api/prompt", s.withAdmin(s.handlePrompt))
+	s.mux.HandleFunc("/api/keys", s.withAdmin(s.handleKeys))
+	s.mux.HandleFunc("/api/keys/toggle", s.withAdmin(s.handleKeyToggle))
+	s.mux.HandleFunc("/api/usage", s.withAdmin(s.handleUsage))
+	s.mux.HandleFunc("/api/usage/summary", s.withAdmin(s.handleUsageSummary))
+	s.mux.HandleFunc("/api/usage/heatmap", s.withAdmin(s.handleUsageHeatmap))
+	s.mux.HandleFunc("/api/usage/csv", s.withAdmin(s.handleUsageCSV))
 	// 用量统计的额外视图（对齐上游 UsageLedger）
-	s.mux.HandleFunc("/api/usage/providers", s.withAuth(s.handleUsageProviderStats))
-	s.mux.HandleFunc("/api/usage/hourly", s.withAuth(s.handleUsageHourly))
-	s.mux.HandleFunc("/api/usage/recent", s.withAuth(s.handleUsageRecent))
+	s.mux.HandleFunc("/api/usage/providers", s.withAdmin(s.handleUsageProviderStats))
+	s.mux.HandleFunc("/api/usage/hourly", s.withAdmin(s.handleUsageHourly))
+	s.mux.HandleFunc("/api/usage/recent", s.withAdmin(s.handleUsageRecent))
+	s.mux.HandleFunc("/api/usage/manager", s.withAdmin(s.handleUsageManager))
+	s.mux.HandleFunc("/api/usage/repair", s.withAdmin(s.handleUsageRepair))
+	s.mux.HandleFunc("/api/usage/rebuild", s.withAdmin(s.handleUsageRebuild))
+	s.mux.HandleFunc("/api/pricing", s.withAdmin(s.handlePricing))
+	s.mux.HandleFunc("/api/pricing/set", s.withAdmin(s.handlePricingSet))
 	// 逐请求明细：每次请求一行，含估算积分消耗，用于对账。
-	s.mux.HandleFunc("/api/usage/requests", s.withAuth(s.handleRequestLog))
-	s.mux.HandleFunc("/api/usage/reset", s.withAuth(s.handleUsageReset))
-	s.mux.HandleFunc("/api/auth/workbuddy/start", s.withAuth(s.handleWorkBuddyStart))
-	s.mux.HandleFunc("/api/auth/workbuddy/poll", s.withAuth(s.handleWorkBuddyPoll))
-	s.mux.HandleFunc("/api/auth/github-copilot/start", s.withAuth(s.handleCopilotStart))
-	s.mux.HandleFunc("/api/auth/github-copilot/poll", s.withAuth(s.handleCopilotPoll))
-	s.mux.HandleFunc("/api/auth/trae/start", s.withAuth(s.handleTraeStart))
-	s.mux.HandleFunc("/api/auth/trae/poll", s.withAuth(s.handleTraePoll))
+	s.mux.HandleFunc("/api/usage/requests", s.withAdmin(s.handleRequestLog))
+	s.mux.HandleFunc("/api/usage/reset", s.withAdmin(s.handleUsageReset))
+	s.mux.HandleFunc("/api/auth/workbuddy/start", s.withAdmin(s.handleWorkBuddyStart))
+	s.mux.HandleFunc("/api/auth/workbuddy/poll", s.withAdmin(s.handleWorkBuddyPoll))
+	s.mux.HandleFunc("/api/auth/github-copilot/start", s.withAdmin(s.handleCopilotStart))
+	s.mux.HandleFunc("/api/auth/github-copilot/poll", s.withAdmin(s.handleCopilotPoll))
+	s.mux.HandleFunc("/api/auth/trae/start", s.withAdmin(s.handleTraeStart))
+	s.mux.HandleFunc("/api/auth/trae/poll", s.withAdmin(s.handleTraePoll))
 	// 第二批供应商登录：antigravity catpaw cline codex minimax qoder raccoon wenxin
 	// 统一走 /api/auth/<vendor>/start 与 /api/auth/<vendor>/poll（见 provider_auth.go）。
 	// 上面三条精确路径优先匹配，这里只兜住其余子路径。
-	s.mux.HandleFunc("/api/auth/", s.withAuth(s.handleProviderAuth))
-	s.mux.HandleFunc("/api/providers/models/probe", s.withAuth(s.handleModelProbe))
-	s.mux.HandleFunc("/api/presets", s.withAuth(s.handlePresets))
-	s.mux.HandleFunc("/api/presets/apply", s.withAuth(s.handlePresetApply))
-	s.mux.HandleFunc("/api/port/notice", s.withAuth(s.handlePortNotice))
-	s.mux.HandleFunc("/api/port/switch", s.withAuth(s.handlePortSwitch))
-	s.mux.HandleFunc("/api/schedule", s.withAuth(s.handleSchedule))
-	s.mux.HandleFunc("/api/workbuddy/catalog/diagnose", s.withAuth(s.handleCatalogDiagnose))
-	s.mux.HandleFunc("/api/workbuddy/credits", s.withAuth(s.handleWorkBuddyCredits))
-	s.mux.HandleFunc("/api/workbuddy/checkin", s.withAuth(s.handleWorkBuddyCheckin))
-	s.mux.HandleFunc("/api/workbuddy/checkin-status", s.withAuth(s.handleWorkBuddyCheckin))
+	s.mux.HandleFunc("/api/auth/", s.withAdmin(s.handleProviderAuth))
+	s.mux.HandleFunc("/api/providers/models/probe", s.withAdmin(s.handleModelProbe))
+	s.mux.HandleFunc("/api/presets", s.withAdmin(s.handlePresets))
+	s.mux.HandleFunc("/api/presets/apply", s.withAdmin(s.handlePresetApply))
+	s.mux.HandleFunc("/api/port/notice", s.withAdmin(s.handlePortNotice))
+	s.mux.HandleFunc("/api/port/switch", s.withAdmin(s.handlePortSwitch))
+	s.mux.HandleFunc("/api/schedule", s.withAdmin(s.handleSchedule))
+	s.mux.HandleFunc("/api/workbuddy/catalog/diagnose", s.withAdmin(s.handleCatalogDiagnose))
+	s.mux.HandleFunc("/api/workbuddy/credits", s.withAdmin(s.handleWorkBuddyCredits))
+	s.mux.HandleFunc("/api/workbuddy/checkin", s.withAdmin(s.handleWorkBuddyCheckin))
+	s.mux.HandleFunc("/api/workbuddy/checkin-status", s.withAdmin(s.handleWorkBuddyCheckin))
 	// 任务中心：POST 跑全套（report→checkin→streak→claim-gift→compensation→
 	// makeup→buddy→travel→lottery），GET 只读汇总。
-	s.mux.HandleFunc("/api/workbuddy/tasks", s.withAuth(s.handleWorkBuddyTasks))
-	s.mux.HandleFunc("/api/workbuddy/tasks/status", s.withAuth(s.handleWorkBuddyTaskStatus))
+	s.mux.HandleFunc("/api/workbuddy/tasks", s.withAdmin(s.handleWorkBuddyTasks))
+	s.mux.HandleFunc("/api/workbuddy/tasks/status", s.withAdmin(s.handleWorkBuddyTaskStatus))
 
 	// 通用额度与签到：覆盖所有接了额度/签到的供应商，不再只限 WorkBuddy。
 	// 上游（Java 版）11 家查额度、7 家签到，这里对齐。
-	s.mux.HandleFunc("/api/allowance", s.withAuth(s.handleAllowance))
-	s.mux.HandleFunc("/api/allowance/all", s.withAuth(s.handleAllowanceAll))
-	s.mux.HandleFunc("/api/allowance/capabilities", s.withAuth(s.handleAllowance))
-	s.mux.HandleFunc("/api/checkin", s.withAuth(s.handleCheckin))
-	s.mux.HandleFunc("/api/checkin/status", s.withAuth(s.handleCheckinStatus))
+	s.mux.HandleFunc("/api/allowance", s.withAdmin(s.handleAllowance))
+	s.mux.HandleFunc("/api/allowance/all", s.withAdmin(s.handleAllowanceAll))
+	s.mux.HandleFunc("/api/allowance/capabilities", s.withAdmin(s.handleAllowance))
+	s.mux.HandleFunc("/api/checkin", s.withAdmin(s.handleCheckin))
+	s.mux.HandleFunc("/api/checkin/status", s.withAdmin(s.handleCheckinStatus))
 	// 凭据到期预警：只列不能自动续期的家
-	s.mux.HandleFunc("/api/credentials/expiring", s.withAuth(s.handleExpiringCredentials))
+	s.mux.HandleFunc("/api/credentials/expiring", s.withAdmin(s.handleExpiringCredentials))
 	// 端点匿名探测：登录前先确认网络通不通
-	s.mux.HandleFunc("/api/providers/endpoint-probe", s.withAuth(s.handleEndpointProbe))
-	s.mux.HandleFunc("/api/checkin/run-all", s.withAuth(s.handleCheckinRunAll))
+	s.mux.HandleFunc("/api/providers/endpoint-probe", s.withAdmin(s.handleEndpointProbe))
+	s.mux.HandleFunc("/api/checkin/run-all", s.withAdmin(s.handleCheckinRunAll))
 
 	// 网关中间件：模型映射/参数覆盖/system 注入/思维链/敏感词
-	s.mux.HandleFunc("/api/middleware", s.withAuth(s.handleMiddleware))
+	s.mux.HandleFunc("/api/middleware", s.withAdmin(s.handleMiddleware))
 	// 隐私脱敏：只作用于落盘与面板展示的副本，不改上游请求
-	s.mux.HandleFunc("/api/privacy", s.withAuth(s.handlePrivacy))
+	s.mux.HandleFunc("/api/privacy", s.withAdmin(s.handlePrivacy))
 
 	// 面板
 	s.mux.HandleFunc("/", s.handleIndex)
@@ -259,6 +266,16 @@ func (s *Server) Start(ctx context.Context) {
 	// 账号用量：启动时从磁盘恢复，之后定期落盘
 	s.loadAccountUsage()
 	s.startAccountUsageSaver(ctx)
+	// 客户端 API Key 的配额用量：同样启动时恢复、定期落盘。
+	s.loadKeyUsage()
+	s.startKeyUsageSaver(ctx)
+	// 面板自定义价目（覆盖内置官方价目），启动时灌入估算器。
+	if cfg := s.store.Snapshot(); cfg != nil {
+		setPricingOverride(cfg.Server.PricingOverride)
+	}
+	// 逐请求用量账本：启动时重放 JSONL，之后定期刷盘。
+	s.loadUsageLedger()
+	s.startUsageLedgerSaver(ctx)
 	// 质量/工具统计：同样落盘，避免重启归零（用户要求能长期统计）
 	s.initQualityPersist()
 	done := make(chan struct{})
@@ -286,15 +303,72 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		if got == "" {
 			got = r.URL.Query().Get("key")
 		}
-		if !keyAllowed(cfg, got) {
+		// 主口令直接放行（不参与 API Key 的到期/IP/配额约束）。
+		if cfg.Server.AuthKey != "" && got == cfg.Server.AuthKey {
+			next(w, r)
+			return
+		}
+		k := matchAPIKey(cfg, got)
+		if k == nil {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
 				"error": "需要网关口令",
 				"hint":  "请求头带 Authorization: Bearer <authKey>，或在 URL 加 ?key=<authKey>",
 			})
 			return
 		}
+		// 停用/过期/IP 白名单是「与请求内容无关」的约束，在鉴权阶段就拦住。
+		// 配额与模型白名单要等解析出 model 后再查（见 forward / count_tokens）。
+		if err := checkKeyStatus(k, clientIP(r)); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), apiKeyCtxKey{}, k)))
+	}
+}
+
+// withAdmin 保护管理面（/api/*）。
+//
+// 2026-12-10 修：原来管理面和模型调用共用 withAuth，客户端 API Key 也能
+// 调 /api/keys、/api/config、/api/usage/rebuild。限额 Key 是发给调用方的，
+// 不应该顺带拿到管理权限。现在：
+//   - 配了主网关口令：只有主口令能进管理面，客户端 Key 一律拒绝；
+//   - 没配主口令但配了客户端 Key：只允许本机回环访问（面板在本机）；
+//   - 什么口令都没配：保持原来的本机开放行为。
+func (s *Server) withAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		cfg := s.store.Snapshot()
+		if cfg == nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "配置未加载"})
+			return
+		}
+		got := bearerOf(r)
+		if got == "" {
+			got = r.URL.Query().Get("key")
+		}
+		if !adminAuthorized(cfg, got, clientIP(r)) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{
+				"error": "管理接口需要主网关口令",
+				"hint":  "请用主网关口令访问；客户端 API Key 只能调用 /v1/* 模型接口",
+			})
+			return
+		}
 		next(w, r)
 	}
+}
+
+// adminAuthorized 是 withAdmin 的纯判定，便于单测。
+func adminAuthorized(cfg *config.Config, got, ip string) bool {
+	if cfg == nil {
+		return false
+	}
+	if cfg.Server.AuthKey != "" {
+		return got == cfg.Server.AuthKey
+	}
+	if len(cfg.APIKeys) == 0 {
+		return true
+	}
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	return parsed != nil && parsed.IsLoopback()
 }
 
 func bearerOf(r *http.Request) string {
@@ -434,6 +508,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 首字延迟归因用：从收到请求开始计时，各阶段累加进 ttft。
 	// 只用于日志，不参与任何逻辑判断。
 	tReq := time.Now()
+	usageInflight.Add(1)
+	defer usageInflight.Add(-1)
+	for {
+		cur := usageInflight.Load()
+		old := usageInflightPeak.Load()
+		if cur <= old || usageInflightPeak.CompareAndSwap(old, cur) {
+			break
+		}
+	}
 	// 每个请求一个短 ID，把「入站→逐模型尝试→降级→成功/失败」的日志串成一条线。
 	reqID := fmt.Sprintf("%x", time.Now().UnixNano()&0xffffff)
 
@@ -497,12 +580,52 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 
 	var head struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
+		Model        string          `json:"model"`
+		Stream       bool            `json:"stream"`
+		Thinking     json.RawMessage `json:"thinking"`
+		OutputConfig json.RawMessage `json:"output_config"`
 	}
 	if err := json.Unmarshal(body, &head); err != nil {
 		s.fail(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
 		return
+	}
+	// 是否回 thinking 块：enabled / adaptive 都算开启；新客户端可能只给
+	// output_config.effort（Claude Code 2.1.3xx）。显式 disabled 优先。
+	thinkingOn := false
+	if len(head.Thinking) > 0 {
+		var th struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(head.Thinking, &th) == nil {
+			switch th.Type {
+			case "enabled", "adaptive":
+				thinkingOn = true
+			case "disabled":
+				thinkingOn = false
+			}
+		}
+	}
+	if !thinkingOn && len(head.OutputConfig) > 0 {
+		var oc struct {
+			Effort string `json:"effort"`
+		}
+		if json.Unmarshal(head.OutputConfig, &oc) == nil {
+			switch strings.ToLower(strings.TrimSpace(oc.Effort)) {
+			case "", "off", "none", "disabled":
+			default:
+				thinkingOn = true
+			}
+		}
+	}
+
+	// API Key 的配额与模型白名单：必须在发往上游之前拦住，否则等于白花额度。
+	// 主口令没有这两项约束（apiKeyFromContext 为 nil）。
+	if k := apiKeyFromContext(r.Context()); k != nil {
+		if err := checkKeyAccess(k, clientIP(r), head.Model); err != nil {
+			log.Printf("[KEY] 拒绝 %s model=%q: %s", k.ID, head.Model, err.Error())
+			s.fail(w, keyErrStatus(err), err.Error())
+			return
+		}
 	}
 	// 工具使用统计：扫一遍请求体的 tools 与历史 tool_calls。
 	// 只读，不改 body —— 任何改写都会打乱缓存前缀。
@@ -533,15 +656,28 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	// 2026-11-30 补：这个文件之前是死代码 —— 换号重试其实是无上限的，
 	// 第一个账号卡住就只能等它自己超时，客户端可能等到天荒地老。
 	// 现在分两层：整个请求有时间上限（默认 15 分钟，最高 30 分钟），
-	// 单次尝试也有自己的窗口（默认 60 秒），到点就换下一个号。
-	reqBudget := RequestBudget(nil)
+	// 单次尝试也有自己的窗口（默认 5 分钟），到点就换下一个号。
+	//
+	// 2026-12-10 修：这两个函数原来都传 nil，面板里写 requestBudgetMs /
+	// attemptBudgetMs 根本不生效。现在从 server 配置读，字段仍然可选。
+	budgetCfg := cfg.Server.BudgetMap()
+	reqBudget := RequestBudget(budgetCfg)
 	reqDeadline := time.Now().Add(reqBudget)
+	// 总预算必须是绝对截止时间，并覆盖余额查询、排队和退避；
+	// 只在发上游前算一次 remaining 会让这些前置等待把总时限拖长。
+	reqCtx, reqCancel := context.WithDeadline(r.Context(), reqDeadline)
+	defer reqCancel()
 	log.Printf("[BUDGET] 请求预算 %s", reqBudget)
 
 	// 请求级记账上下文：一条客户端请求可能换号、换模型甚至换供应商，
 	// 最终记账以真正提供服务的那个供应商/模型为准（见 usageCtx）。
 	uc := newUsageCtx(head.Model)
 	uc.creditStats = cfg.Server.CreditStatsEnabled()
+	uc.onSpeed = s.pool.RecordSpeed
+	uc.stream = head.Stream
+	if k := apiKeyFromContext(r.Context()); k != nil {
+		uc.keyID = k.ID
+	}
 	// 模型名允许带思考档位后缀：workbuddy/glm-5.3:high
 	modelNoSuffix, effortSuffix := splitModelEffort(head.Model)
 	// 客户端请求体里的档位也要能读到（resolveEffort 需要它做 auto 模式判断）
@@ -595,6 +731,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 「客户端到底发了个什么名字」这类问题。
 		log.Printf("[400 模型解析失败] model=%q err=%v bodyHead=%s",
 			head.Model, err, truncate(string(body), 300))
+		uc.status = http.StatusBadRequest
+		uc.fail()
 		s.failModel(w, err.Error(), cfg)
 		return
 	}
@@ -612,7 +750,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 必须走 forwardWebChat。之前漏了它 —— 请求掉进下面的通用转发，
 		// 原样发给 doubao.com 拿到 SSR HTML 直接透传，
 		// 客户端看到的是「HTTP 200 + 一堆网页」，也就是「假成功」。
-		s.forwardWebChat(w, r, p, kind, realModel, body, head.Stream, proto, uc)
+		s.forwardWebChat(w, r, p, kind, realModel, body, head.Stream, proto, thinkingOn, uc)
 		return
 	}
 	// DeepSeek 网页版整条链路自己走：端点、PoW、会话链、patch 流都和 OpenAI 兼容
@@ -641,9 +779,14 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 	if needBridge {
 		if head.Stream {
-			s.fail(w, http.StatusBadRequest,
-				"当前版本还不支持跨协议的流式转换（客户端是 "+string(proto)+"，上游是 "+string(upstreamProto)+"），请把 stream 设为 false")
-			return
+			// Anthropic 客户端 → OpenAI 上游的流式转换已实现（见
+			// relayAnthropicStream）。反方向（OpenAI 客户端 → Anthropic 上游）
+			// 仍只支持非流式，明确报错而不是把两种协议的 SSE 硬拼在一起。
+			if !(proto == protocolAnthropic && upstreamProto == protocolOpenAI) {
+				s.fail(w, http.StatusBadRequest,
+					"当前版本还不支持从 "+string(upstreamProto)+" 上游向 "+string(proto)+" 客户端的流式转换，请把 stream 设为 false")
+				return
+			}
 		}
 		if proto == protocolAnthropic && upstreamProto == protocolOpenAI {
 			upstreamBody, err = bridge.AnthropicToOpenAI(body, realModel)
@@ -832,10 +975,14 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 	}
 
-	// 其它供应商：把档位按各自协议写进请求体
+	// 其它供应商：把档位按各自协议写进请求体。
+	// 原生 Anthropic 且客户端自己带了 thinking/output_config 时，
+	// 跟随请求就原样保留；只有后缀或全局 force 才改写成手动预算。
 	if kind != provider.KindWorkBuddy {
 		effort := resolveEffort(cfg, effortSuffix, reqFields)
-		if effort != "" {
+		keepNative := upstreamProto == protocolAnthropic &&
+			!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(upstreamBody)
+		if effort != "" && !keepNative {
 			if nb, eerr := applyEffortToBody(upstreamBody, effort, upstreamProto == protocolAnthropic); eerr == nil {
 				upstreamBody = nb
 			}
@@ -1031,8 +1178,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					if nbEffort, eEffort := stripEffort(stepBody); eEffort == nil {
 						stepBody = nbEffort
 					}
-				} else if nb4, e4 := applyEffortToBody(stepBody, resolveEffort(cfg, effortSuffix, reqFields), upstreamProto == protocolAnthropic); e4 == nil {
-					stepBody = nb4
+				} else {
+					fallbackEffort := resolveEffort(cfg, effortSuffix, reqFields)
+					keepNative := upstreamProto == protocolAnthropic &&
+						!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(stepBody)
+					if fallbackEffort != "" && !keepNative {
+						if nb4, e4 := applyEffortToBody(stepBody, fallbackEffort, upstreamProto == protocolAnthropic); e4 == nil {
+							stepBody = nb4
+						}
+					}
 				}
 				if upstreamProto == protocolOpenAI {
 					// 上面的改写会重新序列化请求体，include_usage 得补回来
@@ -1102,7 +1256,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 换号是为了找到能用的号，不该算作一次失败重试。
 			usable := false
 			for {
-				if s.refreshCreditsBeforeUse(sp.ID, acct.ID) {
+				if s.refreshCreditsBeforeUse(reqCtx, sp.ID, acct.ID) {
 					usable = true
 					break
 				}
@@ -1247,7 +1401,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 			// 单次尝试窗口：取「单次预算」与「剩余总预算」里更小的那个。
 			// 不收紧的话，一个卡死的账号会把整个请求预算吃光。
-			attemptBudget := AttemptBudget(nil)
+			attemptBudget := AttemptBudget(budgetCfg)
 			if remaining < attemptBudget {
 				attemptBudget = remaining
 			}
@@ -1255,7 +1409,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				attemptCancel()
 			}
 			var attemptCtx context.Context
-			attemptCtx, attemptCancel = context.WithTimeout(r.Context(), attemptBudget)
+			attemptCtx, attemptCancel = context.WithTimeout(reqCtx, attemptBudget)
 			// 关键：attemptCtx 必须在本轮重试结束时取消。
 			// 之前只在「下一轮开始前」取消上一轮的，中途 return（限流拒绝、
 			// 构造请求失败等）就会泄漏 ctx 直到请求超时，长会话累积可观。
@@ -1270,7 +1424,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			// 见 provider/limiter.go（参数取自上游实测值）。
 			var limitTicket *provider.LimitTicket
 			if limiterDomain := p.ID; limiterDomain != "" {
-				tk, st := provider.DefaultLimiter().Acquire(r.Context(), limiterDomain)
+				tk, st := provider.DefaultLimiter().Acquire(reqCtx, limiterDomain)
 				switch st {
 				case provider.LimitAcquired:
 					limitTicket = tk
@@ -1309,7 +1463,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				resp, err = provider.HTTPClient.Do(upreq)
 			}
 			if err != nil {
-				uc.fail(sp.ID, step.Model)
+				// 只记录尝试失败，不封账：后面换号成功时仍要正常记用量。
+				uc.noteAttemptFailure(sp.ID, step.Model, 0)
 				// 失败分类（upstream_failure.go）。
 				//
 				// 2026-11-30 补：这个文件之前是死代码，而它要区分的是
@@ -1387,6 +1542,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			totalMs := time.Since(tReq).Milliseconds()
 			// 写进逐请求明细，面板上能看到「这次请求上游用了多久」。
 			uc.latencyMS = upMs
+			uc.status = resp.StatusCode
 			log.Printf("[TTFT] id=%s step=[%d/%d] %s/%s upstream=%dms attempt=%d acct=%s status=%d total=%dms",
 				reqID, stepIdx+1, len(chain), sp.ID, step.Model,
 				upMs, attempt+1, acct.ID, resp.StatusCode, totalMs)
@@ -1631,7 +1787,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 				bodyText := string(raw)
-				uc.fail(sp.ID, step.Model)
+				// 同样只记尝试失败；换号成功后由 relay 正常结算。
+				uc.noteAttemptFailure(sp.ID, step.Model, resp.StatusCode)
 				// 传响应体：429 时要区分「额度用尽」（长期）和「窗口限流」
 				// （冷却到上游给的重置时刻），否则每 2 分钟就重打一次没额度的号。
 				s.pool.FailWithBody(sp.ID, acct.ID, resp.StatusCode, truncate(bodyText, 160), bodyText)
@@ -1653,7 +1810,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					backoff := time.Duration(600+300*attempt) * time.Millisecond
 					select {
 					case <-time.After(backoff):
-					case <-r.Context().Done():
+					case <-reqCtx.Done():
 						return
 					}
 				}
@@ -1673,11 +1830,23 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				sigScope = wbSignatureScope(sp, step.Model, sessionFingerprint(body))
 			}
 			if kind == provider.KindTrae {
+				// 2026-12-10：Trae 的流式分支只输出 OpenAI SSE，没有接
+				// Anthropic 流翻译器。与其返回 200 让客户端收到错误协议，
+				// 不如在写响应头之前明确拒绝。
+				if head.Stream && needBridge && proto == protocolAnthropic {
+					resp.Body.Close()
+					uc.fail(sp.ID, step.Model)
+					s.fail(w, http.StatusBadRequest,
+						"Trae 暂不支持 Anthropic 流式直连；请把 stream 设为 false，或改用 OpenAI 协议")
+					return
+				}
 				// Trae 的流式转换要知道请求里声明了哪些工具
 				s.relayTrae(w, resp, head.Stream, needBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
 				return
 			}
-			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, sp.ID, r.Context(), uc, sigScope)
+			// 用本轮尝试的 ctx，而不是入站 ctx：超时/取消要能被翻译器
+			// 识别成「这次尝试中断」，不能把截断包装成正常结束。
+			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, thinkingOn, sp.ID, attemptCtx, uc, sigScope)
 			return
 		}
 
@@ -1737,12 +1906,37 @@ func hasOtherProviderAfter(chain []fallback.Step, cur fallback.Step, skip map[st
 	return false
 }
 
+// writeStreamError 已经写出 200/部分流之后，按客户端协议补一个错误帧。
+func writeStreamError(w http.ResponseWriter, clientProto protocol, msg string) {
+	var payload string
+	if clientProto == protocolAnthropic {
+		b, _ := json.Marshal(map[string]any{
+			"type":  "error",
+			"error": map[string]any{"type": "api_error", "message": msg},
+		})
+		payload = "event: error\ndata: " + string(b) + "\n\n"
+	} else {
+		b, _ := json.Marshal(map[string]any{
+			"error": map[string]any{"message": msg, "type": "gateway_stream_error"},
+		})
+		payload = "data: " + string(b) + "\n\n"
+	}
+	if _, err := io.WriteString(w, payload); err == nil {
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}
+}
+
 // relay 把上游响应回写给客户端，必要时转换协议，并在收尾时记一次用量。
 //
 // providerID 是真正提供服务的供应商（换号换模型后可能与请求最初选中的不同），
 // uc 是这条客户端请求的记账上下文。
 // sigScope 非空时，逐帧采集 WorkBuddy 的工具签名（见 wbSignatureScope）。
-func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
+func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, thinking bool, providerID string, clientCtx context.Context, uc *usageCtx, sigScope string) {
+	if uc != nil {
+		uc.status = resp.StatusCode
+	}
 	// 关闭传播：客户端断开后，上游读取要跟着退出。
 	//
 	// 之前这里是 `ctx, cancel := context.WithCancel(...)` 然后把 ctx 用 _ 丢掉，
@@ -1754,6 +1948,18 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
 	}
 	defer resp.Body.Close()
+
+	// 跨协议流式：Anthropic 客户端 → OpenAI 上游，逐帧翻译成 Anthropic 事件流。
+	if stream && needBridge {
+		if clientProto == protocolAnthropic {
+			s.relayAnthropicStream(w, resp, model, thinking, providerID, clientCtx, uc, sigScope)
+			return
+		}
+		// 反方向已在 forward 阶段拒绝；走到这里说明状态不一致，按失败处理。
+		uc.fail(providerID, model)
+		s.fail(w, http.StatusBadGateway, "不支持的流式协议转换")
+		return
+	}
 
 	// 流式且不需要转换：边透传边扫 usage（SSE 最后一帧里），不缓存整条响应
 	if stream && !needBridge {
@@ -1778,16 +1984,29 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 				insp.onFrame = tap.Feed
 			}
 		}
-		flushCopyWithStop(w, resp.Body, insp.feed, insp.isTripped)
+		end := flushCopyWithStop(w, resp.Body, insp.feed, insp.isTripped)
+		// 先结算末尾没有换行的半帧，再判断 [DONE]/message_stop；
+		// 否则最后一个 [DONE] 没有 \n 时会被误判成截断。
+		finalUsage := insp.result()
 		if trip := insp.tripped; trip != nil {
 			// 明确告诉客户端为什么流提前结束，别让它以为模型正常说完。
 			log.Printf("[LOOP-GUARD] %s/%s 复读熔断: channel=%s reason=%s detail=%q",
 				providerID, model, trip.Channel, trip.Reason, trip.Detail)
-			if canFlush, ok := w.(http.Flusher); ok {
-				_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"上游输出陷入重复循环，已自动中断以节省额度\",\"type\":\"loop_guard\"}}\n\n")
-				canFlush.Flush()
-			}
+			writeStreamError(w, clientProto, "上游输出陷入重复循环，已自动中断以节省额度")
 			quality.RecordError("loop_guard")
+		}
+		// EOF 只代表「字节读完了」，不代表协议正常结束：没有
+		// finish_reason / [DONE] / message_stop 就按截断处理。
+		truncated := end == streamCopyIdle || end == streamCopyReadError ||
+			(end == streamCopyDone && !insp.done)
+		if truncated {
+			msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
+			if end == streamCopyIdle {
+				msg = "上游长时间无响应，已中断（回答可能不完整）"
+			}
+			log.Printf("[STREAM-INCOMPLETE] %s/%s %s", providerID, model, msg)
+			writeStreamError(w, clientProto, msg)
+			quality.RecordError("stream_incomplete")
 		}
 		// 流结束后落库：只有完整的一轮工具调用 + 带签名才记。
 		if tap != nil {
@@ -1796,12 +2015,14 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		// 工具调用完整性（upstream_failure.go 的 ToolCompletionTracker）。
 		// 流已经发完了，改不了内容，但必须让用户和统计知道 ——
 		// 否则表现是「模型说要调工具，客户端什么都没发生」，无从排查。
-		if prob := insp.toolProblem(); prob != "" {
-			log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
+		toolProb := insp.toolProblem()
+		if toolProb != "" {
+			log.Printf("[TOOL] %s/%s %s", providerID, model, toolProb)
 			quality.RecordError("toolpair")
 		}
-		// 已经写完流：ok 只看上游状态码，token 拿不到就记 0
-		uc.record(providerID, model, resp.StatusCode < 400, insp.result())
+		// 只有协议正常收尾、没有熔断、工具也完整才算成功。
+		ok := resp.StatusCode < 400 && !truncated && insp.tripped == nil && toolProb == ""
+		uc.record(providerID, model, ok, finalUsage)
 		return
 	}
 
@@ -1831,18 +2052,21 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		u = usageFromJSON(raw)
 	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
+	// 上游只接受流式时（WorkBuddy / 豆包等被 ForceStream），raw 是一整段
+	// SSE 文本，但客户端要的是 JSON。这里必须聚合，不能原样透传 ——
+	// 否则客户端拿到 Content-Type: application/json 但内容是 "data: {...}"，
+	// 解析必然失败（实测 workbuddy 三家全 JSONDecodeError）。
+	//
+	// 聚合必须在跨协议转换之前：bridge.OpenAIToAnthropic 只认完整的
+	// chat.completion，把 SSE 文本直接喂进去会报「invalid character ':'」。
+	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
+		(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
+		if agg := aggregateSSEToCompletion(raw, model); agg != nil {
+			raw = agg
+		}
+	}
 	if !needBridge {
 		uc.record(providerID, model, ok, u)
-		// 上游只接受流式时（WorkBuddy / 豆包等被 ForceStream），raw 是一整段
-		// SSE 文本，但客户端要的是 JSON。这里必须聚合，不能原样透传 ——
-		// 否则客户端拿到 Content-Type: application/json 但内容是 "data: {...}"，
-		// 解析必然失败（实测 workbuddy 三家全 JSONDecodeError）。
-		if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
-			(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
-			if agg := aggregateSSEToCompletion(raw, model); agg != nil {
-				raw = agg
-			}
-		}
 		ct := resp.Header.Get("Content-Type")
 		if ct == "" || strings.Contains(ct, "text/event-stream") {
 			ct = "application/json"
@@ -1883,6 +2107,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 // Trae 上游只会回它自己的 SSE（event/data 帧），必须逐帧转换后写给客户端，
 // 不能像其他供应商那样直接透传字节流；客户端要非流式时用 ConvertStream 整条聚合。
 func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, tools []trae.ToolSpec, providerID string, uc *usageCtx) {
+	if uc != nil {
+		uc.status = resp.StatusCode
+	}
 	// 会话账单结算：补流内缺失的缓存命中与已结算积分。
 	// token 与 session 从 uc 里取（由调用方在发请求时写入）。
 	settle := s.traeSettlement.Begin(uc.settlementKey())
@@ -2128,15 +2355,33 @@ type readResult struct {
 	err error
 }
 
+// streamCopyEnd 是流式复制的结束原因。调用方据此决定是否算成功、
+// 以及要不要给客户端补协议错误帧。
+type streamCopyEnd int
+
+const (
+	streamCopyDone       streamCopyEnd = iota // 读到 EOF
+	streamCopyClientGone                      // 客户端断开/写失败
+	streamCopyIdle                            // 上游长时间无数据
+	streamCopyReadError                       // 上游读错
+	streamCopyStopped                         // 复读熔断主动停止
+)
+
 // flushCopy 是 flushCopyWithStop 的无停止条件版本（其它调用点继续用）。
 func flushCopy(w http.ResponseWriter, body io.Reader, onChunk func([]byte)) {
-	flushCopyWithStop(w, body, onChunk, nil)
+	end := flushCopyWithStop(w, body, onChunk, nil)
+	if end == streamCopyIdle {
+		if flusher, ok := w.(http.Flusher); ok {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"上游长时间无响应，已中断\",\"type\":\"gateway_timeout\"}}\n\n")
+			flusher.Flush()
+		}
+	}
 }
 
 // flushCopyWithStop 在 flushCopy 基础上支持「提前收尾」：stop 返回 true 时
 // 停止读取上游（不再烧额度），由调用方已经写好的错误帧收尾。
 // 用于流式复读熔断：ins.isTripped 为真时切断上游。
-func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byte), stop func() bool) {
+func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byte), stop func() bool) streamCopyEnd {
 	flusher, canFlush := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
 	var readCh chan readResult
@@ -2165,7 +2410,7 @@ func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byt
 	for {
 		select {
 		case <-quitCh:
-			return
+			return streamCopyDone
 		default:
 		}
 
@@ -2195,7 +2440,7 @@ func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byt
 					if _, werr := w.Write([]byte(": keepalive\n\n")); werr != nil {
 						heartbeat.Stop()
 						deadline.Stop()
-						return
+						return streamCopyClientGone
 					}
 					flusher.Flush()
 				}
@@ -2203,12 +2448,9 @@ func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byt
 			case <-deadline.C:
 				log.Printf("流式响应超过 %s 没有数据，主动收尾", sseIdleTimeout)
 				heartbeat.Stop()
-				// 告诉客户端这是异常结束，别让它一直等
-				if canFlush {
-					_, _ = w.Write([]byte("data: {\"error\":{\"message\":\"上游长时间无响应，已中断\",\"type\":\"gateway_timeout\"}}\n\n"))
-					flusher.Flush()
-				}
-				return
+				// 错误帧由调用方按客户端协议补，避免给 Anthropic 客户端
+				// 写一条 OpenAI 形态的 data: 帧。
+				return streamCopyIdle
 			}
 		}
 
@@ -2217,23 +2459,23 @@ func flushCopyWithStop(w http.ResponseWriter, body io.Reader, onChunk func([]byt
 				onChunk(buf[:res.n])
 			}
 			if _, werr := w.Write(buf[:res.n]); werr != nil {
-				return
+				return streamCopyClientGone
 			}
 			if canFlush {
 				flusher.Flush()
 			}
 		}
 		if res.err == io.EOF {
-			return
+			return streamCopyDone
 		}
 		if res.err != nil {
 			log.Printf("上游读取中断: %v", res.err)
-			return
+			return streamCopyReadError
 		}
 		// 复读熔断：本块已转发完毕，停止继续读上游（不再烧额度）。
 		// 错误帧由调用方在 flushCopyWithStop 返回后写入。
 		if stop != nil && stop() {
-			return
+			return streamCopyStopped
 		}
 	}
 }
