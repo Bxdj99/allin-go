@@ -1,4 +1,11 @@
 #!/system/bin/sh
+# --- 环境自净（2026-12-10）---
+# App 拉起本脚本时会带进指向旧安装路径的 CCAPP_*_PRELOAD / LD_PRELOAD，
+# 使 sleep/date/ss/setsid 全部 CANNOT LINK EXECUTABLE：
+#   sleep 起不来 -> 循环变死循环（实测 37% CPU、日志 2.7KB/s）
+#   ss 起不来   -> 把健康网关误判成掉线，反复重拉
+unset LD_PRELOAD
+unset CCAPP_BIONIC_PRELOAD CCAPP_GLIBC_PRELOAD CCAPP_CLAUDE_PRELOAD CCAPP_LOADER_RUN
 # shellcheck shell=ash
 # 守护循环的看门狗。
 #
