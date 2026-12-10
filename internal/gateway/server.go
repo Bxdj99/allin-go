@@ -1718,11 +1718,21 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				sniff, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 				// 分类记账：把「额度耗尽」「限流」从真错误里摘出来，
 				// 否则看一个 Errors 总数完全判断不出严重程度。
-				quality.RecordError(classifyUpstreamError(
-					resp.StatusCode, string(sniff),
-					resp.StatusCode == 401 || resp.StatusCode == 403,
-					resp.StatusCode == 429,
-					fallback.IsContextTooLarge(string(sniff))))
+				//
+				// 会被自愈的拒答先不计：WorkBuddy 的 11-128 渠道校验在下面
+				// 由 tryFixRefusal 改写后重发，绝大多数随后成功。
+				// 旧实现把这次必然重试的 400 记成「真故障」，导致面板
+				// 长期显示上千条「其他错误」，实际用户一条都没看到失败。
+				refusalSelfHeal := stepKind == provider.KindWorkBuddy &&
+					refusalRetried < maxRefusalRetries &&
+					workbuddy.RefusalEligible(resp.StatusCode, string(sniff))
+				if !refusalSelfHeal {
+					quality.RecordError(classifyUpstreamError(
+						resp.StatusCode, string(sniff),
+						resp.StatusCode == 401 || resp.StatusCode == 403,
+						resp.StatusCode == 429,
+						fallback.IsContextTooLarge(string(sniff))))
+				}
 				// 4xx 的响应体一定要留证：上游常说「参数无效」但不告诉你是哪个参数，
 				// 没有原文根本没法排查。
 				if resp.StatusCode >= 400 {
@@ -1803,6 +1813,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 						attempt--
 						continue
 					}
+					// 命中拒答特征但修不了：这是真实失败，补记一次
+					// （上面的通用记账为自愈让路了）。
+					quality.RecordError(classifyUpstreamError(
+						resp.StatusCode, string(sniff),
+						resp.StatusCode == 401 || resp.StatusCode == 403,
+						resp.StatusCode == 429,
+						fallback.IsContextTooLarge(string(sniff))))
 				}
 
 				// 协议兼容改写（对齐上游 PrefillCompat / AnthropicShapesPolicy）。
@@ -2162,6 +2179,13 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		// EOF 只代表「字节读完了」，不代表协议正常结束：没有
 		// finish_reason / [DONE] / message_stop / response.completed 就按截断处理。
 		clientGone := end == streamCopyClientGone
+		// 客户端断开时，上游读取通常报 context canceled。这属于「取消」，
+		// 不是上游截断 —— 旧实现把它记成 stream_incomplete，
+		// 面板上看起来像上游一直在断流，实际是客户端主动取消。
+		if !clientGone && end == streamCopyReadError && clientCtx != nil &&
+			errors.Is(clientCtx.Err(), context.Canceled) {
+			clientGone = true
+		}
 		truncated := end == streamCopyIdle || end == streamCopyReadError ||
 			(end == streamCopyDone && !insp.done)
 		if clientGone {

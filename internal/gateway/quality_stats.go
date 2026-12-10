@@ -230,7 +230,7 @@ func (s *Server) handleQuality(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"data": quality.Snapshot(),
-			"hint": "errors 里 quota/ratelimit 不算故障；realErrors 才是要点关注的。avgAttempts >1.5 说明换号频繁。",
+			"hint": "errors 里 quota/ratelimit 不算故障；自愈重试（如 WorkBuddy 渠道校验改写）也不计入。realErrors 才是要点关注的。avgAttempts >1.5 说明含自愈重试或换号/限频较多。",
 		})
 	case http.MethodPost:
 		quality.Reset()

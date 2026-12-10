@@ -5192,7 +5192,7 @@ async function loadDiag() {
 
     const avg = Number(q.avgAttempts || 0);
     const avgHint = avg > 1.5
-      ? '<span class="warn">平均每次成功要试 ' + avg.toFixed(2) + ' 次（偏高：换号或限频较多）</span>'
+      ? '<span class="warn">平均每次成功要试 ' + avg.toFixed(2) + ' 次（偏高：含自愈重试、换号或限频）</span>'
       : '<span class="ok">平均 ' + avg.toFixed(2) + ' 次成一次（正常）</span>';
 
     box.innerHTML =
