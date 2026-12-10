@@ -7066,7 +7066,8 @@ function umTrendChart(points, opts) {
   out.push(line('credit', '#a855f7'));
   const every = Math.max(1, Number(opts.tickEvery) || 1);
   points.forEach(function (p, i) {
-    if (i % every !== 0 && i !== n - 1) return;
+    // 只按步长画，不强行补最后一个：否则 21:00 与 23:00 会挤在一起。
+    if (i % every !== 0) return;
     out.push('<text x="' + x(i).toFixed(1) + '" y="' + (H - 8) +
       '" text-anchor="middle" font-size="10" fill="var(--dim)">' + esc(p.label) + '</text>');
   });
