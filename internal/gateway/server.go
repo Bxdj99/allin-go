@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -424,25 +425,38 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	// 这样客户端拿到的是「哪个字段错了」，而不是上游含糊的 invalid request。
 	// 见 responses_normalize.go（对齐上游 ResponsesBridge.normalize）。
 	if r.Method == http.MethodPost && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-		_ = r.Body.Close()
-		if err == nil {
-			var req map[string]any
-			if json.Unmarshal(body, &req) == nil {
-				if normalized, nerr := NormalizeResponsesRequest(req); nerr == nil {
-					if nb, merr := json.Marshal(normalized); merr == nil {
-						body = nb
-					}
-				} else {
-					// 规范化失败说明请求本身不合法，直接回明确错误，
-					// 不必白跑一次上游
-					s.fail(w, http.StatusBadRequest, nerr.Error())
-					return
-				}
+		// 与 forward 共用同一个有界读取器：framing 校验、体积上限、
+		// 进程内存预算一次算清，不再先裸读 8 MiB 再交给下一层。
+		ing := ReadIngressBody(r, maxBodyBytes)
+		if !ing.OK() {
+			msg := ing.Message
+			if msg == "" {
+				msg = "请求体读取失败"
 			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
+			s.fail(w, ing.Status, msg)
+			return
 		}
+		body := append([]byte(nil), ing.Body...)
+		ing.Close()
+		_ = r.Body.Close()
+		var req map[string]any
+		if json.Unmarshal(body, &req) == nil {
+			if normalized, nerr := NormalizeResponsesRequest(req); nerr == nil {
+				if nb, merr := json.Marshal(normalized); merr == nil {
+					body = nb
+				}
+			} else {
+				// 规范化失败说明请求本身不合法，直接回明确错误，
+				// 不必白跑一次上游
+				s.fail(w, http.StatusBadRequest, nerr.Error())
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		// 头里的 Content-Length 也要同步：forward 的有界读取按头校验长度，
+		// 规范化后请求体变短时不同步会被判「Incomplete request body」。
+		r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	}
 	s.forward(w, r, "/responses", protocolOpenAI)
 }
@@ -451,18 +465,28 @@ func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
 	// Codex 生图走独立协议（自己的端点、请求体、只认 ChatGPT 账号），
 	// 先分流；不属于它的请求原样交给通用转发。
 	if r.Method == http.MethodPost && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-		_ = r.Body.Close()
-		if err == nil {
-			if s.handleImagesCodex(w, r, body) {
-				return
+		ing := ReadIngressBody(r, maxBodyBytes)
+		if !ing.OK() {
+			msg := ing.Message
+			if msg == "" {
+				msg = "请求体读取失败"
 			}
-			if s.handleImagesWorkBuddy(w, r, body, false) {
-				return
-			}
-			// 还回去给 forward 读
-			r.Body = io.NopCloser(bytes.NewReader(body))
+			s.fail(w, ing.Status, msg)
+			return
 		}
+		body := append([]byte(nil), ing.Body...)
+		ing.Close()
+		_ = r.Body.Close()
+		if s.handleImagesCodex(w, r, body) {
+			return
+		}
+		if s.handleImagesWorkBuddy(w, r, body, false) {
+			return
+		}
+		// 还回去给 forward 读
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 	}
 	s.forward(w, r, "/images/generations", protocolOpenAI)
 }
@@ -476,12 +500,18 @@ func (s *Server) handleImagesEdits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 POST"})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-	_ = r.Body.Close()
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "读取请求体失败: "+err.Error())
+	ing := ReadIngressBody(r, maxBodyBytes)
+	if !ing.OK() {
+		msg := ing.Message
+		if msg == "" {
+			msg = "读取请求体失败"
+		}
+		s.fail(w, ing.Status, msg)
 		return
 	}
+	body := append([]byte(nil), ing.Body...)
+	ing.Close()
+	_ = r.Body.Close()
 	if s.handleImagesWorkBuddy(w, r, body, true) {
 		return
 	}
@@ -677,6 +707,24 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	uc.stream = head.Stream
 	if k := apiKeyFromContext(r.Context()); k != nil {
 		uc.keyID = k.ID
+		// 准入时原子预留预估用量：只读已结算量会让并发请求一起越过上限。
+		// 预估按请求体字符折算，宁可略高；结算时多退少补。
+		est := int64(estimateTokens(string(body)))
+		if est < 1 {
+			est = 1
+		}
+		resv, rerr := reserveKeyUsage(k, est)
+		if rerr != nil {
+			log.Printf("[KEY] 预留失败 %s model=%q: %s", k.ID, head.Model, rerr.Error())
+			uc.status = keyErrStatus(rerr)
+			uc.fail()
+			s.fail(w, keyErrStatus(rerr), rerr.Error())
+			return
+		}
+		uc.keyReservation = resv
+		uc.estimatedTokens = est
+		// 请求在结算前退出（例如模型解析失败）时，必须归还预留。
+		defer uc.releaseKeyReservation()
 	}
 	// 模型名允许带思考档位后缀：workbuddy/glm-5.3:high
 	modelNoSuffix, effortSuffix := splitModelEffort(head.Model)
@@ -1157,41 +1205,132 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			stepBase = provider.DefaultBaseURL(stepKind)
 		}
 
-		// 换模型时要重新改写请求体（model 名不同）
+		// 每个 step 从「已裁剪的规范化请求体」重新生成完整协议计划。
 		//
-		// 注意：必须在「已裁剪」的 upstreamBody 上改，不能用原始 body。
-		// 用原始 body 会把上面的裁剪全部丢掉，等于把 4MB 原样重发，
-		// 而且 Prepare 会在已裁产物上再跑一遍，工具名映射可能对不上，
-		// 上游就会报 11148「tool calls and tool results do not match」。
+		// 旧实现只在换模型时改写 model，路径、请求体和 needBridge 仍沿用首个目标：
+		// 组里从 Anthropic 形态切到 OpenAI 形态时会打到错误端点，
+		// 或者把 OpenAI 请求体发到 Anthropic 端点。现在协议、路径、
+		// 请求体转换和响应分派都绑定到当前 step。
+		stepProto := protocolOpenAI
+		if stepKind == provider.KindAnthropic || stepKind == provider.KindMiniMax {
+			stepProto = protocolAnthropic
+		}
+		stepNeedBridge := proto != stepProto
+		stepAPIPath := apiPath
+		if stepNeedBridge {
+			if stepProto == protocolAnthropic {
+				stepAPIPath = "/messages"
+			} else {
+				stepAPIPath = "/chat/completions"
+			}
+		}
+		if stepKind == provider.KindCodex {
+			stepAPIPath = "/responses"
+		}
+
+		// 专用网页协议（妙手/文心/Antigravity/豆包网页/DeepSeek 网页）整条链路
+		// 自带请求拼装与会话机，无法在通用降级链里复用。作为非首个目标时明确跳过，
+		// 不再把通用请求体发到它们的私有端点冒充可用。
+		switch stepKind {
+		case provider.KindCatPaw, provider.KindWenxin, provider.KindAntigravity,
+			provider.KindDoubaoWork, provider.KindDeepSeekW:
+			lastErrMsg = "目标 " + step.ProviderID + "/" + step.Model + " 使用专用网页协议，不能作为降级步骤"
+			log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+			continue
+		}
+		// Codex 的首个目标已是 Responses 形态；其它供应商无法直接复用这份请求体。
+		if kind == provider.KindCodex && stepKind != provider.KindCodex {
+			lastErrMsg = "Codex 的 Responses 请求体不能直接降级到 " + step.ProviderID
+			log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+			continue
+		}
+		// 客户端要流式、但目标协议无法流式转换时，明确跳过而不是发出错误协议。
+		if head.Stream && stepNeedBridge && !(proto == protocolAnthropic && stepProto == protocolOpenAI) {
+			lastErrMsg = "目标 " + step.ProviderID + " 不支持当前方向的流式协议转换"
+			log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+			continue
+		}
+
 		stepBody := upstreamBody
-		if step.Model != realModel {
-			if nb, rerr := rewriteModel(upstreamBody, step.Model); rerr == nil {
-				stepBody = nb
-				// Prepare 已在上面做过（工具名规范化等），这里只补与模型相关的那步。
-				// 重复 Prepare 会让工具名二次映射，破坏 tool_calls 与 tool 结果的对应。
-				if stepKind == provider.KindWorkBuddy {
-					if nb3, e3 := workbuddy.ForceStream(stepBody); e3 == nil {
-						stepBody = nb3
+		rebuild := step.Model != realModel || stepProto != upstreamProto || stepKind != kind
+		if rebuild {
+			// 先从首个目标的协议形态转换到当前 step 的协议形态。
+			if stepProto != upstreamProto {
+				if upstreamProto == protocolOpenAI && stepProto == protocolAnthropic {
+					nb, cerr := bridge.OpenAIToAnthropicRequest(upstreamBody, step.Model)
+					if cerr != nil {
+						lastErrMsg = "降级协议转换失败: " + cerr.Error()
+						log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+						continue
 					}
-					// 降级换了模型：原模型的思考档位不一定被新模型支持（上游 11150），
-					// 清掉让新模型按自己的默认档位走。只在换模型时做，换号不换模型不动。
+					stepBody = nb
+				} else if upstreamProto == protocolAnthropic && stepProto == protocolOpenAI {
+					nb, cerr := bridge.AnthropicToOpenAI(upstreamBody, step.Model)
+					if cerr != nil {
+						lastErrMsg = "降级协议转换失败: " + cerr.Error()
+						log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+						continue
+					}
+					stepBody = nb
+				}
+			} else if nb, rerr := rewriteModel(upstreamBody, step.Model); rerr == nil {
+				stepBody = nb
+			}
+
+			// 供应商级请求体适配。
+			if stepKind == provider.KindWorkBuddy {
+				// 首个目标就是 WorkBuddy 时，Prepare 已在上面做过，避免二次映射工具名。
+				if kind != provider.KindWorkBuddy || stepProto != upstreamProto {
+					effort := resolveEffort(cfg, effortSuffix, reqFields)
+					if effort == "" && sp.Headers != nil {
+						effort = sp.Headers["X-Allin-Effort"]
+					}
+					if prepared, perr := workbuddy.Prepare(stepBody, effort); perr == nil {
+						stepBody = prepared
+					}
+				}
+				if forced, ferr := workbuddy.ForceStream(stepBody); ferr == nil {
+					stepBody = forced
+				}
+				// 换模型时清掉原模型的思考档位，避免上游 11150。
+				if step.Model != realModel {
 					if nbEffort, eEffort := stripEffort(stepBody); eEffort == nil {
 						stepBody = nbEffort
 					}
-				} else {
-					fallbackEffort := resolveEffort(cfg, effortSuffix, reqFields)
-					keepNative := upstreamProto == protocolAnthropic &&
-						!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(stepBody)
-					if fallbackEffort != "" && !keepNative {
-						if nb4, e4 := applyEffortToBody(stepBody, fallbackEffort, upstreamProto == protocolAnthropic); e4 == nil {
-							stepBody = nb4
-						}
+				}
+			} else {
+				fallbackEffort := resolveEffort(cfg, effortSuffix, reqFields)
+				keepNative := stepProto == protocolAnthropic &&
+					!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(stepBody)
+				if fallbackEffort != "" && !keepNative {
+					if nb4, e4 := applyEffortToBody(stepBody, fallbackEffort, stepProto == protocolAnthropic); e4 == nil {
+						stepBody = nb4
 					}
 				}
-				if upstreamProto == protocolOpenAI {
-					// 上面的改写会重新序列化请求体，include_usage 得补回来
-					stepBody = withStreamUsage(stepBody)
+			}
+			// 小浣熊的档位映射必须按当前 step 的模型目录重新算。
+			if stepKind == provider.KindRaccoon && len(sp.ModelMeta) > 0 {
+				if nb, changed := raccoon.ApplyThinking(stepBody, sp.ModelMeta, step.Model); changed {
+					stepBody = nb
 				}
+			}
+			// Codex 需要把 OpenAI Chat 形态转成 Responses 形态。
+			if stepKind == provider.KindCodex && kind != provider.KindCodex {
+				if converted, cerr := codex.BuildChatRequest(stepBody, step.Model); cerr == nil {
+					if fin, ferr := codex.FinalizeResponses(converted); ferr == nil {
+						stepBody = fin
+					} else {
+						stepBody = converted
+					}
+				} else {
+					lastErrMsg = "Codex 请求转换失败: " + cerr.Error()
+					log.Printf("[UNSUPPORTED] %s", lastErrMsg)
+					continue
+				}
+			}
+			if stepProto == protocolOpenAI {
+				// 上面的改写会重新序列化请求体，include_usage 得补回来
+				stepBody = withStreamUsage(stepBody)
 			}
 		}
 
@@ -1382,12 +1521,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				}
 			}
 
-			upreq, err := provider.BuildRequest(stepKind, stepBase, apiPath, acct.Key(), acct, stepBody, extraHeaders)
+			upreq, err := provider.BuildRequest(stepKind, stepBase, stepAPIPath, acct.Key(), acct, stepBody, extraHeaders)
 			if err != nil {
 				s.fail(w, http.StatusInternalServerError, "构造上游请求失败: "+err.Error())
 				return
 			}
-			if (head.Stream || stepKind == provider.KindWorkBuddy || stepKind == provider.KindTrae || stepKind == provider.KindOpenAI) && !needBridge {
+			if (head.Stream || stepKind == provider.KindWorkBuddy || stepKind == provider.KindTrae || stepKind == provider.KindOpenAI) && !stepNeedBridge {
 				upreq.Header.Set("Accept", "text/event-stream")
 			}
 			if isGlobalWB {
@@ -1419,31 +1558,32 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			defer func() { attemptDone() }()
 			upreq = upreq.WithContext(attemptCtx)
 
-			// 出站准入：按供应商限流，防止并发把上游打到 429。
+			// 出站准入：按**实际尝试的供应商**限流，防止并发把上游打到 429。
 			// 拿不到许可就按状态返回，不无限等。
 			// 见 provider/limiter.go（参数取自上游实测值）。
+			//
+			// 两个修正：
+			//   - 域用 sp.ID 而不是外层首个 p.ID：组切换后要限的是真正要打的渠道；
+			//   - 票据跟着这一次尝试走，响应体关闭即归还；不能 defer 到整个请求退出。
 			var limitTicket *provider.LimitTicket
-			if limiterDomain := p.ID; limiterDomain != "" {
-				tk, st := provider.DefaultLimiter().Acquire(reqCtx, limiterDomain)
+			if limiterDomain := sp.ID; limiterDomain != "" {
+				tk, st := provider.DefaultLimiter().Acquire(attemptCtx, limiterDomain)
 				switch st {
 				case provider.LimitAcquired:
 					limitTicket = tk
 				case provider.LimitQueueFull:
 					s.fail(w, http.StatusTooManyRequests,
-						"上游并发已满（"+p.ID+"），请稍后重试")
+						"上游并发已满（"+sp.ID+"），请稍后重试")
 					return
 				case provider.LimitWaitTimeout:
 					s.fail(w, http.StatusGatewayTimeout,
-						"等待上游并发名额超时（"+p.ID+"），请稍后重试")
+						"等待上游并发名额超时（"+sp.ID+"），请稍后重试")
 					return
 				case provider.LimitCancelled:
 					return
 				default:
 					// would_block 等：不拦，让请求照发（宁可少限也不误伤）
 				}
-			}
-			if limitTicket != nil {
-				defer limitTicket.Close()
 			}
 
 			tTry := time.Now()
@@ -1463,6 +1603,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				resp, err = provider.HTTPClient.Do(upreq)
 			}
 			if err != nil {
+				// 请求没发出去（或没拿到响应头）：本次尝试结束，立刻归还票据。
+				if limitTicket != nil {
+					limitTicket.Close()
+					limitTicket = nil
+				}
 				// 只记录尝试失败，不封账：后面换号成功时仍要正常记用量。
 				uc.noteAttemptFailure(sp.ID, step.Model, 0)
 				// 失败分类（upstream_failure.go）。
@@ -1533,6 +1678,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					return
 				}
 				continue
+			}
+
+			// 票据跟着响应体走：relay 结束时 Close，或任一失败分支 Close，
+			// 都会在本次尝试结束时归还并发名额。
+			if limitTicket != nil {
+				resp.Body = &releaseOnCloseBody{ReadCloser: resp.Body, release: limitTicket.Close}
+				limitTicket = nil
 			}
 
 			// 记录所有非 2xx 响应（含 4xx），之前只有 401/429/5xx 才记
@@ -1769,7 +1921,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					continue
 				}
 				// 读出来的内容要还原回去，否则下面 relay 拿到的是空 body
-				resp.Body = io.NopCloser(io.MultiReader(bytes.NewReader(sniff), resp.Body))
+				// 保留原 Close：响应体外面可能还包着限流票据，
+				// 用 NopCloser 会让 Close 变成空操作，票据永远不归还。
+				resp.Body = &prefixReadCloser{
+					Reader: io.MultiReader(bytes.NewReader(sniff), resp.Body),
+					Closer: resp.Body,
+				}
 			}
 			// 哪些状态码值得换号：
 			//   401/403 凭据或权限问题 —— 换一个号往往就通；
@@ -1826,14 +1983,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			s.pool.Success(sp.ID, acct.ID)
 			// 签名采集只对 WorkBuddy 系有意义，其它供应商留空。
 			sigScope := ""
-			if sp.Kind == provider.KindWorkBuddy {
+			if stepKind == provider.KindWorkBuddy {
 				sigScope = wbSignatureScope(sp, step.Model, sessionFingerprint(body))
 			}
-			if kind == provider.KindTrae {
+			// 响应分派必须看**实际提供服务的 step**，不能看首个目标。
+			if stepKind == provider.KindTrae {
 				// 2026-12-10：Trae 的流式分支只输出 OpenAI SSE，没有接
 				// Anthropic 流翻译器。与其返回 200 让客户端收到错误协议，
 				// 不如在写响应头之前明确拒绝。
-				if head.Stream && needBridge && proto == protocolAnthropic {
+				if head.Stream && stepNeedBridge && proto == protocolAnthropic {
 					resp.Body.Close()
 					uc.fail(sp.ID, step.Model)
 					s.fail(w, http.StatusBadRequest,
@@ -1841,12 +1999,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					return
 				}
 				// Trae 的流式转换要知道请求里声明了哪些工具
-				s.relayTrae(w, resp, head.Stream, needBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
+				s.relayTrae(w, resp, head.Stream, stepNeedBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
+				return
+			}
+			if stepKind == provider.KindQoder {
+				// Qoder 的 SSE 外面包着 {"statusCodeValue":200,"body":"…"}，
+				// 必须逐帧解包，不能走通用透传。
+				s.relayQoder(w, resp, head.Stream, stepNeedBridge, proto, step.Model, sp.ID, uc)
 				return
 			}
 			// 用本轮尝试的 ctx，而不是入站 ctx：超时/取消要能被翻译器
 			// 识别成「这次尝试中断」，不能把截断包装成正常结束。
-			s.relay(w, resp, head.Stream, needBridge, proto, step.Model, thinkingOn, sp.ID, attemptCtx, uc, sigScope)
+			s.relay(w, resp, head.Stream, stepNeedBridge, proto, step.Model, thinkingOn, sp.ID, attemptCtx, uc, sigScope)
 			return
 		}
 
@@ -1996,10 +2160,15 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 			quality.RecordError("loop_guard")
 		}
 		// EOF 只代表「字节读完了」，不代表协议正常结束：没有
-		// finish_reason / [DONE] / message_stop 就按截断处理。
+		// finish_reason / [DONE] / message_stop / response.completed 就按截断处理。
+		clientGone := end == streamCopyClientGone
 		truncated := end == streamCopyIdle || end == streamCopyReadError ||
 			(end == streamCopyDone && !insp.done)
-		if truncated {
+		if clientGone {
+			// 客户端已断开：不能再写错误帧，但也不能把这次请求记成成功。
+			log.Printf("[STREAM-CLIENT-GONE] %s/%s 客户端提前断开，响应未完整送达", providerID, model)
+			quality.RecordError("client_gone")
+		} else if truncated {
 			msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
 			if end == streamCopyIdle {
 				msg = "上游长时间无响应，已中断（回答可能不完整）"
@@ -2007,6 +2176,10 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 			log.Printf("[STREAM-INCOMPLETE] %s/%s %s", providerID, model, msg)
 			writeStreamError(w, clientProto, msg)
 			quality.RecordError("stream_incomplete")
+		}
+		if insp.failed {
+			log.Printf("[STREAM-UPSTREAM-ERROR] %s/%s 上游在流中返回错误事件", providerID, model)
+			quality.RecordError("upstream_stream_error")
 		}
 		// 流结束后落库：只有完整的一轮工具调用 + 带签名才记。
 		if tap != nil {
@@ -2020,8 +2193,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 			log.Printf("[TOOL] %s/%s %s", providerID, model, toolProb)
 			quality.RecordError("toolpair")
 		}
-		// 只有协议正常收尾、没有熔断、工具也完整才算成功。
-		ok := resp.StatusCode < 400 && !truncated && insp.tripped == nil && toolProb == ""
+		// 只有协议正常收尾、客户端完整收到、没有熔断/上游错误帧、工具也完整才算成功。
+		ok := resp.StatusCode < 400 && !truncated && !clientGone &&
+			!insp.failed && insp.tripped == nil && toolProb == ""
 		uc.record(providerID, model, ok, finalUsage)
 		return
 	}
@@ -2059,11 +2233,24 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 	//
 	// 聚合必须在跨协议转换之前：bridge.OpenAIToAnthropic 只认完整的
 	// chat.completion，把 SSE 文本直接喂进去会报「invalid character ':'」。
+	aggIncomplete := false
 	if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "text/event-stream") ||
 		(len(raw) > 0 && !json.Valid(raw) && bytes.HasPrefix(bytes.TrimSpace(raw), []byte("data:"))) {
-		if agg := aggregateSSEToCompletion(raw, model); agg != nil {
+		agg, complete := aggregateSSEToCompletionChecked(raw, model)
+		if agg != nil {
 			raw = agg
 		}
+		if !complete {
+			aggIncomplete = true
+			ok = false
+		}
+	}
+	if aggIncomplete {
+		// 上游流缺终止帧或带错误帧：不能把半截内容包装成 HTTP 200 JSON。
+		uc.record(providerID, model, false, u)
+		s.fail(w, http.StatusBadGateway,
+			"上游流未正常结束（缺少终止事件或返回错误帧），无法聚合成完整响应")
+		return
 	}
 	if !needBridge {
 		uc.record(providerID, model, ok, u)
@@ -2228,7 +2415,20 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 		uc.record(providerID, model, false, insp.result())
 		return
 	}
-	send(frames)
+	if !send(frames) {
+		// 客户端写失败：流没送达，不能记成功。
+		uc.record(providerID, model, false, insp.result())
+		return
+	}
+	// 扫描到 EOF 但没见到终止事件：这是截断，不是正常完成。
+	if !st.Terminal {
+		msg := "上游流在结束事件前断开（回答可能不完整）"
+		log.Printf("[STREAM-INCOMPLETE] %s/%s %s", providerID, model, msg)
+		_ = send([]string{"data: {\"error\":{\"message\":\"" + msg + "\",\"type\":\"gateway_stream_error\"}}\n\n"})
+		quality.RecordError("stream_incomplete")
+		uc.record(providerID, model, false, insp.result())
+		return
+	}
 	uc.record(providerID, model, true, s.settleTraeUsage(uc, settle, insp.result(), nil))
 }
 
@@ -2347,6 +2547,32 @@ func (b *cancelOnCloseBody) Close() error {
 		b.cancel()
 	}
 	return b.ReadCloser.Close()
+}
+
+// releaseOnCloseBody 在响应体关闭时归还限流票据。
+//
+// 限流票据必须跟着「这一次上游尝试」走，而不是整个客户端请求：
+// 旧实现 defer 到 forward 退出才 Close，换号重试时已结束的尝试
+// 仍占着并发名额，后续尝试和其他请求会被无谓排队。
+type releaseOnCloseBody struct {
+	io.ReadCloser
+	once    sync.Once
+	release func()
+}
+
+func (b *releaseOnCloseBody) Close() error {
+	b.once.Do(func() {
+		if b.release != nil {
+			b.release()
+		}
+	})
+	return b.ReadCloser.Close()
+}
+
+// prefixReadCloser 在保留原 Close 的前提下把已读出的前缀拼回响应体。
+type prefixReadCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // readResult 是一次 body.Read 的结果。

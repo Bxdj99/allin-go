@@ -135,7 +135,10 @@ func (s *Server) refreshExpiringTokens(ctx context.Context) {
 
 	cfg := s.store.Snapshot()
 	now := time.Now().UnixMilli()
-	changed := false
+	// 只收集凭据变化，最后按账号代次合并到最新配置。
+	// 不能整份 Save(cfg)：续期要跨网络，期间用户可能删号或重新登录，
+	// 旧快照会把新凭据覆盖回去。
+	var updates []credUpdate
 
 	for _, p := range cfg.Providers {
 		if p == nil || !p.IsEnabled() {
@@ -157,8 +160,9 @@ func (s *Server) refreshExpiringTokens(ctx context.Context) {
 				// 既不漏掉「万一恢复了」，也不刷屏刷请求。
 				continue
 			}
+			oldAccess, oldRefresh, oldExpires, oldUID := a.Access, a.Refresh, a.Expires, a.UID
+			rev := a.Rev
 			if err := s.refreshOne(ctx, p, a); err == nil {
-				changed = true
 				// 续期成功必须清掉 needRelogin 标记。
 				//
 				// 不清的话：账号被标「需重登」→ 积分刷新跳过它 →
@@ -168,14 +172,25 @@ func (s *Server) refreshExpiringTokens(ctx context.Context) {
 					s.pool.MarkNeedRelogin(p.ID, a.ID, false)
 					log.Printf("续期成功，已清除「需重登」标记: %s/%s", p.ID, a.ID)
 				}
+				if a.Access != oldAccess || a.Refresh != oldRefresh ||
+					a.Expires != oldExpires || a.UID != oldUID {
+					updates = append(updates, credUpdate{
+						provider: p.ID,
+						account:  a.ID,
+						rev:      rev,
+						access:   a.Access,
+						refresh:  a.Refresh,
+						expires:  a.Expires,
+						uid:      a.UID,
+					})
+				}
 			}
 		}
 	}
 
-	if changed {
-		if err := s.store.Save(cfg); err != nil {
-			// 落盘失败不致命：内存里已经是最新的，下次请求能用
-			_ = err
+	if len(updates) > 0 {
+		if err := s.mergeCredentials(updates); err != nil {
+			log.Printf("续期结果保存失败（下次巡检会重试）: %v", err)
 		}
 	}
 }

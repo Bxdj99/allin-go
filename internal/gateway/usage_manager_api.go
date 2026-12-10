@@ -34,7 +34,14 @@ func (s *Server) handleUsageRepair(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 POST"})
 		return
 	}
-	events, days := s.rebuildUsageLedger()
+	events, days, ok := s.rebuildUsageLedger()
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "repaired": false,
+			"error": "账本重建失败：源文件无法读取或写回未完成，已保留原有账本与统计",
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "repaired": true, "events": events, "days": days,
 	})
@@ -45,7 +52,14 @@ func (s *Server) handleUsageRebuild(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 POST"})
 		return
 	}
-	events, days := s.rebuildUsageLedger()
+	events, days, ok := s.rebuildUsageLedger()
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok": false, "rebuilt": false,
+			"error": "账本重建失败：源文件无法读取或写回未完成，已保留原有账本与统计",
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "rebuilt": true, "events": events, "days": days,
 	})

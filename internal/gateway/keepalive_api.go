@@ -2,8 +2,11 @@ package gateway
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"time"
+
+	"allin/internal/config"
 )
 
 // Token 保活：把所有带 refresh 的账号立刻续期一遍。
@@ -29,9 +32,12 @@ type keepaliveResult struct {
 type credUpdate struct {
 	provider string
 	account  string
-	access   string
-	refresh  string
-	expires  int64
+	// rev 是发起续期时账号的代次。回写时只在代次未变时合并，
+	// 避免同 ID 重新登录后旧结果覆盖新凭据。
+	rev     int64
+	access  string
+	refresh string
+	expires int64
 	// uid 是 x-uid 头的来源（trae 必需）。放在这里是为了让续期补上的
 	// uid 真能落盘 —— 否则每个请求都带空 x-uid，上游回假的 4011 限流。
 	uid string
@@ -75,6 +81,7 @@ func (s *Server) keepaliveAll(ctx context.Context, wantPID string) (results []ke
 			// 记下续期前的凭据，用于判断是否真的变了
 			oldAccess, oldRefresh, oldExpires := a.Access, a.Refresh, a.Expires
 			oldUID := a.UID
+			rev := a.Rev
 
 			err := s.refreshOne(ctx, p, a)
 			switch {
@@ -90,6 +97,7 @@ func (s *Server) keepaliveAll(ctx context.Context, wantPID string) (results []ke
 					updates = append(updates, credUpdate{
 						provider: p.ID,
 						account:  a.ID,
+						rev:      rev,
 						access:   a.Access,
 						refresh:  a.Refresh,
 						expires:  a.Expires,
@@ -119,34 +127,43 @@ func (s *Server) mergeCredentials(updates []credUpdate) error {
 	if len(updates) == 0 {
 		return nil
 	}
-	fresh := s.store.Snapshot()
-	if fresh == nil {
-		return nil
-	}
 	applied := 0
-	for _, u := range updates {
-		p := fresh.FindProvider(u.provider)
-		if p == nil {
-			continue
-		}
-		for _, a := range p.Accounts {
-			if a == nil || a.ID != u.account {
+	err := s.store.Update(func(fresh *config.Config) error {
+		for _, u := range updates {
+			p := fresh.FindProvider(u.provider)
+			if p == nil {
 				continue
 			}
-			a.Access = u.access
-			a.Refresh = u.refresh
-			a.Expires = u.expires
-			if u.uid != "" {
-				a.UID = u.uid
+			for _, a := range p.Accounts {
+				if a == nil || a.ID != u.account {
+					continue
+				}
+				// 代次变了：期间发生过重新登录/凭据替换，旧续期结果作废。
+				// rev=0 是旧调用方/测试的「无代次」语义，不做条件判断。
+				if u.rev != 0 && a.Rev != u.rev {
+					log.Printf("[KEEPALIVE] %s/%s 代次已变（%d → %d），丢弃旧续期结果",
+						u.provider, u.account, u.rev, a.Rev)
+					break
+				}
+				a.Access = u.access
+				a.Refresh = u.refresh
+				a.Expires = u.expires
+				if u.uid != "" {
+					a.UID = u.uid
+				}
+				applied++
+				break
 			}
-			applied++
-			break
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if applied == 0 {
 		return nil
 	}
-	return s.store.Save(fresh)
+	return nil
 }
 
 // isSkipRefresh 判断错误是否属于「该供应商不支持续期」。

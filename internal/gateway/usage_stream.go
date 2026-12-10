@@ -262,9 +262,12 @@ type sseInspector struct {
 	tools       *provider.ToolCompletionTracker
 	finish      string
 	toolsBroken bool
-	// done 表示见过协议终止标记（finish_reason / [DONE] / message_stop）。
-	// 只收到 EOF 不代表完整：上游可能在中途断开。
+	// done 表示见过协议终止标记（finish_reason / [DONE] / message_stop /
+	// response.completed）。只收到 EOF 不代表完整：上游可能在中途断开。
 	done bool
+	// failed 表示上游在流中明确发了错误事件（OpenAI error / response.failed）。
+	// 这类流即使有终止帧也不能算成功。
+	failed bool
 
 	// onFrame 是可选的逐帧回调，用来采集 WorkBuddy 的工具签名。
 	// 为 nil 表示不采集（绝大多数请求）。
@@ -319,6 +322,10 @@ func (s *sseInspector) endLine() {
 func (s *sseInspector) settle() {
 	if s.isData && len(s.data) > 0 {
 		if strings.TrimSpace(string(s.data)) == "[DONE]" {
+			s.done = true
+		}
+		if sseFrameIsError(s.data) {
+			s.failed = true
 			s.done = true
 		}
 		if u := usageFromEvent(s.data); !u.empty() { // [DONE] 之类的非 JSON 会被跳过
@@ -432,6 +439,10 @@ type usageCtx struct {
 	// keyID 是本次请求使用的客户端 API Key（主口令为空）。
 	// 成功请求结束后按 in+out 累加到该 key 的配额用量。
 	keyID string
+	// keyReservation 是准入时原子预留的配额；estimatedTokens 是预留依据。
+	// 上游没给 usage 时按预估结算，不能把未知用量当成免费。
+	keyReservation  *keyUsageReservation
+	estimatedTokens int64
 	// stream 表示客户端是否要求流式；status 是上游最终状态码（0=未知）。
 	// 两者只用于用量账本的维度统计。
 	stream bool
@@ -602,9 +613,21 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheKnown: u.HasCacheInfo(),
 		Credit: u.Credit, CostYuan: cost, CostKnown: priced, LatencyMS: lat, Stream: c.stream,
 	})
-	if ok && c.keyID != "" {
+	if c.keyID != "" {
 		// 配额按「输入 + 输出」计；失败请求不扣，避免上游抖动把额度烧光。
-		recordKeyUsage(c.keyID, int64(u.In+u.Out))
+		// 上游没报 usage 时按请求预估结算 —— 未知用量不能当成免费。
+		if ok {
+			tokens := int64(u.In + u.Out)
+			if !u.HasUsageInfo() || tokens <= 0 {
+				tokens = c.estimatedTokens
+				if tokens <= 0 {
+					tokens = 1
+				}
+			}
+			c.settleKeyUsage(true, tokens)
+		} else {
+			c.settleKeyUsage(false, 0)
+		}
 	}
 	if c.creditStats && c.accountID != "" {
 		recordAccountUsage(usageProvider, c.accountID, ok, u)
@@ -676,6 +699,36 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	recordRequestLog(row)
 }
 
+// settleKeyUsage 结算准入时预留的配额。
+//
+// 成功时把预留换成实际（或预估）用量；失败只释放预留，不扣额度。
+// 没有预留的路径（测试等）退回直接记账。
+func (c *usageCtx) settleKeyUsage(ok bool, tokens int64) {
+	if c == nil || c.keyID == "" {
+		return
+	}
+	if c.keyReservation != nil {
+		if ok {
+			c.keyReservation.settle(tokens)
+		} else {
+			c.keyReservation.cancel()
+		}
+		c.keyReservation = nil
+		return
+	}
+	if ok {
+		recordKeyUsage(c.keyID, tokens)
+	}
+}
+
+// releaseKeyReservation 在请求结束仍未结算时释放预留（defer 用）。
+func (c *usageCtx) releaseKeyReservation() {
+	if c != nil && c.keyReservation != nil {
+		c.keyReservation.cancel()
+		c.keyReservation = nil
+	}
+}
+
 // noteAttemptFailure 只记录「这一轮上游失败了」，不封账。
 // 换号成功时后续 record 仍会正常写一条成功记录；整条请求耗尽时
 // fail() 会使用这里保存的最后一个失败目标。
@@ -700,6 +753,28 @@ func (c *usageCtx) fail(usageProviderAndModel ...string) {
 	c.record(p, m, false, usageTokens{})
 }
 
+// sseFrameIsError 判断一帧是否是协议层错误事件。
+//
+// OpenAI Chat：{"error":{...}}；Responses：type=response.failed / error；
+// Anthropic：type=error。收到这些帧时，后面的 EOF 不能当成功。
+func sseFrameIsError(data []byte) bool {
+	var probe struct {
+		Type  string          `json:"type"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(data, &probe) != nil {
+		return false
+	}
+	if len(probe.Error) > 0 && string(probe.Error) != "null" {
+		return true
+	}
+	switch probe.Type {
+	case "error", "response.failed", "response.error":
+		return true
+	}
+	return false
+}
+
 // observeTools 从一帧里收集工具调用分片与 finish_reason。
 func (s *sseInspector) observeTools(data []byte) {
 	var ch struct {
@@ -720,6 +795,15 @@ func (s *sseInspector) observeTools(data []byte) {
 	}
 	if ch.Type == "message_stop" || (ch.Type == "message_delta" && ch.Delta.StopReason != "") {
 		s.done = true
+	}
+	// Responses API 的合法终态：completed / incomplete 都是「上游已结束」；
+	// failed / error 是业务失败，必须记失败而不是截断成功。
+	switch ch.Type {
+	case "response.completed", "response.incomplete":
+		s.done = true
+	case "response.failed", "response.error":
+		s.done = true
+		s.failed = true
 	}
 	for _, c := range ch.Choices {
 		if len(c.Delta.ToolCalls) > 0 {

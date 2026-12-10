@@ -11,9 +11,23 @@ PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' /data/local
 [ -z "$PORT" ] && PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$MODDIR/data/config.json" 2>/dev/null | head -1)
 [ -z "$PORT" ] && PORT=6868
 
+# 精确匹配监听端口，并核对监听进程的 cmdline 确实是 allin。
+# 旧写法 grep ":$PORT" 会把 3425 当成 34250 的前缀，误判「已在运行」。
 port_up() {
-    ss -tln 2>/dev/null | grep -q ":$PORT" && return 0
-    netstat -tln 2>/dev/null | grep -q ":$PORT" && return 0
+    ss -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
+    netstat -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
+    return 1
+}
+
+gateway_pid() {
+    for pid in $(ss -tlnp 2>/dev/null | grep -E "[:.]$PORT[[:space:]]" \
+        | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+        [ -r "/proc/$pid/cmdline" ] || continue
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -e "/data/local/tmp/allin-run/allin" -e "$MODDIR/bin/allin" && {
+            echo "$pid"
+            return 0
+        }
+    done
     return 1
 }
 
@@ -37,18 +51,18 @@ read_key() {
     sed -n 's/.*"authKey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" 2>/dev/null | head -1
 }
 
-if ! port_up; then
+if ! gateway_pid >/dev/null 2>&1; then
     echo "网关未运行，正在拉起…"
     sh "$MODDIR/service.sh" > /dev/null 2>&1 &
     n=0
     while [ $n -lt 20 ]; do
         sleep 2
-        port_up && break
+        gateway_pid >/dev/null 2>&1 && break
         n=$((n+1))
     done
 fi
 
-if ! port_up; then
+if ! gateway_pid >/dev/null 2>&1; then
     echo "❌ 网关没起来"
     echo
     echo "排查："

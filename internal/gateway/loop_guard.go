@@ -20,10 +20,10 @@ import (
 //
 // 常量照抄上游。
 const (
-	loopWindow   = 256
-	loopDistinct = 24
-	unitMost     = 4096
-	runOnUnits   = 2
+	loopWindow    = 256
+	loopDistinct  = 24
+	unitMost      = 4096
+	runOnUnits    = 2
 	runOnDistinct = 8
 )
 
@@ -62,20 +62,20 @@ func (g *LoopGuard) Feed(thinking, content string) *loopTrip {
 }
 
 type unitRun struct {
-	cur     strings.Builder
-	stop    bool
+	cur      strings.Builder
+	stop     bool
 	lettered bool
-	ring    [loopWindow]uint64
-	n       int
-	counts  map[uint64]*unitCount
-	order   []uint64 // 用于稳定淘汰时保持顺序（非必需，仅辅助）
-	runOn   int
+	ring     [loopWindow]uint64
+	n        int
+	counts   map[uint64]*unitCount
+	order    []uint64 // 用于稳定淘汰时保持顺序（非必需，仅辅助）
+	runOn    int
 }
 
 type unitCount struct {
-	text  string // 预览
-	n     int
-	at    int
+	text string // 预览
+	n    int
+	at   int
 }
 
 // add 逐 rune 处理一段 delta。遇到句末/换行即结算一个单元。

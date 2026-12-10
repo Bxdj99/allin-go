@@ -54,8 +54,16 @@ func (s *Server) handleImagesWorkBuddy(w http.ResponseWriter, r *http.Request, b
 		return true
 	}
 
+	// 与通用转发一致的 Key 准入：模型白名单、配额预留、统一用量事件。
+	uc, admitted := s.admitImageUsage(w, r, prov.ID, head.Model, body)
+	if !admitted {
+		return true
+	}
+	defer uc.releaseKeyReservation()
+
 	payload, err := workbuddy.BuildImageBody(body, bare, edit)
 	if err != nil {
+		uc.record(prov.ID, head.Model, false, usageTokens{})
 		s.fail(w, http.StatusBadRequest, err.Error())
 		return true
 	}
@@ -86,12 +94,15 @@ func (s *Server) handleImagesWorkBuddy(w http.ResponseWriter, r *http.Request, b
 		raw, gerr := sendWorkBuddyImage(ctx, endpoint, acct.Key(), prov.Headers, payload, providerID)
 		if gerr == nil {
 			s.pool.Success(prov.ID, acct.ID)
+			uc.accountID = acct.ID
+			uc.status = http.StatusOK
 			// 拆外壳并校验
 			inner, uerr := workbuddy.UnwrapImageResponse(raw)
 			if uerr != nil {
 				lastErr = uerr.Error()
 				continue
 			}
+			uc.record(prov.ID, head.Model, true, usageTokens{})
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(inner)
@@ -105,6 +116,7 @@ func (s *Server) handleImagesWorkBuddy(w http.ResponseWriter, r *http.Request, b
 	if lastErr == "" {
 		lastErr = "没有可用账号"
 	}
+	uc.record(prov.ID, head.Model, false, usageTokens{})
 	s.fail(w, http.StatusBadGateway, "WorkBuddy 图片生成失败: "+lastErr)
 	return true
 }

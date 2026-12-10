@@ -1967,11 +1967,11 @@ func convert(r io.Reader, st *StreamState) ([]byte, error) {
 	if st.hasData {
 		return nil, protoErr("流在结束事件前中断")
 	}
-	// 没收到终止事件也要把压着的正文冲出来（上游异常断流时尽量给出已有内容）。
+	// 扫描到 EOF 但没收到终止事件：这是截断，不是正常结束。
+	// 旧实现会调用 complete() 把已有内容包装成完整回答（HTTP 200），
+	// 客户端无法区分「模型说完了」和「上游断了」。
 	if !st.Ended && !st.Terminal {
-		if _, err := st.complete(); err != nil {
-			return nil, err
-		}
+		return nil, protoErr("上游在结束事件前断开（回答可能不完整）")
 	}
 	return st.aggregate()
 }

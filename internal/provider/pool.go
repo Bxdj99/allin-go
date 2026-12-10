@@ -2,6 +2,7 @@ package provider
 
 import (
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -517,13 +518,11 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 
 	now := time.Now()
 	var best *config.Account
-	var bestState *acctState
 	var fallback *config.Account
 	var fallbackUntil time.Time
 	// lowFallback 记住「余额不足但其它方面可用」的第一个账号。
 	// 非严格模式下如果全都不足，就退回用它 —— 旧行为是「不会让用户看到全部不可用」。
 	var lowFallback *config.Account
-	var lowFallbackState *acctState
 
 	// creditCoverage：只有当**所有候选**都有新鲜额度时，才允许拿额度来排序。
 	//
@@ -558,97 +557,101 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		}
 	}
 
-	// rank 返回 true 表示 a 优于 b。
-	// 比较顺序：余额充足性（仅在覆盖率完整时）→ 成功次数 → 到期紧急度 → 最久未用。
-	rank := func(a, b *config.Account, sa, sb *acctState) bool {
+	// 稳定排序键。
+	//
+	// 旧实现是两两比较，且用「差距小即平手」的模糊阈值。
+	// 模糊关系不满足传递性：负载 A≈B、B≈C、A<C 时，
+	// 再叠加速度/成功次数，就可能出现 A 优于 B、B 优于 C、C 又优于 A 的环，
+	// 同样的样本仅调整配置顺序就会选出不同账号。
+	// 现在先把各项分桶成整数，再按固定优先级做字典序比较，结果稳定可复现。
+	type accountRankKey struct {
+		creditReady  int
+		balanceKnown int
+		balancePct   int64
+		expiryKnown  int
+		expiry       int64
+		loadBucket   int64
+		speedBucket  int
+		successes    int64
+		lastUsed     int64
+		id           string
+	}
+	makeRankKey := func(a *config.Account, st *acctState) accountRankKey {
+		k := accountRankKey{id: a.ID}
 		floor := p.creditFloor()
-		aReady, bReady := creditsReady(sa, now, floor), creditsReady(sb, now, floor)
+		ready := creditsReady(st, now, floor)
 		// 覆盖率不完整时不比余额充足性：未知不等于不足。
-		if creditCoverage && aReady != bReady {
-			return aReady
+		if creditCoverage && ready {
+			k.creditReady = 1
 		}
-		// 按路由策略决定比较顺序。
-		//
-		// balance：先比「余额比例」低的，让各号消耗速度趋同。
-		// expiry ：先比到期时间近的，把要作废的额度先用掉。
-		// rotate ：只比成功次数，纯粹均摊。
-		// sticky ：已由 PickForSession 绑定处理，这里的 rank 用于首次选号，
-		//          与 expiry 类似（快到期的优先），避免额度浪费。
 		switch mode {
 		case config.RouteBalance:
-			if aReady && bReady {
-				ap, bp := creditPct(sa), creditPct(sb)
-				if ap != bp {
-					return ap < bp
-				}
+			if ready {
+				k.balanceKnown = 1
+				k.balancePct = int64(creditPct(st) * 1000)
 			}
 		case config.RouteExpiry, config.RouteSticky:
-			if aReady && bReady {
+			if ready {
 				// 优先比「会真正作废」的窗口，跳过吞吐窗口
 				// （小时级/interval 这类到期只是重置，不存在浪费）。
-				ar, br := firstExpiringReset(sa), firstExpiringReset(sb)
-				if ar.IsZero() && br.IsZero() {
-					// 都没有会过期的额度，退回通用重置时间
-					ar, br = creditReset(sa), creditReset(sb)
+				t := firstExpiringReset(st)
+				if t.IsZero() {
+					t = creditReset(st)
 				}
-				switch {
-				case ar.IsZero() && !br.IsZero():
-					return false // 到期未知的排后面
-				case !ar.IsZero() && br.IsZero():
-					return true
-				case !ar.IsZero() && !br.IsZero() && !ar.Equal(br):
-					return ar.Before(br)
+				if !t.IsZero() {
+					k.expiryKnown = 1
+					k.expiry = t.UnixNano()
 				}
 			}
 		}
-
-		// 按「近期真实 token 负载」分高低，这是把重活摊开的关键一步。
-		//
-		// 只按成功次数轮转的问题是轻重大小不分：
-		// 线上两个账号，202 次请求吃掉 7443 万输入 token，
-		// 1028 次请求吃掉 2.39 亿 —— 次数差 5 倍，消耗却接近。
-		// 按 token 加权后，刚跑过重活的号会靠后，请求自然流向更轻的号。
-		//
-		// 负载差在 LOAD_TIE 以内视为持平，继续走下面的轮转，
-		// 免得几 token 的微小差异就完全压过其它策略。
-		la := p.load.Load(key(prov.ID, a.ID))
-		lb := p.load.Load(key(prov.ID, b.ID))
-		if diff := la - lb; diff > loadTie || diff < -loadTie {
-			return la < lb
-		}
-
-		// 速度健康：负载接近时快号优先。阈值取 1.25 倍，避免测量噪声
-		// 让两个号来回翻；样本不足（<2）不参与比较。
-		if sa != nil && sb != nil && sa.speedN >= 2 && sb.speedN >= 2 && sa.speed > 0 && sb.speed > 0 {
-			if sa.speed > sb.speed*1.25 {
-				return true
-			}
-			if sb.speed > sa.speed*1.25 {
-				return false
+		// 负载按 loadTie 分桶：桶内视为持平，桶间严格有序。
+		k.loadBucket = int64(p.load.Load(key(prov.ID, a.ID)) / loadTie)
+		// 速度按 1.25 倍分桶：同一桶内视为噪声，桶间快号优先。
+		// 样本不足或速度未知的桶为 0，不与有样本的账号硬比。
+		if st != nil && st.speedN >= 2 && st.speed > 0 {
+			k.speedBucket = int(math.Log(st.speed) / math.Log(1.25))
+			if k.speedBucket < 0 {
+				k.speedBucket = 0
 			}
 		}
-
-		// 轮转兜底：成功次数少的先上
-		var as, bs int64
-		if sa != nil {
-			as = sa.successes
+		if st != nil {
+			k.successes = st.successes
+			k.lastUsed = st.lastUsed.UnixNano()
 		}
-		if sb != nil {
-			bs = sb.successes
-		}
-		if as != bs {
-			return as < bs
-		}
-		// 最后比谁更久没用过
-		var al, bl time.Time
-		if sa != nil {
-			al = sa.lastUsed
-		}
-		if sb != nil {
-			bl = sb.lastUsed
-		}
-		return al.Before(bl)
+		return k
 	}
+	lessKey := func(x, y accountRankKey) bool {
+		if x.creditReady != y.creditReady {
+			return x.creditReady > y.creditReady
+		}
+		switch mode {
+		case config.RouteBalance:
+			if x.balanceKnown == 1 && y.balanceKnown == 1 && x.balancePct != y.balancePct {
+				return x.balancePct < y.balancePct
+			}
+		case config.RouteExpiry, config.RouteSticky:
+			if x.expiryKnown != y.expiryKnown {
+				return x.expiryKnown > y.expiryKnown // 到期未知的排后面
+			}
+			if x.expiryKnown == 1 && x.expiry != y.expiry {
+				return x.expiry < y.expiry
+			}
+		}
+		if x.loadBucket != y.loadBucket {
+			return x.loadBucket < y.loadBucket
+		}
+		if x.speedBucket != y.speedBucket {
+			return x.speedBucket > y.speedBucket
+		}
+		if x.successes != y.successes {
+			return x.successes < y.successes
+		}
+		if x.lastUsed != y.lastUsed {
+			return x.lastUsed < y.lastUsed
+		}
+		return x.id < y.id
+	}
+	var bestKey accountRankKey
 
 	for _, a := range prov.Accounts {
 		if a == nil || !a.IsEnabled() || a.Key() == "" {
@@ -686,7 +689,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		if stx := p.state[key(prov.ID, a.ID)]; p.reserveActive() && p.reserveIsStrict() {
 			if ok, why := p.strictAdmit(stx, now); !ok {
 				if lowFallback == nil {
-					lowFallback, lowFallbackState = a, stx
+					lowFallback = a
 				}
 				log.Printf("[STRICT] %s", p.strictRejectReason(a.ID, stx, why))
 				continue
@@ -705,7 +708,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		// 余额未知交给严格模式决定（非严格视为可用，避免「全部不可用」）。
 		if st != nil && !p.creditUnknown(st, now) && p.effRemainingLocked(st) <= p.creditFloor() {
 			if lowFallback == nil {
-				lowFallback, lowFallbackState = a, st
+				lowFallback = a
 			}
 			continue
 		}
@@ -715,11 +718,12 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			continue
 		}
 		if best == nil {
-			best, bestState = a, st
+			best = a
+			bestKey = makeRankKey(a, st)
 			continue
 		}
-		if rank(a, best, st, bestState) {
-			best, bestState = a, st
+		if ak := makeRankKey(a, st); lessKey(ak, bestKey) {
+			best, bestKey = a, ak
 		}
 	}
 
@@ -730,7 +734,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 	// 非严格模式退回余额最低门槛的那个（旧行为：不让用户看到「全部不可用」）；
 	// 严格模式保持 nil —— 严格模式没有兜底，这是用户明确要求的。
 	if best == nil && !(p.reserveActive() && p.reserveIsStrict()) {
-		best, bestState = lowFallback, lowFallbackState
+		best = lowFallback
 	}
 	// 严格模式：选出来的账号若也低于保底值，就别派活。
 	// 这里覆盖两种情况——正常候选全被过滤掉后退到 fallback，

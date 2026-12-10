@@ -85,6 +85,11 @@ func (s *Stream) Run() error {
 				if !s.produced {
 					return fmt.Errorf("豆包事件流没有回复正文")
 				}
+				// 已经出过正文但没见到 SSE_REPLY_END（end_type=3）：
+				// 这是截断，不能返回 nil 让上层当正常结束。
+				if !s.finished {
+					return fmt.Errorf("豆包事件流在 SSE_REPLY_END 前断开（回答可能不完整）")
+				}
 				break
 			}
 			return err

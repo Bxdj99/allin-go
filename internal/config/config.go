@@ -220,6 +220,13 @@ type Account struct {
 	MachineID  string `json:"machineId,omitempty"`
 	PublicKey  string `json:"publicKey,omitempty"`
 	PrivateKey string `json:"privateKey,omitempty"` // 敏感：不要外发
+
+	// Rev 是账号代次，每次凭据/身份字段变化时由 Store 自动 +1。
+	//
+	// 用途：续期、保活、签到这类异步任务在发起时记下 Rev，
+	// 回写时只在 Rev 仍相同的情况下合并结果。否则同 ID 重新登录
+	// 后，旧任务的结果会覆盖新凭据。
+	Rev int64 `json:"rev,omitempty"`
 }
 
 // IsEnabled 默认启用。
@@ -587,7 +594,13 @@ type Store struct {
 	// 空表示没有影子路径（普通单文件部署）。
 	mirror string
 	cfg    *Config
+	// gen 是配置代次：每次成功落盘后 +1。异步任务可用它判断
+	// 「我拿到快照之后，配置是否已经被别人改过」。
+	gen uint64
 }
+
+// ErrConfigConflict 表示条件更新所依赖的代次已经过期。
+var ErrConfigConflict = errors.New("配置已被其他操作更新")
 
 // NewStore 打开（必要时创建）配置文件。
 func NewStore(path string) (*Store, error) {
@@ -641,11 +654,11 @@ func (s *Store) load() error {
 	}
 	s.cfg = cfg
 	if len(raw) == 0 || firstRun {
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveConfigLocked(cfg); err != nil {
 			return err
 		}
 	}
-	// 已有配置升级上来时走不到上面的 saveLocked，哨兵文件可能不存在。
+	// 已有配置升级上来时走不到上面的 saveConfigLocked，哨兵文件可能不存在。
 	// shell 侧读不到哨兵会回退成默认值（把用户手动关掉的自动任务又打开），
 	// 所以加载后无条件重写一次；幂等且很便宜。
 	_ = s.writeScheduleStateLocked()
@@ -703,29 +716,171 @@ func generateKey() string {
 	return "mp-" + hex.EncodeToString(buf)
 }
 
+// cloneConfig 深拷贝一份配置；失败返回 nil。
+func cloneConfig(cfg *Config) *Config {
+	if cfg == nil {
+		return nil
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	out := &Config{}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return nil
+	}
+	return out
+}
+
 // Snapshot 返回一份深拷贝，调用方可以随便改。
 func (s *Store) Snapshot() *Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	clone, _ := json.Marshal(s.cfg)
-	out := &Config{}
-	_ = json.Unmarshal(clone, out)
-	return out
+	return cloneConfig(s.cfg)
+}
+
+// SnapshotWithGen 返回深拷贝和当前代次，供「读-改-条件写」使用。
+func (s *Store) SnapshotWithGen() (*Config, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneConfig(s.cfg), s.gen
+}
+
+// Generation 返回当前配置代次。
+func (s *Store) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gen
 }
 
 // Path 返回配置文件路径。
 func (s *Store) Path() string { return s.path }
 
 // Save 落盘（先写临时文件再 rename，避免半截文件）。
+//
+// 关键顺序：只有主文件写成功后才替换内存里的 s.cfg。
+// 旧实现先发布内存指针再写盘，写失败时调用方收到错误，
+// 但后续读取已经能看到被拒绝的配置，重启又回退 —— 状态自相矛盾。
 func (s *Store) Save(cfg *Config) error {
+	if cfg == nil {
+		return errors.New("配置为空")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cfg = cfg
-	return s.saveLocked()
+	return s.saveCandidateLocked(cfg)
 }
 
-func (s *Store) saveLocked() error {
-	raw, err := json.MarshalIndent(s.cfg, "", "  ")
+// SaveIfGen 只在配置代次仍等于 gen 时保存，否则返回 ErrConfigConflict。
+func (s *Store) SaveIfGen(cfg *Config, gen uint64) error {
+	if cfg == nil {
+		return errors.New("配置为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return ErrConfigConflict
+	}
+	return s.saveCandidateLocked(cfg)
+}
+
+// Update 在锁内对当前配置做字段级修改，成功落盘后才发布。
+//
+// 异步任务回写结果时应使用它：fn 拿到的是「此刻」的配置，
+// 只合并自己负责的字段，不会用发起任务时的旧快照覆盖别人的编辑。
+func (s *Store) Update(fn func(*Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	candidate := cloneConfig(s.cfg)
+	if candidate == nil {
+		candidate = &Config{}
+	}
+	if err := fn(candidate); err != nil {
+		return err
+	}
+	return s.saveCandidateLocked(candidate)
+}
+
+// saveCandidateLocked 先把候选配置写盘，成功后才替换内存指针。
+func (s *Store) saveCandidateLocked(candidate *Config) error {
+	published := cloneConfig(candidate)
+	if published == nil {
+		return errors.New("配置序列化失败")
+	}
+	normalizeAccountRevs(s.cfg, published)
+	if err := s.saveConfigLocked(published); err != nil {
+		return err
+	}
+	s.cfg = published
+	s.gen++
+	return nil
+}
+
+// normalizeAccountRevs 在保存前维护账号代次。
+//
+// 只有凭据/身份字段变化才 +1；改名、启停、签到结果等不影响代次。
+// 这样异步任务可以用 Rev 判断「还是不是发起时那个账号」。
+func normalizeAccountRevs(prev, next *Config) {
+	if next == nil {
+		return
+	}
+	prevByKey := map[string]*Account{}
+	if prev != nil {
+		for _, p := range prev.Providers {
+			if p == nil {
+				continue
+			}
+			for _, a := range p.Accounts {
+				if a != nil {
+					prevByKey[p.ID+"\x00"+a.ID] = a
+				}
+			}
+		}
+	}
+	for _, p := range next.Providers {
+		if p == nil {
+			continue
+		}
+		for _, a := range p.Accounts {
+			if a == nil {
+				continue
+			}
+			old := prevByKey[p.ID+"\x00"+a.ID]
+			if old == nil {
+				if a.Rev <= 0 {
+					a.Rev = 1
+				}
+				continue
+			}
+			if accountIdentityChanged(old, a) {
+				if a.Rev < old.Rev+1 {
+					a.Rev = old.Rev + 1
+				}
+			} else if a.Rev < old.Rev {
+				a.Rev = old.Rev
+			}
+		}
+	}
+}
+
+// accountIdentityChanged 判断两个同 ID 账号是否已经不是同一代。
+func accountIdentityChanged(a, b *Account) bool {
+	return a.Access != b.Access ||
+		a.Refresh != b.Refresh ||
+		a.Type != b.Type ||
+		a.UID != b.UID ||
+		a.Domain != b.Domain ||
+		a.Realm != b.Realm ||
+		a.Email != b.Email ||
+		a.Expires != b.Expires ||
+		a.DeviceID != b.DeviceID ||
+		a.MachineID != b.MachineID ||
+		a.PublicKey != b.PublicKey ||
+		a.PrivateKey != b.PrivateKey
+}
+
+// saveConfigLocked 把指定配置写盘（调用方已持有锁）。
+func (s *Store) saveConfigLocked(cfg *Config) error {
+	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -754,7 +909,7 @@ func (s *Store) saveLocked() error {
 		}
 	}
 	// 哨兵文件不是主配置，写失败不能影响保存结果（旧版脚本还能靠回退跑）。
-	_ = s.writeScheduleStateLocked()
+	_ = s.writeScheduleStateForLocked(cfg)
 	return nil
 }
 
@@ -825,15 +980,23 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 //	checkinHours=9,21
 const ScheduleStateName = "schedule.state"
 
-// writeScheduleStateLocked 写自动任务哨兵文件（调用方已持有锁）。
+// writeScheduleStateLocked 写当前内存配置对应的哨兵文件（调用方已持有锁）。
 func (s *Store) writeScheduleStateLocked() error {
+	return s.writeScheduleStateForLocked(s.cfg)
+}
+
+// writeScheduleStateForLocked 写指定配置对应的哨兵文件。
+//
+// 保存时必须传「即将落盘的候选配置」：saveCandidateLocked 在写盘成功前
+// 不会替换 s.cfg，若这里读 s.cfg 会把上一版开关写进哨兵。
+func (s *Store) writeScheduleStateForLocked(cfg *Config) error {
 	auto := 0
-	if s.cfg != nil && s.cfg.Schedule.AutoCheckinEnabled() {
+	if cfg != nil && cfg.Schedule.AutoCheckinEnabled() {
 		auto = 1
 	}
 	var hours []int
-	if s.cfg != nil {
-		hours = s.cfg.Schedule.Hours()
+	if cfg != nil {
+		hours = cfg.Schedule.Hours()
 	} else {
 		hours = []int{9, 21}
 	}

@@ -2758,20 +2758,37 @@ function collectOverviewPicks() {
 }
 
 async function saveOverviewPicks() {
+  // 只提交「这一页真的渲染出勾选框」的供应商，并且只提交有变化的。
+  //
+  // 旧实现遍历 S.providers 全量提交：禁用供应商不在运行模型列表里，
+  // 勾选状态没被渲染，却被当成「全不选」保存，等于静默清空它的暴露配置；
+  // 模型列表加载失败时也没有保存门槛。
+  const cards = Array.from(document.querySelectorAll('[data-ovmsx]'));
+  if (!cards.length) {
+    toast('模型列表还没加载出来，未保存', 'err');
+    return;
+  }
   const picks = collectOverviewPicks();
-  const provs = (S.providers || []).filter((p) => (p.models || []).length);
+  let saved = 0;
   try {
-    for (const p of provs) {
-      const list = picks[p.id] || [];
-      // 全选时不写字段（保持「自动全暴露」语义）
-      if (list.length === (p.models || []).length) {
-        await api('/api/providers/models/expose', { method: 'POST', body: { providerId: p.id, models: p.models } });
-      } else {
-        await api('/api/providers/models/expose', { method: 'POST', body: { providerId: p.id, models: list } });
-      }
+    for (const card of cards) {
+      const pid = card.dataset.ovmsx;
+      const p = (S.providers || []).find((x) => x.id === pid);
+      if (!p || !(p.models || []).length) continue;
+      const list = picks[pid] || [];
+      // 与当前已保存的暴露列表一致就跳过，避免无意义写盘。
+      const cur = exposedOf(p).slice().sort().join('\n');
+      const next = list.slice().sort().join('\n');
+      if (cur === next) continue;
+      await api('/api/providers/models/expose', { method: 'POST', body: { providerId: pid, models: list } });
+      saved++;
     }
-    toast('筛选已保存', 'ok');
-    loadOverview();
+    if (saved) {
+      toast('筛选已保存（' + saved + ' 个供应商）', 'ok');
+      loadOverview();
+    } else {
+      toast('没有需要保存的改动');
+    }
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -3139,27 +3156,35 @@ async function applyUpdate() {
   }
 }
 
-// 等网关重启回来：轮询 /api/update/check，通了就刷新页面。
+// 等网关重启回来：轮询带鉴权的 /api/health，通了就刷新页面。
 // 网关重启通常 3~10 秒，这里最多等 60 秒。
+//
+// 旧实现用不带鉴权的 fetch('/api/update/check')：正常配了口令的环境
+// 会一直收到 401 并报超时。现在走 api() 带上口令，并用 instance 字段
+// 确认「真的是新进程」而不是旧进程还没退。
 async function waitForGatewayBack(expectVersion) {
   const startedAt = Date.now();
   const deadline = startedAt + 60000;
   let down = false;
+  let beforeInstance = '';
+  try {
+    const h = await api('/api/health');
+    beforeInstance = h.instance || '';
+  } catch (e) { /* 网关已在重启中，拿不到旧实例就退回版本比较 */ }
 
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      const r = await fetch('/api/update/check', { cache: 'no-store' });
-      if (!r.ok) continue;
-      const d = await r.json();
-      // 第一次连上说明网关已经回来；若版本还是旧的，可能是重启后仍在跑旧进程，再等一轮
-      if (expectVersion && d.current && d.current !== expectVersion) {
-        continue;
-      }
+      const d = await api('/api/health');
+      if (d.service && d.service !== 'allin-go') continue;
+      // 旧实例还在服务时 instance 不变，继续等。
+      if (beforeInstance && d.instance && d.instance === beforeInstance) continue;
+      // 更新场景：版本还没变说明仍在跑旧进程，再等一轮。
+      if (expectVersion && d.version && d.version !== expectVersion) continue;
       el('verUpdate').innerHTML =
-        '<div class="ok"><b>网关已重启，当前版本 ' + esc(d.current || '') + '</b></div>' +
+        '<div class="ok"><b>网关已重启，当前版本 ' + esc(d.version || '') + '</b></div>' +
         '<div class="dim" style="font-size:12px;margin-top:6px">页面即将刷新…</div>';
-      toast('已更新到 ' + (d.current || '新版本'), 'ok');
+      toast('已更新到 ' + (d.version || '新版本'), 'ok');
       setTimeout(() => location.reload(), 1200);
       return;
     } catch (e) {
@@ -4907,8 +4932,11 @@ on('btnUsageReset', 'click', async () => {
   }
 });
 
-// 体检结果里的「重新登录」按钮：发起登录流，并把要覆盖的账号 ID 带过去
-on('probeBox', 'click', async (e) => {
+// 体检结果里的「重新登录」按钮：发起登录流，并把要覆盖的账号 ID 带过去。
+//
+// 按钮渲染在 probeBoxAccounts 里，旧实现却把委托绑在 probeBox 上，
+// 正常点击没有任何回执。两个容器都绑，避免以后再挪位置又失联。
+async function onProbeReloginClick(e) {
   const btn = e.target.closest && e.target.closest('.btn-relogin');
   if (!btn) return;
   const vendor = btn.dataset.vendor;
@@ -4922,7 +4950,9 @@ on('probeBox', 'click', async (e) => {
   } finally {
     btn.disabled = false;
   }
-});
+}
+on('probeBox', 'click', onProbeReloginClick);
+on('probeBoxAccounts', 'click', onProbeReloginClick);
 
 // 授权页按钮：打开 / 复制
 on('loginFlowBox', 'click', async (e) => {
@@ -5422,6 +5452,17 @@ function restorePendingLogin() {
   if (t) {
     const left = Math.max(0, Math.round((p.deadlineAt - Date.now()) / 1000));
     t.textContent = label + '：还在等授权（剩 ' + left + ' 秒）';
+  }
+  // 新文档里流程卡片是空的：必须按已保存的流程元信息重建，
+  // 否则需要手动粘贴回调链接 / Cookie 的流程只能看到浮条，没有输入框可用。
+  // 只重建空容器 —— bfcache 返回时 DOM 还在，不能冲掉用户已输入的内容。
+  const box = el(S.poll.boxId || 'flowBox');
+  if (box) {
+    box.style.display = 'block';
+    if (!box.innerHTML.trim()) {
+      box.innerHTML = renderAuthStart(p.kind, p.start, p.deadlineAt);
+      bindAuthExtras(p.kind, p.start, S.poll.gen);
+    }
   }
   schedulePoll(p.kind, p.start, S.poll.gen, 0);
   return true;
@@ -5966,9 +6007,11 @@ function bindStop() {
   const b = el('btnStopFlow');
   if (!b) return;
   b.addEventListener('click', () => {
+    const boxId = S.poll.boxId || 'flowBox';
     stopPoll();
     clearPendingLogin();
-    el('flowBox').innerHTML = '<div class="dim" style="font-size:12px">已取消（服务端的登录流会在有效期后自行过期）</div>';
+    const box = el(boxId) || el('flowBox');
+    if (box) box.innerHTML = '<div class="dim" style="font-size:12px">已取消（服务端的登录流会在有效期后自行过期）</div>';
   });
 }
 
@@ -6871,7 +6914,14 @@ on('promptText', 'input', () => { el('promptLen').textContent = '（' + el('prom
 on('btnNewKey', 'click', createKey);
 on('btnRefreshKeys', 'click', loadKeys);
 on('btnLoginFloatDone', 'click', finishLoginNow);
-on('btnLoginFloatCancel', 'click', () => { stopPoll(); toast('已取消登录流', 'warn'); });
+on('btnLoginFloatCancel', 'click', () => {
+  // 取消必须连持久化记录一起清：只停轮询的话，切回页面/重载时
+  // onBackToPanel 又会把它恢复出来，用户以为取消没生效。
+  stopPoll();
+  clearPendingLogin();
+  hideLoginFloat();
+  toast('已取消登录流', 'warn');
+});
 on('btnWorkBuddyLogin', 'click', () => startWorkBuddyFlow('workbuddy'));
 on('btnWorkBuddyAiLogin', 'click', () => startWorkBuddyFlow('workbuddy-ai'));
 on('btnTraeLogin', 'click', startTraeFlow);
@@ -6887,7 +6937,7 @@ document.querySelectorAll('[data-authflow]').forEach((b) => {
    ===================================================================== */
 
 /* ===================== Manager 风格用量统计 ===================== */
-let _umDays = 1, _umTimer = null;
+let _umDays = 1, _umTimer = null, _umGen = 0;
 
 function umTok(n) {
   n = Number(n) || 0;
@@ -7102,12 +7152,18 @@ async function umSavePricing(raw) {
   } catch (e) { toast('保存失败：' + e.message, 'err'); }
 }
 async function loadUsageManager() {
+  // 请求代次：多个请求重叠时只让最新一次提交视图、错误和刷新计时，
+  // 否则旧响应会把新范围的数据覆盖回去，计时器也会被反复重排。
+  const gen = ++_umGen;
   try {
     const d = await api('/api/usage/manager?days=' + encodeURIComponent(_umDays));
+    if (gen !== _umGen) return;
     umRender(d);
   } catch (e) {
+    if (gen !== _umGen) return;
     el('umHealth').innerHTML = '<span class="err">用量统计加载失败：' + esc(e.message) + '</span>';
   }
+  if (gen !== _umGen) return;
   if (_umTimer) clearTimeout(_umTimer);
   _umTimer = setTimeout(function () { if (S.tab === 'usage') loadUsageManager(); }, 60000);
 }

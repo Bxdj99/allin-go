@@ -191,7 +191,10 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 			log.Printf("%s/%s 流式转发中断: %v", p.ID, acct.ID, err)
 			return
 		}
-		uc.fail(p.ID, realModel)
+		// 只记尝试失败，不封账：后面换号成功时仍要正常记用量。
+		// 旧实现在这里调用 uc.fail，把整条请求标记为已结束，
+		// 于是「前试失败、后试成功」的请求成功却漏记。
+		uc.noteAttemptFailure(p.ID, realModel, status)
 		s.pool.Fail(p.ID, acct.ID, status, truncate(err.Error(), 160))
 		log.Printf("%s/%s 上游失败（http=%d）: %v", p.ID, acct.ID, status, err)
 		// 滑块验证：换号也没用（同一账号、同一 IP），而且重试会放大风控。
@@ -199,11 +202,13 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		var captcha *doubaowork.CaptchaError
 		if errors.As(err, &captcha) {
 			log.Printf("[CAPTCHA] %s 触发滑块验证（subtype=%s），返回指引", p.ID, captcha.Subtype)
+			uc.fail(p.ID, realModel)
 			s.fail(w, http.StatusTooManyRequests, captcha.Error())
 			return
 		}
 		// 请求内容不被协议支持 / 能力未实现：换号也没用，直接回，别拿账号池空转。
 		if status == http.StatusBadRequest || status == http.StatusNotImplemented {
+			uc.fail(p.ID, realModel)
 			s.fail(w, status, err.Error())
 			return
 		}

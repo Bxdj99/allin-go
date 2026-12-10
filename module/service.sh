@@ -13,6 +13,13 @@
 
 MODDIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 
+# 运行模式：
+#   ensure（默认）  确保网关在线（开机 / 管理器「运行」）
+#   restart         强制重启网关（面板「重启网关」用）
+# 旧实现没有 restart 模式，面板重启只会走到「已在运行」分支 —— 手动重启
+# 永远是空操作，待应用的变更也不会生效。
+MODE=${1:-ensure}
+
 # 单实例保护：service.sh 每次执行都会起一个常驻守护循环，
 # 反复执行（或管理器重复触发）会堆出多个循环互相重启网关。
 # 用 pid 文件 + 存活检查挡住。
@@ -54,10 +61,47 @@ BUSYBOX=""
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
 
+# 可信、原子的在线更新安装器（与 guard.sh 共用）。
+if [ -f "$MODDIR/update.sh" ]; then
+    . "$MODDIR/update.sh"
+else
+    apply_staged_update() { log "缺少 update.sh，拒绝自动应用在线更新"; return 1; }
+    rollback_staged_update() { return 0; }
+    finalize_staged_update() { return 0; }
+fi
+
+# 精确匹配监听端口：旧写法 grep ":$PORT" 会把 3425 当成 34250 的前缀，
+# 导致「别的程序占了包含该数字的端口」也被判成网关已运行。
 port_up() {
-    ss -tln 2>/dev/null | grep -q ":$PORT" && return 0
-    netstat -tln 2>/dev/null | grep -q ":$PORT" && return 0
+    ss -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
+    netstat -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
     return 1
+}
+
+# gateway_pid 返回「精确监听本端口、且 cmdline 确实是 allin」的 PID。
+# 不从端口猜所有者，也不终止未核验的进程。
+gateway_pid() {
+    for pid in $(ss -tlnp 2>/dev/null | grep -E "[:.]$PORT[[:space:]]" \
+        | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+        [ -r "/proc/$pid/cmdline" ] || continue
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -e "$RUNDIR/allin" -e "$MODDIR/bin/allin" && {
+            echo "$pid"
+            return 0
+        }
+    done
+    return 1
+}
+
+# gateway_healthy 同时校验：端口有监听、PID 身份对、健康接口回 service=allin-go。
+gateway_healthy() {
+    gateway_pid >/dev/null 2>&1 || return 1
+    if ! command -v curl >/dev/null 2>&1; then
+        return 0
+    fi
+    _key=$(sed -n 's/.*"authKey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RUNDATA/config.json" 2>/dev/null | head -1)
+    [ -n "$_key" ] || return 1
+    curl -s -m 3 -H "Authorization: Bearer $_key" \
+        "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"service":"allin-go"'
 }
 
 prepare() {
@@ -89,7 +133,7 @@ prepare() {
     # 在线更新留下的 allin.pending → 替换正式二进制（网关不能覆盖正在运行的自己）
     if [ -f "$MODDIR/bin/allin.pending" ]; then
         log "发现待应用的更新 allin.pending"
-        OLDPID=$(ss -tlnp 2>/dev/null | grep ":$PORT" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | head -1)
+        OLDPID=$(gateway_pid)
         [ -n "$OLDPID" ] && kill -9 "$OLDPID" 2>/dev/null && sleep 1
         mv -f "$MODDIR/bin/allin.pending" "$MODDIR/bin/allin" 2>/dev/null
         log "已应用更新"
@@ -99,7 +143,7 @@ prepare() {
     OLDMD5=$(file_sum "$RUNDIR/allin")
     if [ "$NEWMD5" != "$OLDMD5" ]; then
         log "检测到二进制更新，同步"
-        OLDPID=$(ss -tlnp 2>/dev/null | grep ":$PORT" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | head -1)
+        OLDPID=$(gateway_pid)
         [ -n "$OLDPID" ] && kill -9 "$OLDPID" 2>/dev/null && sleep 1
         cp -f "$MODDIR/bin/allin" "$RUNDIR/allin" 2>/dev/null
         chown "$RUNAS:$RUNAS" "$RUNDIR/allin" 2>/dev/null
@@ -209,67 +253,6 @@ file_sum() {
 #
 # 不能直接写 `busybox`：不同 root 方案装的路径不同，PATH 里也未必有。
 # 见过 Magisk / KernelSU / APatch 各自的目录，也见过系统自带 /system/bin 的。
-# apply_staged_update 应用网关放下的在线更新包。
-#
-# 为什么要这个交接目录：网关以 uid 2000 运行，$MODDIR 属 root、权限 755，
-# 网关根本写不进去。以前在线更新直接往 $MODDIR 写，必然 permission denied。
-# 现在网关只下载到 $STAGE，这里以 root 解压覆盖，保留 data/ 与日志。
-apply_staged_update() {
-    ZIP="$STAGE/allin-update.zip"
-    [ -f "$ZIP" ] || return 0
-    log "发现待应用的在线更新包"
-
-    WORK="$STAGE/x"
-    rm -rf "$WORK"
-    mkdir -p "$WORK" 2>/dev/null
-    if [ -n "$BUSYBOX" ]; then
-        "$BUSYBOX" unzip -o -q "$ZIP" -d "$WORK" 2>/dev/null
-    else
-        unzip -o -q "$ZIP" -d "$WORK" 2>/dev/null
-    fi
-
-    # 校验：必须是我们自己的模块包
-    if [ ! -f "$WORK/module.prop" ] || [ ! -f "$WORK/bin/allin" ]; then
-        log "更新包不完整，丢弃"
-        rm -rf "$ZIP" "$WORK"
-        return 0
-    fi
-    if ! grep -q '^id=allin' "$WORK/module.prop" 2>/dev/null; then
-        log "更新包 id 不是 allin，拒绝安装"
-        rm -rf "$ZIP" "$WORK"
-        return 0
-    fi
-
-    # 备份 module.prop 以便失败回滚
-    cp -f "$MODDIR/module.prop" "$STAGE/module.prop.bak" 2>/dev/null
-
-    # 二进制写成 .pending，交给下面统一的替换逻辑（不覆盖正在运行的自己）
-    if [ -f "$WORK/bin/allin" ]; then
-        cp -f "$WORK/bin/allin" "$MODDIR/bin/allin.pending" 2>/dev/null &&
-            chmod 755 "$MODDIR/bin/allin.pending" 2>/dev/null &&
-            log "已放置新二进制（pending）"
-    fi
-    if [ -f "$WORK/module.prop" ]; then
-        cp -f "$WORK/module.prop" "$MODDIR/module.prop" 2>/dev/null
-    fi
-    # 脚本类文件覆盖。
-    #
-    # service.sh 例外：本进程正在执行它，覆盖会让「正在跑的旧逻辑」
-    # 和「磁盘上的新脚本」不一致，下次开机行为才切换，容易让人以为更新没生效。
-    # 所以先写成 .pending，下次启动时由下面统一替换。
-    if [ -f "$WORK/service.sh" ]; then
-        cp -f "$WORK/service.sh" "$MODDIR/service.sh.pending" 2>/dev/null &&
-            chmod 755 "$MODDIR/service.sh.pending" 2>/dev/null &&
-            log "已放置新 service.sh（pending，下次启动替换）"
-    fi
-    for f in action.sh uninstall.sh; do
-        [ -f "$WORK/$f" ] && cp -f "$WORK/$f" "$MODDIR/$f" 2>/dev/null && chmod 755 "$MODDIR/$f" 2>/dev/null
-    done
-
-    log "在线更新包已应用"
-    rm -rf "$ZIP" "$WORK"
-}
-
 find_busybox() {
     for c in \
         /data/adb/magisk/busybox \
@@ -290,32 +273,67 @@ find_busybox() {
     return 1
 }
 
-# 以指定 uid 启动某个命令，尽量保持「降权运行」。
+# 以指定 uid 启动网关，并核验子进程真实 UID。
 #
-# 优先级：
-#   1. busybox setuidgid（最通用）
-#   2. su/setpriv 之类系统自带（少见）
-#   3. 都没有就 warn 并从 root 启动 —— 可用性优先于权限隔离
+# 2026-12-10 修：找不到 busybox/setuidgid 时不再回退到 root 启动。
+# 文档承诺「网关不以 root 运行」，回退等于把整个上游凭据交给 root 进程，
+# 与承诺不符。缺少降权条件时拒绝启动并写明确日志。
 start_as_uid() {
     uid="$1"; shift
-    # setsid 也可能没有：没有就直接后台启动，
-    # 好处是任何设备都能起来，代价是进程不脱离父会话。
     launcher=""
     command -v setsid >/dev/null 2>&1 && launcher="setsid"
 
-    if [ -n "$BUSYBOX" ]; then
-        $launcher "$BUSYBOX" setuidgid "$uid" "$@" >> "$RUNLOG" 2>&1 < /dev/null &
-        return 0
+    if [ -z "$BUSYBOX" ]; then
+        log "找不到 busybox/setuidgid，拒绝以 root 启动网关（权限隔离不可用）"
+        return 1
     fi
-    log "警告：找不到 busybox，无法降权到 uid=$uid，改为 root 启动（功能可用，但权限隔离失效）"
-    $launcher "$@" >> "$RUNLOG" 2>&1 < /dev/null &
+    $launcher "$BUSYBOX" setuidgid "$uid" "$@" >> "$RUNLOG" 2>&1 < /dev/null &
+
+    # 等端口就绪后核对真实 UID：降权失败、setsid 包装错、PID 复用都要拦住。
+    n=0
+    pid=""
+    while [ $n -lt 20 ]; do
+        sleep 1
+        pid=$(gateway_pid) && break
+        pid=""
+        n=$((n+1))
+    done
+    if [ -z "$pid" ]; then
+        log "网关启动后 20 秒内未监听端口 $PORT"
+        return 1
+    fi
+    real_uid=$(awk '/^Uid:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+    if [ "$real_uid" != "$uid" ]; then
+        log "网关实际 UID=$real_uid，不是 $uid，拒绝继续（停止 pid $pid）"
+        kill -9 "$pid" 2>/dev/null
+        return 1
+    fi
+    log "网关已以 uid=$uid 启动（pid $pid）"
     return 0
 }
 
 start_gateway() {
     prepare || return 1
     log "启动网关（uid=$RUNAS）"
-    start_as_uid "$RUNAS" "$RUNDIR/allin" -config "$RUNDATA/config.json"
+    start_as_uid "$RUNAS" "$RUNDIR/allin" -config "$RUNDATA/config.json" || return 1
+
+    # 健康检查：端口、PID 身份、/api/health 三者都对才算成功。
+    # 在线更新后新版本起不来时，从备份回滚并重启旧版本。
+    n=0
+    while [ $n -lt 20 ]; do
+        gateway_healthy && {
+            finalize_staged_update
+            return 0
+        }
+        sleep 2
+        n=$((n+1))
+    done
+    if [ -d "$STAGE/rollback" ]; then
+        log "新版本未通过健康检查，回滚到更新前版本"
+        rollback_staged_update
+        start_as_uid "$RUNAS" "$RUNDIR/allin" -config "$RUNDATA/config.json"
+    fi
+    return 1
 }
 
 # 把运行目录里的配置回写到模块（保存签到记录等）
@@ -385,21 +403,47 @@ else
 fi
 sleep 5
 
-if port_up; then
-    log "网关已在运行"
+if [ "$MODE" = "restart" ]; then
+    log "收到重启请求，停止当前网关实例"
+    OLDPID=$(gateway_pid)
+    if [ -n "$OLDPID" ]; then
+        kill -TERM "$OLDPID" 2>/dev/null
+        n=0
+        while [ $n -lt 10 ]; do
+            kill -0 "$OLDPID" 2>/dev/null || break
+            sleep 1
+            n=$((n+1))
+        done
+        # 优雅退出超时再强杀（只杀已核验身份的 PID）。
+        kill -0 "$OLDPID" 2>/dev/null && kill -9 "$OLDPID" 2>/dev/null
+        log "旧实例已停止（pid $OLDPID）"
+    else
+        log "没有找到已核验身份的网关进程，直接启动"
+    fi
+    start_gateway
+    n=0
+    while [ $n -lt 20 ]; do
+        gateway_healthy && { log "网关已重启 $PORT"; break; }
+        sleep 2
+        n=$((n+1))
+    done
+    [ $n -ge 20 ] && log "重启后 40 秒内未通过健康检查，看 $RUNLOG"
+    gateway_healthy && sync_back
+elif gateway_healthy; then
+    log "网关已在运行（身份与健康检查通过）"
     sync_back
 else
     start_gateway
     n=0
     while [ $n -lt 20 ]; do
-        port_up && { log "网关就绪 $PORT（非 root 运行）"; break; }
+        gateway_healthy && { log "网关就绪 $PORT（非 root 运行）"; break; }
         sleep 2
         n=$((n+1))
     done
-    [ $n -ge 20 ] && log "40 秒内未就绪，看 $RUNLOG"
+    [ $n -ge 20 ] && log "40 秒内未通过健康检查，看 $RUNLOG"
     # 网关起来后立刻把生成的 config.json 回写到模块目录，
     # 否则「运行」键读不到口令（首次刷入的常见困惑）
-    port_up && sync_back
+    gateway_healthy && sync_back
 fi
 
 # ---- 常驻守护 + 每日签到 + 配置回写 ----

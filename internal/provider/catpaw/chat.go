@@ -142,6 +142,7 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 		accReas = &oai.Accumulator{}
 		sw      *oai.Stream
 		seen    bool
+		done    bool
 		// usageTurns 收集每个报过用量的帧。一次工具调用可能分两轮推理，
 		// 两轮各报一份用量，收尾时合计（上游 1.2.162 的行为）。
 		usageTurns []map[string]any
@@ -162,6 +163,7 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 			continue
 		}
 		if data == "[DONE]" {
+			done = true
 			break
 		}
 		// 用量在 contextInfo.usage 里，与正文分开解析：
@@ -196,6 +198,14 @@ func relayTurn(src io.Reader, model string, out io.Writer, stream bool) error {
 	}
 	if !seen {
 		return errors.New("catpaw: turn 没有任何内容帧")
+	}
+	// 已经出过正文但没见到 [DONE]：这是截断，不能和正常结束走同一收尾。
+	if !done {
+		err := errors.New("catpaw: 上游在结束标志前断开（回答可能不完整）")
+		if sw != nil {
+			_ = sw.Fail(err.Error())
+		}
+		return err
 	}
 	if sw != nil {
 		// 先把用量写出去（include_usage 的约定：finish 帧之前补一帧

@@ -49,6 +49,7 @@ type UpdateStatus struct {
 	Latest    string `json:"latest"`
 	HasUpdate bool   `json:"hasUpdate"`
 	URL       string `json:"url,omitempty"`
+	SigURL    string `json:"sigUrl,omitempty"`
 	Size      int64  `json:"size,omitempty"`
 	Note      string `json:"note,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -105,6 +106,23 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "下载失败: " + err.Error()})
 		return
 	}
+	if st.SigURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "更新缺少签名地址，已中止"})
+		return
+	}
+	sigTmp := filepath.Join(tmpDir, "allin-update.zip.sig")
+	if err := downloadFile(ctx, st.SigURL, sigTmp); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "下载签名失败: " + err.Error()})
+		return
+	}
+	// 下载端先验一次：签名或包结构不对，连交接目录都不放。
+	verifiedVer, err := VerifyUpdateArchive(tmp, sigTmp)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"ok": false, "error": "更新包校验失败（未安装）: " + err.Error(),
+		})
+		return
+	}
 
 	// 解压前先校验 module.prop 的 id，避免装错模块把系统搞坏
 	id, err := peekModuleID(tmp)
@@ -124,15 +142,35 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "准备交接目录失败: " + err.Error()})
 		return
 	}
+	// 原子发布：先写临时名，签名先就位，ZIP 最后 rename。
+	// root 消费者以「看到 allin-update.zip」为触发条件；直接写最终名时，
+	// 较慢的复制会让它读到不完整文件，或者 ZIP 已到、签名还没到。
 	staged := filepath.Join(stageDir, "allin-update.zip")
-	if err := copyFile(tmp, staged); err != nil {
+	stagedSig := filepath.Join(stageDir, "allin-update.zip.sig")
+	tmpZip := staged + ".part"
+	tmpSig := stagedSig + ".part"
+	if err := copyFile(sigTmp, tmpSig); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "放置签名失败: " + err.Error()})
+		return
+	}
+	if err := os.Rename(tmpSig, stagedSig); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "发布签名失败: " + err.Error()})
+		return
+	}
+	if err := copyFile(tmp, tmpZip); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "放置更新包失败: " + err.Error()})
 		return
 	}
+	if err := os.Rename(tmpZip, staged); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "发布更新包失败: " + err.Error()})
+		return
+	}
 	_ = os.Chmod(staged, 0o644)
+	_ = os.Chmod(stagedSig, 0o644)
 	_ = os.Chmod(stageDir, 0o777)
 
 	_ = os.Remove(tmp)
+	_ = os.Remove(sigTmp)
 
 	// 先把响应写出去，再安排重启。
 	//
@@ -155,6 +193,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		"ok":        true,
 		"from":      st.Current,
 		"to":        st.Latest,
+		"verified":  verifiedVer,
 		"message":   msg,
 		"hint":      hint,
 		"staged":    staged,
@@ -214,11 +253,27 @@ func checkUpdate(ctx context.Context) UpdateStatus {
 	// 看起来像版本对不上 —— 实际是 Release 停更在 v1.34.2，
 	// 代码早已推到 v1.49.0 但没打 Release。面板必须解释清楚。
 	st.LatestSource = "release"
+	zipName := ""
 	for _, a := range rel.Assets {
 		if strings.HasPrefix(a.Name, assetName) && strings.HasSuffix(a.Name, ".zip") {
 			st.URL = a.URL
 			st.Size = a.Size
+			zipName = a.Name
 			break
+		}
+	}
+	// 更新包必须带同名 .sig：root 消费端会用它验签，
+	// 没有签名的 Release 不允许自动安装（宁可不更新，也不执行不可信内容）。
+	if zipName != "" {
+		for _, a := range rel.Assets {
+			if a.Name == zipName+".sig" {
+				st.SigURL = a.URL
+				break
+			}
+		}
+		if st.SigURL == "" {
+			st.Error = "最新 Release 缺少 " + zipName + ".sig 签名文件，已拒绝自动更新"
+			return st
 		}
 	}
 	// 必须比较大小，不能只判不等：当本地跑的是未发布 Release 的版本（比如刚自己

@@ -73,6 +73,9 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 			// 工具结果的实际文本会随 role=tool 转发给上游；只跳过图片
 			// 等非文本块，不能整块忽略，否则读文件后的长结果完全不计数。
 			total += estimateTokens(toolResultText(v))
+			// 历史 tool_use 的 input 参数同样会转发（桥接时原样带上），
+			// 参数很长时漏计会系统性低估上下文。
+			total += estimateTokens(toolUseInputText(v))
 		}
 	}
 	for _, t := range req.Tools {
@@ -145,6 +148,34 @@ func toolResultText(v any) string {
 		var sb strings.Builder
 		for _, item := range x {
 			if s := toolResultText(item); s != "" {
+				sb.WriteString(s)
+				sb.WriteByte('\n')
+			}
+		}
+		return sb.String()
+	default:
+		return ""
+	}
+}
+
+// toolUseInputText 取 tool_use 块的 input 参数文本；非 tool_use 返回空。
+func toolUseInputText(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		if t, _ := x["type"].(string); t != "tool_use" {
+			return ""
+		}
+		if input, ok := x["input"]; ok {
+			b, err := json.Marshal(input)
+			if err == nil {
+				return string(b)
+			}
+		}
+		return ""
+	case []any:
+		var sb strings.Builder
+		for _, item := range x {
+			if s := toolUseInputText(item); s != "" {
 				sb.WriteString(s)
 				sb.WriteByte('\n')
 			}

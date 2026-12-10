@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -102,58 +103,119 @@ func scheduleRestart() RestartPlan {
 	go func() {
 		time.Sleep(restartDelay)
 		log.Printf("准备重启网关：mode=%s", plan.Mode)
+		ok := false
 		switch plan.Mode {
 		case "script":
-			doRestartViaScript()
+			ok = doRestartViaScript()
 		case "self":
-			doRestartSelf()
+			ok = doRestartSelf()
 		default:
 			log.Printf("重启失败：%s", plan.Reason)
+		}
+		if !ok {
+			// 失败必须复位锁存：否则同进程后续重试一律被「已在重启中」挡住，
+			// 面板会长期显示重启中。
+			restartMu.Lock()
+			restarting = false
+			restartMu.Unlock()
+			log.Printf("重启未成功，已复位重启状态，可再次尝试")
 		}
 	}()
 
 	return plan
 }
 
-// doRestartViaScript 以 root 跑 service.sh。
+// doRestartViaScript 以 root 跑 service.sh restart。
 //
-// service.sh 内部会 kill 掉旧进程、替换 .pending 二进制、再拉起新的，
-// 所以这里只要把它启动起来就行，不要等它结束（它会等系统就绪）。
-func doRestartViaScript() {
+// 必须带 restart 参数：旧实现只跑 service.sh，而脚本看到网关健康就直接
+// 「已在运行」退出 —— 手动重启永远是空操作，待应用的变更也不会生效。
+// service.sh restart 会按受管 PID 停掉旧实例再拉起新的。
+func doRestartViaScript() bool {
 	su := findSu()
 	script := filepath.Join(moduleDir, "service.sh")
 	// 用 setsid 让它脱离当前进程组，否则父进程被杀时子进程也会被带走
-	cmd := exec.Command(su, "-c", "sh "+script)
+	cmd := exec.Command(su, "-c", "sh "+script+" restart")
 	if err := cmd.Start(); err != nil {
 		log.Printf("通过 su 启动 service.sh 失败: %v，退回自重启", err)
-		doRestartSelf()
+		return doRestartSelf()
 	}
+	return true
 }
 
 // doRestartSelf 只重启网关自身进程（没有 root 时用）。
 //
-// 做法是把运行时二进制重新 exec：先把自己杀掉，让 service.sh 的守护循环
-// （如果还活着）把它拉起来；没有守护循环时就用 setsid 直接拉一个新进程。
-func doRestartSelf() {
-	bin := filepath.Join(runtimeDir, "allin")
+// 保留真实启动参数：旧实现假设固定二进制路径与 -config 默认值，
+// 直接运行或换了运行目录时会拉起错误的实例。
+// 启动新进程后要确认它真的接管了端口，才退出旧进程；否则保持运行，
+// 避免「收到成功回执却再也没起来」。
+func doRestartSelf() bool {
+	bin := os.Args[0]
+	if !filepath.IsAbs(bin) {
+		if abs, err := filepath.Abs(bin); err == nil {
+			bin = abs
+		}
+	}
 	if _, err := os.Stat(bin); err != nil {
-		log.Printf("自重启失败：找不到 %s", bin)
-		return
+		log.Printf("自重启失败：找不到可执行文件 %s: %v", bin, err)
+		return false
 	}
-	cfg := os.Getenv("ALLIN_CONFIG")
-	if cfg == "" {
-		cfg = filepath.Join(runtimeDir, "data", "config.json")
+	logPath := filepath.Join(moduleDir, "gateway.log")
+	args := os.Args[1:]
+	// 用 setsid 脱离进程组，这样本进程退出后新进程能继续跑。
+	quoted := make([]string, 0, len(args)+1)
+	quoted = append(quoted, shellQuote(bin))
+	for _, a := range args {
+		quoted = append(quoted, shellQuote(a))
 	}
-	// 用 setsid 脱离进程组，这样本进程退出后新进程能继续跑
 	cmd := exec.Command("/system/bin/sh", "-c",
-		"setsid "+bin+" -config "+cfg+" >> "+filepath.Join(moduleDir, "gateway.log")+" 2>&1 &")
+		"setsid "+strings.Join(quoted, " ")+" >> "+shellQuote(logPath)+" 2>&1 &")
 	cmd.Env = os.Environ()
-	_ = cmd.Start()
+	if err := cmd.Start(); err != nil {
+		log.Printf("自重启：拉起新进程失败: %v", err)
+		return false
+	}
 
-	// 给新进程一点启动时间，然后退出自己
-	time.Sleep(300 * time.Millisecond)
-	log.Printf("自重启：退出当前进程（pid=%d）", os.Getpid())
-	os.Exit(0)
+	// 等新实例监听端口（最多 15 秒）。新实例占用端口前旧实例还在服务，
+	// 端口检测会命中自己，所以这里改为检测「出现了一个不同的 allin 进程」。
+	oldPID := os.Getpid()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if newPID := findOtherGatewayPID(oldPID); newPID > 0 {
+			log.Printf("自重启：新实例已启动（pid=%d），退出当前进程", newPID)
+			os.Exit(0)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	log.Printf("自重启失败：15 秒内没有检测到新实例，保持当前进程继续服务")
+	return false
+}
+
+// findOtherGatewayPID 找一个不是 exclude 的 allin 网关进程。
+func findOtherGatewayPID(exclude int) int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == exclude {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
+		if strings.Contains(cmdline, "allin") && strings.Contains(cmdline, "-config") {
+			return pid
+		}
+	}
+	return 0
+}
+
+// shellQuote 给单引号安全地包一层。
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 // RestartSupported 判断是否支持自动重启（用于面板显示）。

@@ -72,6 +72,10 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 			tr.Fail(msg)
 		} else if len(frame) > 0 {
 			insp.feed(append(append([]byte("data: "), frame...), '\n', '\n'))
+		} else {
+			// 2xx 但既不是 SSE、也解析不出 choices：旧实现会静默收尾成
+			// 一条空的正常 Anthropic 消息并记成功。这里明确判失败。
+			tr.Fail("上游返回了非 SSE 响应，但无法解析出 completion")
 		}
 		tr.Finish()
 		if prob := insp.toolProblem(); prob != "" {

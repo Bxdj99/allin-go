@@ -32,14 +32,17 @@ type accUsageSnapshot struct {
 
 var (
 	accUsageSaveMu   sync.Mutex
-	accUsageDirty    bool
+	accUsageDirtyGen uint64
 	accUsageSaveOnce sync.Once
 )
 
 // markAccUsageDirty 标记有变更待落盘。
+//
+// 用递增代次而不是布尔值：写盘期间可能又有新统计，
+// 写成功后只能清掉「我这次写进去的那一代」，不能把新变更一起清掉。
 func markAccUsageDirty() {
 	accUsageSaveMu.Lock()
-	accUsageDirty = true
+	accUsageDirtyGen++
 	accUsageSaveMu.Unlock()
 }
 
@@ -79,15 +82,13 @@ func (s *Server) loadAccountUsage() {
 
 // saveAccountUsage 把当前统计写入磁盘。
 func (s *Server) saveAccountUsage() {
-	rows := accountUsageRows()
-
 	accUsageSaveMu.Lock()
-	if !accUsageDirty {
-		accUsageSaveMu.Unlock()
+	gen := accUsageDirtyGen
+	accUsageSaveMu.Unlock()
+	if gen == 0 {
 		return
 	}
-	accUsageDirty = false
-	accUsageSaveMu.Unlock()
+	rows := accountUsageRows()
 
 	snap := accUsageSnapshot{SavedAt: time.Now().Unix(), Rows: rows}
 	buf, err := json.Marshal(snap)
@@ -97,9 +98,18 @@ func (s *Server) saveAccountUsage() {
 	path := s.accUsagePath()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		// 写失败保留脏代次，下一次周期保存会重试。
 		return
 	}
-	_ = os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return
+	}
+	// 只有这一代之后没有新变更时才清脏；否则下一轮继续写。
+	accUsageSaveMu.Lock()
+	if accUsageDirtyGen == gen {
+		accUsageDirtyGen = 0
+	}
+	accUsageSaveMu.Unlock()
 }
 
 // startAccountUsageSaver 启动后台落盘循环。

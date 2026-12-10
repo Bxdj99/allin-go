@@ -55,15 +55,20 @@ type keyUsageState struct {
 	mu         sync.Mutex
 	usedTokens int64
 	usedDaily  int64
-	dailyDate  string
-	requests   int64
-	lastAt     int64
+	// reserved* 是「已准入、尚未结算」的预估用量。
+	// 没有它时，并发请求都在结算前读到同一个已用量，
+	// 累计/每日上限会被正常并发突破。
+	reservedTokens int64
+	reservedDaily  int64
+	dailyDate      string
+	requests       int64
+	lastAt         int64
 }
 
 var (
-	keyUsageTableMu sync.Mutex
-	keyUsageTable   = map[string]*keyUsageState{}
-	keyUsageDirty   bool
+	keyUsageTableMu  sync.Mutex
+	keyUsageTable    = map[string]*keyUsageState{}
+	keyUsageDirtyGen uint64
 )
 
 func keyUsageGet(id string) *keyUsageState {
@@ -79,7 +84,7 @@ func keyUsageGet(id string) *keyUsageState {
 
 func todayKey() string { return time.Now().Format("2006-01-02") }
 
-// keyUsageTotals 返回累计用量与当日用量；跨天时把当日计数清零。
+// keyUsageTotals 返回已结算的累计用量与当日用量；跨天时把当日计数清零。
 func keyUsageTotals(id string) (used, daily int64) {
 	if id == "" {
 		return 0, 0
@@ -87,14 +92,131 @@ func keyUsageTotals(id string) (used, daily int64) {
 	st := keyUsageGet(id)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if st.dailyDate != todayKey() {
-		st.dailyDate = todayKey()
-		st.usedDaily = 0
-	}
+	rolloverKeyUsageLocked(st)
 	return st.usedTokens, st.usedDaily
 }
 
+// keyUsageAdmission 返回准入判断用的用量：已结算 + 已预留。
+func keyUsageAdmission(id string) (used, daily int64) {
+	if id == "" {
+		return 0, 0
+	}
+	st := keyUsageGet(id)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	rolloverKeyUsageLocked(st)
+	return st.usedTokens + st.reservedTokens, st.usedDaily + st.reservedDaily
+}
+
+// rolloverKeyUsageLocked 跨天时清零当日计数（调用方已持有 st.mu）。
+func rolloverKeyUsageLocked(st *keyUsageState) {
+	today := todayKey()
+	if st.dailyDate != today {
+		st.dailyDate = today
+		st.usedDaily = 0
+		st.reservedDaily = 0
+	}
+}
+
+// markKeyUsageDirtyLocked 标记有变更待落盘（调用方已持有 keyUsageTableMu）。
+func markKeyUsageDirtyLocked() { keyUsageDirtyGen++ }
+
+// keyUsageReservation 是一次请求的配额预留。
+//
+// settle 把预估预留换成真实用量（原子），cancel 只释放预留。
+// 两者都只会生效一次；即使调用方在 defer 里再 cancel 也不会重复扣减。
+type keyUsageReservation struct {
+	id   string
+	est  int64
+	once sync.Once
+}
+
+// reserveKeyUsage 在准入时原子预留一份预估用量。
+//
+// 预留是「硬上限」的主要防线：并发请求各自先占住预估额度，
+// 结算时多退少补。上游实际用量超过预估时仍可能小幅超出上限，
+// 所以这是软硬结合的限额，不是绝对精确的硬闸。
+func reserveKeyUsage(k *config.APIKey, est int64) (*keyUsageReservation, error) {
+	if k == nil || k.ID == "" {
+		return nil, nil
+	}
+	if est <= 0 {
+		est = 1
+	}
+	st := keyUsageGet(k.ID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	rolloverKeyUsageLocked(st)
+	if k.QuotaTokens > 0 && st.usedTokens+st.reservedTokens+est > k.QuotaTokens {
+		return nil, &keyAccessError{http.StatusTooManyRequests,
+			"该密钥的 token 配额不足（已用 " + formatInt64(st.usedTokens+st.reservedTokens) +
+				" / " + formatInt64(k.QuotaTokens) + "，本次需要预留 " + formatInt64(est) + "）"}
+	}
+	if k.DailyQuota > 0 && st.usedDaily+st.reservedDaily+est > k.DailyQuota {
+		return nil, &keyAccessError{http.StatusTooManyRequests,
+			"该密钥今日 token 配额不足（今日 " + formatInt64(st.usedDaily+st.reservedDaily) +
+				" / " + formatInt64(k.DailyQuota) + "，本次需要预留 " + formatInt64(est) + "）"}
+	}
+	st.reservedTokens += est
+	st.reservedDaily += est
+	return &keyUsageReservation{id: k.ID, est: est}, nil
+}
+
+// settle 把预留换成实际用量。actual <= 0 时按预估用量计（未知用量不当作免费）。
+func (r *keyUsageReservation) settle(actual int64) {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		if actual <= 0 {
+			actual = r.est
+		}
+		st := keyUsageGet(r.id)
+		st.mu.Lock()
+		rolloverKeyUsageLocked(st)
+		st.reservedTokens -= r.est
+		st.reservedDaily -= r.est
+		if st.reservedTokens < 0 {
+			st.reservedTokens = 0
+		}
+		if st.reservedDaily < 0 {
+			st.reservedDaily = 0
+		}
+		st.usedTokens += actual
+		st.usedDaily += actual
+		st.requests++
+		st.lastAt = time.Now().Unix()
+		st.mu.Unlock()
+
+		keyUsageTableMu.Lock()
+		markKeyUsageDirtyLocked()
+		keyUsageTableMu.Unlock()
+	})
+}
+
+// cancel 释放预留，不计用量（失败请求不扣额度）。
+func (r *keyUsageReservation) cancel() {
+	if r == nil {
+		return
+	}
+	r.once.Do(func() {
+		st := keyUsageGet(r.id)
+		st.mu.Lock()
+		st.reservedTokens -= r.est
+		st.reservedDaily -= r.est
+		if st.reservedTokens < 0 {
+			st.reservedTokens = 0
+		}
+		if st.reservedDaily < 0 {
+			st.reservedDaily = 0
+		}
+		st.mu.Unlock()
+	})
+}
+
 // recordKeyUsage 记一次成功请求的 token 消耗（输入 + 输出）。
+//
+// 没有预留的调用方（测试、非标准入口）仍可用它直接结算。
 func recordKeyUsage(id string, tokens int64) {
 	if id == "" || tokens <= 0 {
 		return
@@ -105,6 +227,7 @@ func recordKeyUsage(id string, tokens int64) {
 	if st.dailyDate != now.Format("2006-01-02") {
 		st.dailyDate = now.Format("2006-01-02")
 		st.usedDaily = 0
+		st.reservedDaily = 0
 	}
 	st.usedTokens += tokens
 	st.usedDaily += tokens
@@ -113,7 +236,7 @@ func recordKeyUsage(id string, tokens int64) {
 	st.mu.Unlock()
 
 	keyUsageTableMu.Lock()
-	keyUsageDirty = true
+	markKeyUsageDirtyLocked()
 	keyUsageTableMu.Unlock()
 }
 
@@ -148,11 +271,11 @@ func (s *Server) loadKeyUsage() {
 
 func (s *Server) saveKeyUsage() {
 	keyUsageTableMu.Lock()
-	if !keyUsageDirty {
+	gen := keyUsageDirtyGen
+	if gen == 0 {
 		keyUsageTableMu.Unlock()
 		return
 	}
-	keyUsageDirty = false
 	table := make([]*keyUsageState, 0, len(keyUsageTable))
 	ids := make([]string, 0, len(keyUsageTable))
 	for id, st := range keyUsageTable {
@@ -178,9 +301,17 @@ func (s *Server) saveKeyUsage() {
 	path := s.keyUsagePath()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, buf, 0o600); err != nil {
+		// 保留脏代次，下一轮重试；否则这次失败后没有新计量就永远不写了。
 		return
 	}
-	_ = os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return
+	}
+	keyUsageTableMu.Lock()
+	if keyUsageDirtyGen == gen {
+		keyUsageDirtyGen = 0
+	}
+	keyUsageTableMu.Unlock()
 }
 
 func (s *Server) startKeyUsageSaver(ctx context.Context) {
@@ -266,7 +397,8 @@ func checkKeyAccess(k *config.APIKey, ip, model string) error {
 	if err := checkKeyStatus(k, ip); err != nil {
 		return err
 	}
-	used, daily := keyUsageTotals(k.ID)
+	// 用「已结算 + 已预留」判断，避免并发请求都看到同一个旧用量。
+	used, daily := keyUsageAdmission(k.ID)
 	if k.QuotaTokens > 0 && used >= k.QuotaTokens {
 		return &keyAccessError{http.StatusTooManyRequests,
 			"该密钥的 token 配额已用尽（已用 " + formatInt64(used) + " / " + formatInt64(k.QuotaTokens) + "）"}

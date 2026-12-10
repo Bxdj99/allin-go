@@ -145,9 +145,11 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var av *configAccountView
+	var accRev int64
 	for _, a := range p.Accounts {
 		if a != nil && a.ID == aid {
 			av = toAllowanceAccount(a, p.ID)
+			accRev = a.Rev
 			break
 		}
 	}
@@ -173,7 +175,7 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 
 	// 把结果写回配置，面板和下次运行都能看到
 	if r.Method == http.MethodPost && res != nil {
-		s.recordCheckin(pid, aid, res)
+		s.recordCheckin(pid, aid, accRev, res)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "provider": p.ID, "accountId": aid, "result": res,
@@ -181,28 +183,36 @@ func (s *Server) handleCheckin(w http.ResponseWriter, r *http.Request) {
 }
 
 // recordCheckin 把签到结果落到账号上。
-func (s *Server) recordCheckin(pid, aid string, res *provider.CheckinResult) {
-	cfg := s.store.Snapshot()
-	p := cfg.FindProvider(pid)
-	if p == nil {
-		return
-	}
+//
+// rev 是发起签到时的账号代次：同 ID 重新登录后，旧签到结果不能写到新账号上。
+func (s *Server) recordCheckin(pid, aid string, rev int64, res *provider.CheckinResult) {
 	day := time.Now().Format("2006-01-02")
-	for _, a := range p.Accounts {
-		if a == nil || a.ID != aid {
-			continue
+	err := s.store.Update(func(cfg *config.Config) error {
+		p := cfg.FindProvider(pid)
+		if p == nil {
+			return nil
 		}
-		a.CheckinDate = day
-		a.CheckinOutcome = string(res.Outcome)
-		if res.Credit > 0 {
-			a.CheckinCredit = res.Credit
+		for _, a := range p.Accounts {
+			if a == nil || a.ID != aid {
+				continue
+			}
+			if rev != 0 && a.Rev != rev {
+				log.Printf("签到结果丢弃: %s/%s 代次已变（%d → %d）", pid, aid, rev, a.Rev)
+				return nil
+			}
+			a.CheckinDate = day
+			a.CheckinOutcome = string(res.Outcome)
+			if res.Credit > 0 {
+				a.CheckinCredit = res.Credit
+			}
+			if res.Streak > 0 {
+				a.CheckinStreak = res.Streak
+			}
+			break
 		}
-		if res.Streak > 0 {
-			a.CheckinStreak = res.Streak
-		}
-		break
-	}
-	if err := s.store.Save(cfg); err != nil {
+		return nil
+	})
+	if err != nil {
 		log.Printf("签到结果写入失败: %s/%s: %v", pid, aid, err)
 	}
 }

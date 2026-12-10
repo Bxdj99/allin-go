@@ -258,6 +258,9 @@ func recordUsageEvent(e usageEvent) {
 	if usageLedgerWriter != nil {
 		if b, err := json.Marshal(e); err == nil {
 			if _, err := usageLedgerWriter.Write(append(b, '\n')); err != nil {
+				// 写失败也标脏：让周期 flush 有机会重试/暴露错误，
+				// 不能静默地把「内存里有、盘上没有」当成已保存。
+				usageLedgerDirty = true
 				log.Printf("[USAGE-LEDGER] 写入失败: %v", err)
 			} else {
 				usageLedgerDirty = true
@@ -304,6 +307,7 @@ func (s *Server) loadUsageLedger() {
 	cutoff := time.Now().AddDate(0, 0, -usageLedgerRetentionDays).UnixMilli()
 	kept := 0
 	spans := map[string][]usageSpan{}
+	writeOK := terr == nil
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
 	for sc.Scan() {
@@ -322,25 +326,35 @@ func (s *Server) loadUsageLedger() {
 		updated, changed := applyUsageEventLocked(e)
 		pushRecentEventLocked(updated)
 		spans[usageDayOfMs(updated.At)] = append(spans[usageDayOfMs(updated.At)], usageSpan{start: updated.Start, end: updated.At})
-		if terr == nil {
+		if writeOK {
+			var werr error
 			if changed {
 				b, _ := json.Marshal(updated)
-				_, _ = tmp.Write(append(b, '\n'))
+				_, werr = tmp.Write(append(b, '\n'))
 			} else {
-				_, _ = tmp.Write(append(append([]byte{}, line...), '\n'))
+				_, werr = tmp.Write(append(append([]byte{}, line...), '\n'))
+			}
+			if werr != nil {
+				log.Printf("[USAGE-LEDGER] 清理写回失败，保留原账本: %v", werr)
+				writeOK = false
 			}
 		}
 	}
+	scanErr := sc.Err()
 	_ = f.Close()
-	if terr == nil {
+	// 扫描或写回任一步失败都不能替换正式文件：否则部分历史会被永久裁掉。
+	if terr != nil || scanErr != nil || !writeOK {
 		_ = tmp.Close()
-		if kept == 0 {
-			_ = os.Remove(tmpPath)
-		} else {
-			_ = os.Rename(tmpPath, path)
-		}
-	} else {
 		_ = os.Remove(tmpPath)
+		log.Printf("[USAGE-LEDGER] 启动清理中止（scan=%v write=%v），原文件保持不变", scanErr, writeOK)
+	} else if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		log.Printf("[USAGE-LEDGER] 临时文件关闭失败，保留原账本: %v", err)
+	} else if kept == 0 {
+		_ = os.Remove(tmpPath)
+	} else if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		log.Printf("[USAGE-LEDGER] 替换账本失败，保留原文件: %v", err)
 	}
 	// 重建历史并发峰值：按天做扫描线。
 	for day, list := range spans {
@@ -405,7 +419,11 @@ func (s *Server) flushUsageLedger() {
 	usageLedgerMu.Lock()
 	defer usageLedgerMu.Unlock()
 	if usageLedgerWriter != nil {
-		_ = usageLedgerWriter.Flush()
+		if err := usageLedgerWriter.Flush(); err != nil {
+			// 保留脏标记，下一轮继续尝试；同时让面板能看出降级。
+			log.Printf("[USAGE-LEDGER] 刷盘失败（数据仍在内存，稍后重试）: %v", err)
+			return
+		}
 	}
 	usageLedgerDirty = false
 }
@@ -427,43 +445,45 @@ func (s *Server) startUsageLedgerSaver(ctx context.Context) {
 }
 
 // rebuildUsageLedger 从落盘 JSONL 重算全部内存聚合。repair 与 rebuild 共用。
-func (s *Server) rebuildUsageLedger() (events int, days int) {
-	s.flushUsageLedger()
+//
+// 事务边界：打开源文件、创建独占临时文件、扫描、写回、切换内存、
+// 替换正式文件全部在同一把锁内完成。任一步失败都恢复旧聚合、删掉临时文件，
+// 正式账本保持不变 —— 不能出现「接口返回成功、历史却少了」。
+func (s *Server) rebuildUsageLedger() (events int, days int, ok bool) {
+	usageLedgerMu.Lock()
+	defer usageLedgerMu.Unlock()
+
+	if usageLedgerWriter != nil {
+		if err := usageLedgerWriter.Flush(); err != nil {
+			log.Printf("[USAGE-LEDGER] 重建前刷盘失败，放弃重建: %v", err)
+			return 0, 0, false
+		}
+	}
 	path := usageLedgerPath
 	if path == "" {
 		path = s.usageLedgerStorePath()
 	}
-	// 先打开源文件和临时文件，再清空内存。打不开时保留旧聚合，
-	// 不要出现「接口报成功、面板却空了」。
 	f, err := os.Open(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, false
 	}
 	defer f.Close()
-	tmpPath := path + ".tmp"
-	tmp, terr := os.Create(tmpPath)
+	dir := filepath.Dir(path)
+	tmp, terr := os.CreateTemp(dir, ".usage-events-*.tmp")
 	if terr != nil {
-		return 0, 0
+		log.Printf("[USAGE-LEDGER] 创建临时文件失败，放弃重建: %v", terr)
+		return 0, 0, false
 	}
-	defer tmp.Close()
+	tmpPath := tmp.Name()
 
-	usageLedgerMu.Lock()
-	defer usageLedgerMu.Unlock()
-	// 整个重放期间持锁：新事件会排在后面，写回后继续追加到新文件，
-	// 不会出现「重放扫描不到、清空后也没了」的窗口。
-	if usageLedgerWriter != nil {
-		_ = usageLedgerWriter.Flush()
-	}
-	if usageLedgerFile != nil {
-		_ = usageLedgerFile.Close()
-		usageLedgerFile = nil
-		usageLedgerWriter = nil
-	}
-	usageLedgerPath = path
+	// 备份旧聚合与最近事件；失败时恢复。
+	oldDays := usageLedgerDays
+	oldNext, oldCount := usageRecentNext, usageRecentCount
 	usageLedgerDays = map[string]*ledgerDay{}
 	usageRecentNext, usageRecentCount = 0, 0
 
 	spans := map[string][]usageSpan{}
+	writeOK := true
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
 	for sc.Scan() {
@@ -480,18 +500,46 @@ func (s *Server) rebuildUsageLedger() (events int, days int) {
 		spans[usageDayOfMs(updated.At)] = append(spans[usageDayOfMs(updated.At)], usageSpan{start: updated.Start, end: updated.At})
 		events++
 		// 补算过的历史费用写回文件，避免下次重建又按新价目改一遍。
+		var werr error
 		if changed {
 			b, _ := json.Marshal(updated)
-			_, _ = tmp.Write(append(b, '\n'))
+			_, werr = tmp.Write(append(b, '\n'))
 		} else {
-			_, _ = tmp.WriteString(line + "\n")
+			_, werr = tmp.WriteString(line + "\n")
+		}
+		if werr != nil {
+			writeOK = false
+			break
 		}
 	}
-	_ = tmp.Close()
+	scanErr := sc.Err()
+	closeErr := tmp.Close()
+	if scanErr != nil || !writeOK || closeErr != nil {
+		log.Printf("[USAGE-LEDGER] 重建中止（scan=%v write=%v close=%v），保留旧账本",
+			scanErr, writeOK, closeErr)
+		usageLedgerDays = oldDays
+		usageRecentNext, usageRecentCount = oldNext, oldCount
+		_ = os.Remove(tmpPath)
+		return 0, 0, false
+	}
+
+	// 到这里新聚合完整可用，才切换写入者与正式文件。
+	if usageLedgerFile != nil {
+		_ = usageLedgerFile.Close()
+		usageLedgerFile = nil
+		usageLedgerWriter = nil
+	}
+	usageLedgerPath = path
 	if events == 0 {
 		_ = os.Remove(tmpPath)
+		_ = os.Remove(path)
 	} else if err := os.Rename(tmpPath, path); err != nil {
+		log.Printf("[USAGE-LEDGER] 替换账本失败，恢复旧聚合: %v", err)
 		_ = os.Remove(tmpPath)
+		usageLedgerDays = oldDays
+		usageRecentNext, usageRecentCount = oldNext, oldCount
+		s.openUsageLedgerLocked()
+		return 0, 0, false
 	}
 	s.openUsageLedgerLocked()
 	for day, list := range spans {
@@ -502,7 +550,7 @@ func (s *Server) rebuildUsageLedger() (events int, days int) {
 		}
 	}
 	days = len(usageLedgerDays)
-	return events, days
+	return events, days, true
 }
 
 // usageRecentSnapshot 返回最近 sinceMs 之后完成的事件（时间升序）。

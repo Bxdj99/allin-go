@@ -37,8 +37,16 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 		return true
 	}
 
+	// 与通用转发一致的 Key 准入：模型白名单、配额预留、统一用量事件。
+	uc, admitted := s.admitImageUsage(w, r, prov.ID, head.Model, body)
+	if !admitted {
+		return true
+	}
+	defer uc.releaseKeyReservation()
+
 	payload, err := codex.BuildImagePayload(body)
 	if err != nil {
+		uc.record(prov.ID, head.Model, false, usageTokens{})
 		s.fail(w, http.StatusBadRequest, err.Error())
 		return true
 	}
@@ -59,6 +67,9 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 		}, payload)
 		if gerr == nil {
 			s.pool.Success(prov.ID, acct.ID)
+			uc.accountID = acct.ID
+			uc.status = http.StatusOK
+			uc.record(prov.ID, head.Model, true, usageTokens{})
 			log.Printf("[IMG] ok model=%s account=%s size=%d", head.Model, acct.ID, len(raw))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -74,6 +85,8 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 				s.pool.Fail(prov.ID, acct.ID, he.Status, he.Body)
 				continue
 			}
+			uc.status = he.Status
+			uc.record(prov.ID, head.Model, false, usageTokens{})
 			s.fail(w, he.Status, "生图失败："+he.Body)
 			return true
 		}
@@ -83,6 +96,7 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 	if lastErr == "" {
 		lastErr = "没有可用的 codex 账号"
 	}
+	uc.record(prov.ID, head.Model, false, usageTokens{})
 	s.fail(w, http.StatusBadGateway, "生图失败："+lastErr)
 	return true
 }

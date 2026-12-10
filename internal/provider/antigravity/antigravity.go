@@ -33,6 +33,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -168,14 +169,11 @@ var HTTPClient = &http.Client{
 
 // tokenHTTPClient 只用于「授权码换 token / refresh 换 token」这条路径。
 //
-// 为什么要跳过证书校验（2026-12-02 实测）：
-// 用户环境里 Clash 以 TUN 模式接管全部出站，Google 域名走代理节点，
-// 而该节点返回的证书 Subject 是 upload.video.google.com（不是
-// oauth2.googleapis.com），Go 校验失败报 x509 unknown authority。
-// 实测 TLS 握手能成、TCP 能通，纯粹是节点证书错配。
-//
-// 范围严格限定：只有换票走这个 client，模型请求仍然用 HTTPClient
-// 走完整校验 —— 不把安全等级整体降下来。
+// 2026-12-10 修：这里曾经用 InsecureSkipVerify 绕过代理节点的证书错配
+// （节点把 oauth2.googleapis.com 的证书换成了别的域名）。那等于让换票
+// 流量对任何中间人敞开。现在恢复严格校验：证书或主机名不匹配就拒绝，
+// 由用户修正代理；根证书由 provider 包注入内置 CA 池（Android 静态二进制
+// 找不到系统根证书）。
 var tokenHTTPClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:                 nil,
@@ -185,8 +183,21 @@ var tokenHTTPClient = &http.Client{
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 3 * time.Second,
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	},
+}
+
+// SetTokenRootCAs 给换票客户端挂上根证书池（由 provider 包在 init 调用）。
+func SetTokenRootCAs(pool *x509.CertPool) {
+	if pool == nil {
+		return
+	}
+	if tr, ok := tokenHTTPClient.Transport.(*http.Transport); ok {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.RootCAs = pool
+	}
 }
 
 // ErrSignInRequired 表示 refresh_token 已不可用，只能让用户重新登录。
