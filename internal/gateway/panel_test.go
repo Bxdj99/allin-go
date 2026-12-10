@@ -137,3 +137,20 @@ func TestKeepaliveButtonWired(t *testing.T) {
 		t.Error("保活按钮没有指向 /api/tokens/keepalive")
 	}
 }
+
+// 刷新后必须停在当前页签，不能跳回总览 —— 启动时必须读回上次页签。
+func TestPanelRestoresLastTab(t *testing.T) {
+	s := readPanel(t)
+	if !strings.Contains(s, "switchTab(readTab()") {
+		t.Error("启动时没有恢复上次页签（应调用 switchTab(readTab(), { remember: false })）")
+	}
+	if strings.Contains(s, "switchTab('overview')") {
+		t.Error("启动时仍硬编码回到总览，刷新会丢位置")
+	}
+	if !strings.Contains(s, "function readTab(") || !strings.Contains(s, "function saveTab(") {
+		t.Error("缺少 readTab / saveTab 定义")
+	}
+	if !strings.Contains(s, "localStorage.setItem(TAB_KEY") {
+		t.Error("切换页签时没有写回 localStorage")
+	}
+}

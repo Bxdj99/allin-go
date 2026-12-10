@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.164.0-go
-versionCode=219800
+version=v1.165.1-go
+versionCode=219811
 author=M0SS
-description=**v1.164.0-go + 1235 移植**：新增 Anthropic `/v1/messages` 流式转换与 `/v1/messages/count_tokens`；API Key 支持到期/累计与每日 token 配额/IP 白名单/模型白名单（面板「API Key」→「限额」）；账号池按实测 tokens/s 优先快号，上游风控时自动暂停。原 v1.164.0：登录不再挤掉网关面板；OAuth 回调页改静止页 + postMessage；「在浏览器打开」改新标签；面板返回兜底；流式复读熔断。
+description=**v1.165.1 面板刷新停在当前页签 + 1235 移植**：启动时读取 localStorage `allin_tab` 恢复上次页签，刷新/重开不跳回总览；保留 Anthropic `/v1/messages` 流式转换、count_tokens、API Key 限额与速度健康。原 v1.164.0：登录不再挤掉网关面板；OAuth 回调页改静止页 + postMessage；「在浏览器打开」改新标签；面板返回兜底；流式复读熔断。

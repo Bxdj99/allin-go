@@ -2006,15 +2006,34 @@ const LOADERS = {
   settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
 
-function switchTab(name) {
+// 记住当前页签：刷新（F5 / WebView 重开 / 登录跳转回来）都回到这一页，而不是总览。
+// 用 localStorage 而不是 history.state：面板经常是 WebView 里直接打开的，
+// 那类环境没有可用的历史栈，但 localStorage 在（口令也存这里）。
+const TAB_KEY = 'allin_tab';
+function saveTab(name) {
+  try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* 隐私模式，忽略 */ }
+}
+function readTab() {
+  let name = '';
+  try { name = localStorage.getItem(TAB_KEY) || ''; } catch (e) { /* 忽略 */ }
+  // 只认当前存在的标签页，防止旧版本残留的名字让面板开成空白页
+  const ok = Array.prototype.some.call(
+    document.querySelectorAll('.tab'),
+    (b) => b.dataset.tab === name
+  );
+  return ok ? name : 'overview';
+}
+function switchTab(name, opts) {
+  const remember = !(opts && opts.remember === false);
   S.tab = name;
+  if (remember) saveTab(name);
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + name));
   window.scrollTo({ top: 0 });
   // 切到这三页时补折一次：卡片可能在这之后才被动态渲染出来。
   // foldPageCards 有 dataset.folded 保护，重复调用不会二次包装。
   // typeof 保护：FOLD_PAGES 定义在文件更靠后的位置，
-  // 启动时那次 switchTab('overview') 会撞上 TDZ，直接引用会抛 ReferenceError。
+  // 启动时那次 switchTab(...) 会撞上 TDZ，直接引用可能抛 ReferenceError。
   try {
     if (typeof FOLD_PAGES !== 'undefined' && typeof foldPageCards === 'function' &&
         FOLD_PAGES.indexOf('page-' + name) >= 0) {
@@ -7261,7 +7280,7 @@ on('btnSaveListen', 'click', async (e) => {
    ===================================================================== */
 // 初始化：任何一步失败都不该让整个面板死掉
 try { renderKindSelect(); } catch (e) { console.error('renderKindSelect 失败', e); }
-try { switchTab('overview'); } catch (e) { console.error('switchTab 失败', e); }
+try { switchTab(readTab(), { remember: false }); } catch (e) { console.error('switchTab 失败', e); }
 
 // 启动时把上次没完成的登录流接回来（点授权链接跳浏览器后页面会重载）
 try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin 失败', e); }
