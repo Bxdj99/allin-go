@@ -192,6 +192,8 @@ func (s *Server) handleKeys(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		// 配额用量一起删，避免同 ID 新 Key 继承旧累计。
+		s.removeKeyUsage(id)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": id})
 		return
 	}

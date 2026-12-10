@@ -1094,6 +1094,7 @@
         <button class="btn" id="umRefresh">刷新</button>
         <button class="btn" id="umRepair">修复统计</button>
         <button class="btn" id="umRebuild">重建统计</button>
+        <button class="btn danger" id="umClearLedger">清空账本</button>
       </div>
     </div>
     <div id="umHealth" class="dim" style="font-size:11px;margin-top:8px"></div>
@@ -1130,9 +1131,9 @@
     <div id="usageSummary" class="dim">点「刷新」加载</div>
     <div id="usageTable" style="margin-top:10px"></div>
     <div class="hint" style="margin-top:12px">
-      <b>积分怎么算的：</b>上游聊天响应里不返回积分字段，所以按「余额下降量」推算——
-      每次积分刷新（10 分钟）对比该账号前后余额，下降多少就记多少。
-      充值或额度重置导致的余额上升不计入消耗。
+      <b>积分怎么算的：</b>上游响应带 <code>usage.credit</code> 时按响应记；
+      不带的供应商才按「余额下降量」推算（每次积分刷新对比前后余额，充值或额度重置导致的上升不计）。
+      两者不会叠加：一旦某账号报过 credit，就不再叠加余额差。
     </div>
   </div>
 
@@ -1247,8 +1248,8 @@
         <div class="dim" style="font-size:12px;margin-top:8px">
           <b>这是累计值</b>，从上次清零算起（重启不清零）。历史失效账号留下的错误会一直算在里面，
           看着像「现在还在错」，其实早就换掉了。<br>
-          <b>真错误</b>已剔除「额度耗尽」与「窗口限流」——那两个是账号状态，不是故障。<br>
-          <b>平均尝试</b>大于 1.5 说明换号频繁。
+          <b>真错误</b>已剔除「额度耗尽」「窗口限流」「客户端取消」——那些是账号状态或客户端行为，不是故障；自愈重试也不计入。<br>
+          <b>平均尝试</b>大于 1.5 说明含自愈重试，或换号/限频较多。
         </div>
       </div>
     </details>
@@ -1273,7 +1274,7 @@
       </div>
     </details>
     <div class="dim" style="font-size:12px;margin-top:8px">
-      以上统计不受日志开关影响（只存内存，重启清零）。
+      以上统计不受日志开关影响；质量与工具统计会落盘，重启后继续累计（可点清零）。
     </div>
   </div>
 </section>
@@ -4623,7 +4624,7 @@ async function loadQuality() {
       '<div class="dim" style="font-size:11px">累计统计（重启不清零，可点下面清零）</div>'
       + '<div>请求 <b>' + (d.requests || 0) + '</b> 次 · 上游尝试 <b>' + (d.attempts || 0)
       + '</b> 次 · 平均 <b>' + avg + '</b> 次/请求'
-      + (Number(avg) > 1.5 ? ' <span class="err">（换号偏多）</span>' : '') + '</div>'
+      + (Number(avg) > 1.5 ? ' <span class="err">（含自愈重试/换号/限频）</span>' : '') + '</div>'
       + '<div style="margin-top:6px">真错误 <b style="color:var(--err)">' + real + '</b></div>'
       + '<div style="margin-top:6px">错误分布：' + errHtml + '</div>'
       + '<div style="margin-top:6px">裁剪 <b>' + (d.trimHits || 0) + '</b> 次，省下 <b>'
@@ -5159,6 +5160,7 @@ const DIAG_META = {
   toolpair: { name: '工具配对断裂', advice: '裁剪把 tool 调用切开了，可调高裁剪预算', must: true },
   signature:{ name: '签名校验失败', advice: 'thinking 签名不兼容，换模型或重新登录', must: true },
   stream_incomplete: { name: '上游断流', advice: '上游在结束前断开；偶发可忽略，频繁出现看网络或换模型', must: true },
+  upstream_stream_error: { name: '上游流内报错', advice: '上游在 SSE 里返回错误事件；看日志原文，多为上游临时故障', must: true },
   client_gone: { name: '客户端取消', advice: '客户端自己断开了请求，不算网关故障', must: false },
   loop_guard: { name: '复读熔断', advice: '输出陷入重复，网关已主动中断以节省额度', must: false },
   other:    { name: '其他错误',     advice: '看下方日志明细定位', must: true },
@@ -6513,7 +6515,7 @@ function renderUsageProviders(d) {
       '<span style="flex:1;text-align:right">' + (r.requests || 0) + '</span>' +
       '<span style="flex:1;text-align:right">' + fmtTokensCN(r.tokens) + '</span>' +
       '<span style="flex:1;text-align:right;color:' + color + '">' + sr.toFixed(1) + '%</span>' +
-      '<span style="flex:1;text-align:right">' + (r.avgLatencyMs || 0) + 'ms</span>' +
+      '<span style="flex:1;text-align:right">' + (r.latencyKnown ? (r.avgLatencyMs || 0) + 'ms' : '—') + '</span>' +
       '</div>';
   });
   box.innerHTML = html;
@@ -7104,7 +7106,7 @@ function umRender(data) {
     { key: 'credits_remaining', label: '余额', num: true, fmt: function (r) { return r.credits_ready ? umCredit(r.credits_remaining) : '—'; } },
     { key: 'speed_tps', label: '速度', num: true, fmt: function (r) { return r.speed_tps == null ? '—' : Number(r.speed_tps).toFixed(1) + ' tok/s'; } },
     { key: 'successes', label: '成功', num: true, fmt: function (r) { return umNum(r.successes); } },
-    { key: 'failures', label: '失败', num: true, fmt: function (r) { return umNum(r.failures); } },
+    { key: 'failures', label: '连续失败', num: true, fmt: function (r) { return umNum(r.failures); } },
     { key: 'state', label: '状态', fmt: function (r) {
       if (r.risk_paused) return '<span class="badge err">风控暂停</span>';
       if (r.need_relogin) return '<span class="badge err">需重登</span>';
@@ -7189,6 +7191,14 @@ on('umRange', 'change', function () {
 });
 on('umRepair', 'click', function () { umAction('/api/usage/repair', '修复统计'); });
 on('umRebuild', 'click', function () { umAction('/api/usage/rebuild', '重建统计'); });
+on('umClearLedger', 'click', async function () {
+  if (!confirm('清空用量账本？会删除全部历史事件（内存与 JSONL），账号与配置不受影响。')) return;
+  try {
+    await api('/api/usage/ledger/clear', { method: 'POST', body: {} });
+    toast('账本已清空', 'ok');
+    loadUsageManager();
+  } catch (e) { toast('清空失败：' + e.message, 'err'); }
+});
 on('umPriceSave', 'click', function () { umSavePricing(el('umPriceOverride').value.trim()); });
 on('umPriceReset', 'click', function () { el('umPriceOverride').value = ''; umSavePricing(''); });
 on('umPriceClose', 'click', function () { el('umPricingCard').hidden = true; });
@@ -7286,6 +7296,7 @@ async function saveConfig(patch) {
   if (patch.authKey === undefined) delete cfg.server.authKey;
   const r = await api('/api/config', { method: 'POST', body: cfg });
   S.config = cfg;
+  if (r && r.mirrorWarning) toast(r.mirrorWarning, 'warn');
   return r;
 }
 

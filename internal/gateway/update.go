@@ -201,7 +201,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if canAuto {
-		scheduleRestart()
+		s.scheduleRestart()
 	}
 }
 

@@ -119,6 +119,11 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 	incomplete := tr.Incomplete()
 	canceled := clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled)
 	okFinal := resp.StatusCode < 400 && !tr.Failed()
+	if canceled {
+		// 客户端主动取消：既不算成功，也不算上游失败。
+		uc.clientGone = true
+		okFinal = false
+	}
 	if incomplete && !canceled {
 		msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
 		if clientCtx != nil && errors.Is(clientCtx.Err(), context.DeadlineExceeded) {
@@ -135,9 +140,11 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 	if tap != nil {
 		tap.Finish()
 	}
-	if prob := insp.toolProblem(); prob != "" {
+	if prob := insp.toolProblem(); prob != "" && !canceled {
 		log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
 		quality.RecordError("toolpair")
+		// 工具调用不完整不能记成功：与非桥接路径保持同一口径。
+		okFinal = false
 	}
 	uc.record(providerID, model, okFinal, finalUsage)
 }

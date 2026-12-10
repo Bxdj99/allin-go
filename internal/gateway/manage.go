@@ -139,6 +139,23 @@ func recordUsageStat(providerID, model string, ok bool, c usageCounts) {
 	addUsage(providerID, model, ok, c)
 }
 
+// addUsageCanceled 记录一次「客户端主动取消」的请求。
+//
+// 计入请求数，但不计入失败 —— 它不是上游或网关的错。
+func addUsageCanceled(providerID, model string) {
+	key := usageKeyOf(providerID, model)
+	now := time.Now()
+	ts := now.Unix()
+	day := usageDay(ts)
+
+	usageMu.Lock()
+	for _, st := range []*usageStat{usageOfLocked(key), usageOfDay(day, key, ts)} {
+		st.Requests.Add(1)
+		st.LastAt.Store(ts)
+	}
+	usageMu.Unlock()
+}
+
 // usageStatView 把一组计数摊平成面板/接口好用的形状。
 func usageStatView(key string, st *usageStat) map[string]any {
 	return map[string]any{
@@ -221,7 +238,11 @@ func (s *Server) handleUsageReset(w http.ResponseWriter, r *http.Request) {
 	// 逐请求明细一起清掉：否则用户点了「清零」，
 	// 聚合数字归零但明细还挂着旧记录，看着像没清干净。
 	resetRequestLog()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true,
+		"note": "只重置进程内旧口径计数与逐请求明细；用量账本请用「清空账本」，" +
+			"Key/账号用量与质量统计各有独立入口",
+	})
 }
 
 // successRate 返回 0~1 的成功率；没有请求时返回 0（调用方自己判断 requests==0）。
@@ -724,6 +745,9 @@ func (s *Server) handleAccountWrite(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
+		// 统计与账号池状态一起清：稳定 ID 重新登录时不该继承旧累计。
+		removeAccountUsage(pid, aid)
+		s.pool.Reset(pid, aid)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": aid})
 		return
 	}

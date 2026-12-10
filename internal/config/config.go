@@ -597,6 +597,17 @@ type Store struct {
 	// gen 是配置代次：每次成功落盘后 +1。异步任务可用它判断
 	// 「我拿到快照之后，配置是否已经被别人改过」。
 	gen uint64
+	// mirrorErr 记录最近一次影子配置写失败的原因（空表示正常）。
+	// 主文件已成功、但模块副本没同步时，接口应把这件事告诉用户，
+	// 否则重启后可能出现「设置回退」而无人知情。
+	mirrorErr string
+}
+
+// MirrorError 返回影子配置最近一次写失败的原因（空表示正常）。
+func (s *Store) MirrorError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mirrorErr
 }
 
 // ErrConfigConflict 表示条件更新所依赖的代次已经过期。
@@ -905,7 +916,10 @@ func (s *Store) saveConfigLocked(cfg *Config) error {
 	if s.mirror != "" && s.mirror != s.path {
 		pending := mirrorStagingPath(s.mirror)
 		if err := writeFileAtomic(pending, raw, 0o644); err != nil {
+			s.mirrorErr = err.Error()
 			log.Printf("配置中转文件写入失败（%s）: %v；权威盘可能落后，下次重启会回退", pending, err)
+		} else {
+			s.mirrorErr = ""
 		}
 	}
 	// 哨兵文件不是主配置，写失败不能影响保存结果（旧版脚本还能靠回退跑）。

@@ -89,7 +89,7 @@ func findSu() string {
 // scheduleRestart 在后台延迟执行重启，立即返回。
 //
 // 调用方必须先把自己的响应写完再调这个，否则响应会被重启打断。
-func scheduleRestart() RestartPlan {
+func (s *Server) scheduleRestart() RestartPlan {
 	restartMu.Lock()
 	if restarting {
 		restartMu.Unlock()
@@ -106,9 +106,9 @@ func scheduleRestart() RestartPlan {
 		ok := false
 		switch plan.Mode {
 		case "script":
-			ok = doRestartViaScript()
+			ok = s.doRestartViaScript()
 		case "self":
-			ok = doRestartSelf()
+			ok = s.doRestartSelf()
 		default:
 			log.Printf("重启失败：%s", plan.Reason)
 		}
@@ -130,14 +130,14 @@ func scheduleRestart() RestartPlan {
 // 必须带 restart 参数：旧实现只跑 service.sh，而脚本看到网关健康就直接
 // 「已在运行」退出 —— 手动重启永远是空操作，待应用的变更也不会生效。
 // service.sh restart 会按受管 PID 停掉旧实例再拉起新的。
-func doRestartViaScript() bool {
+func (s *Server) doRestartViaScript() bool {
 	su := findSu()
 	script := filepath.Join(moduleDir, "service.sh")
 	// 用 setsid 让它脱离当前进程组，否则父进程被杀时子进程也会被带走
 	cmd := exec.Command(su, "-c", "sh "+script+" restart")
 	if err := cmd.Start(); err != nil {
 		log.Printf("通过 su 启动 service.sh 失败: %v，退回自重启", err)
-		return doRestartSelf()
+		return s.doRestartSelf()
 	}
 	return true
 }
@@ -148,7 +148,7 @@ func doRestartViaScript() bool {
 // 直接运行或换了运行目录时会拉起错误的实例。
 // 启动新进程后要确认它真的接管了端口，才退出旧进程；否则保持运行，
 // 避免「收到成功回执却再也没起来」。
-func doRestartSelf() bool {
+func (s *Server) doRestartSelf() bool {
 	bin := os.Args[0]
 	if !filepath.IsAbs(bin) {
 		if abs, err := filepath.Abs(bin); err == nil {
@@ -181,6 +181,8 @@ func doRestartSelf() bool {
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if newPID := findOtherGatewayPID(oldPID); newPID > 0 {
+			// os.Exit 不会跑 defer，必须先同步刷盘再退。
+			s.FlushAll()
 			log.Printf("自重启：新实例已启动（pid=%d），退出当前进程", newPID)
 			os.Exit(0)
 		}
@@ -248,7 +250,7 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		"reason": plan.Reason,
 		"hint":   "网关将在约 1 秒后重启，页面会自动重连。",
 	})
-	scheduleRestart()
+	s.scheduleRestart()
 }
 
 // RestartPendingBinaryHint 判断是否有待应用的新二进制（用于面板提示）。

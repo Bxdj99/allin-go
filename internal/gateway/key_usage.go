@@ -240,6 +240,20 @@ func recordKeyUsage(id string, tokens int64) {
 	keyUsageTableMu.Unlock()
 }
 
+// removeKeyUsage 删除一把已删除 Key 的用量行。
+//
+// 不删的话，同 ID 的新 Key（或恢复的配置）会继承旧累计，配额直接少一截。
+func (s *Server) removeKeyUsage(id string) {
+	if id == "" {
+		return
+	}
+	keyUsageTableMu.Lock()
+	delete(keyUsageTable, id)
+	keyUsageDirtyGen++
+	keyUsageTableMu.Unlock()
+	s.saveKeyUsage()
+}
+
 func (s *Server) keyUsagePath() string {
 	dir := filepath.Dir(s.store.Path())
 	if dir == "" || dir == "." {

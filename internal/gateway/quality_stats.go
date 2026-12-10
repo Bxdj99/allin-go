@@ -198,6 +198,10 @@ func classifyUpstreamError(status int, body string, authErr, rateLimit, contextE
 		return errRateLimit
 	case status == 401 || status == 403:
 		return errAuth
+	case status == 402:
+		// 402 是付费/额度问题（WorkBuddy 常见），与 429 quota 同口径：
+		// 不算网关故障，否则每次都会显示「其他错误 · 需要处理」。
+		return errQuota
 	case status >= 500:
 		return errUpstream
 	case status == 0:

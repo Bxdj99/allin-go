@@ -200,6 +200,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/usage/manager", s.withAdmin(s.handleUsageManager))
 	s.mux.HandleFunc("/api/usage/repair", s.withAdmin(s.handleUsageRepair))
 	s.mux.HandleFunc("/api/usage/rebuild", s.withAdmin(s.handleUsageRebuild))
+	// 清空账本：重置进程内计数不会动账本，这里给一个明确入口。
+	s.mux.HandleFunc("/api/usage/ledger/clear", s.withAdmin(s.handleUsageLedgerClear))
 	s.mux.HandleFunc("/api/pricing", s.withAdmin(s.handlePricing))
 	s.mux.HandleFunc("/api/pricing/set", s.withAdmin(s.handlePricingSet))
 	// 逐请求明细：每次请求一行，含估算积分消耗，用于对账。
@@ -289,6 +291,20 @@ func (s *Server) Start(ctx context.Context) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
+}
+
+// FlushAll 同步把所有统计落盘。
+//
+// 退出/自重启前必须调用：各 saver 的「ctx 取消后再存一次」是竞态，
+// 主函数返回时通常来不及执行，会丢最后一段账号用量、Key 配额与账本。
+func (s *Server) FlushAll() {
+	if s == nil {
+		return
+	}
+	s.saveAccountUsage()
+	s.saveKeyUsage()
+	s.flushUsageLedger()
+	FlushQuality()
 }
 
 // ---------- 鉴权 ----------
@@ -527,14 +543,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		return
 	}
 	s.requests.Add(1)
-	// 统计受「日志总开关」控制：关掉后就完全不再采集。
-	// 用户要求「总日志开关一关，所有日志都关掉」——
-	// 这里把统计也一并纳入，避免关了开关还在后台偷偷累积。
-	statsOn := s.statsEnabled()
-	if statsOn {
-		quality.RecordRequest()
-		toolUsageRequests.Add(1)
-	}
+	// 质量/工具统计与日志开关解耦：日志开关只控制日志采样与 ttft，
+	// 否则关掉日志后 requests 冻结、errors 继续涨，错误率会超过 100%。
+	quality.RecordRequest()
+	toolUsageRequests.Add(1)
 	// 首字延迟归因用：从收到请求开始计时，各阶段累加进 ttft。
 	// 只用于日志，不参与任何逻辑判断。
 	tReq := time.Now()
@@ -659,9 +671,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 	}
 	// 工具使用统计：扫一遍请求体的 tools 与历史 tool_calls。
 	// 只读，不改 body —— 任何改写都会打乱缓存前缀。
-	if statsOn {
-		recordToolTraffic(body)
-	}
+	recordToolTraffic(body)
 
 	// 工具调用结构校验（tool_contract.go）。
 	//
@@ -726,6 +736,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// 请求在结算前退出（例如模型解析失败）时，必须归还预留。
 		defer uc.releaseKeyReservation()
 	}
+	// 兜底结算：任何 return 前若还没有 record，就记一条失败。
+	// record 自带 done 幂等，成功路径不会被覆盖。
+	// 旧实现漏了预算耗尽、构造请求失败、限流拒绝等分支，账本成功率偏高。
+	defer uc.fail()
 	// 模型名允许带思考档位后缀：workbuddy/glm-5.3:high
 	modelNoSuffix, effortSuffix := splitModelEffort(head.Model)
 	// 客户端请求体里的档位也要能读到（resolveEffort 需要它做 auto 模式判断）
@@ -1587,9 +1601,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 			}
 
 			tTry := time.Now()
-			if s.statsEnabled() {
-				quality.RecordAttempt()
-			}
+			// 尝试次数始终统计：与请求数同口径，避免错误率失真。
+			quality.RecordAttempt()
 			// trae 必须走指纹伪装客户端。
 			//
 			// 上游按 TLS ClientHello 白名单识别客户端：不带 GREASE 的
@@ -1608,6 +1621,19 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					limitTicket.Close()
 					limitTicket = nil
 				}
+				// 客户端主动断开（首字之前点停止/关页面）不是上游故障：
+				// 不能冷却账号、让目标休息或自动禁用模型。旧实现把
+				// context.Canceled 当普通网络失败，重复取消会放大账号冷却。
+				if errors.Is(reqCtx.Err(), context.Canceled) {
+					log.Printf("[CLIENT-GONE] id=%s %s/%s 客户端在响应前断开", reqID, sp.ID, acct.ID)
+					uc.clientGone = true
+					uc.record(sp.ID, step.Model, false, usageTokens{})
+					quality.RecordError(errClientGone)
+					return
+				}
+				// 真正的传输层失败（DNS/连接/TLS/首字节超时）要进质量统计，
+				// 否则面板的「网络异常」永远是 0。
+				quality.RecordError(errNetwork)
 				// 只记录尝试失败，不封账：后面换号成功时仍要正常记用量。
 				uc.noteAttemptFailure(sp.ID, step.Model, 0)
 				// 失败分类（upstream_failure.go）。
@@ -1716,23 +1742,6 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				// 不在这里拦住的话会白跑满 3 次换号 + 整条降级链，用户干等十几秒
 				// 却只看到一句「本机出错」。
 				sniff, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
-				// 分类记账：把「额度耗尽」「限流」从真错误里摘出来，
-				// 否则看一个 Errors 总数完全判断不出严重程度。
-				//
-				// 会被自愈的拒答先不计：WorkBuddy 的 11-128 渠道校验在下面
-				// 由 tryFixRefusal 改写后重发，绝大多数随后成功。
-				// 旧实现把这次必然重试的 400 记成「真故障」，导致面板
-				// 长期显示上千条「其他错误」，实际用户一条都没看到失败。
-				refusalSelfHeal := stepKind == provider.KindWorkBuddy &&
-					refusalRetried < maxRefusalRetries &&
-					workbuddy.RefusalEligible(resp.StatusCode, string(sniff))
-				if !refusalSelfHeal {
-					quality.RecordError(classifyUpstreamError(
-						resp.StatusCode, string(sniff),
-						resp.StatusCode == 401 || resp.StatusCode == 403,
-						resp.StatusCode == 429,
-						fallback.IsContextTooLarge(string(sniff))))
-				}
 				// 4xx 的响应体一定要留证：上游常说「参数无效」但不告诉你是哪个参数，
 				// 没有原文根本没法排查。
 				if resp.StatusCode >= 400 {
@@ -1747,6 +1756,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 				//   - 只认 HTTP 400（其它 4xx 改请求体也不会过，重发是白烧额度）
 				//   - 命中 signature / redacted_thinking 这类保护性历史就放弃
 				//   - 只删「空且无签名」的 thinking 块，不再无差别清空思考内容
+				signatureRejected := false
 				if stepKind == provider.KindWorkBuddy && signatureRetried < maxSignatureRetries {
 					d := workbuddy.DecideSignatureRetry(resp.StatusCode, string(sniff), stepBody,
 						workbuddy.IsEnterpriseAccount(acct))
@@ -1765,6 +1775,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					if d.Reason != workbuddy.StopNotSignatureRejection &&
 						d.Reason != workbuddy.StopStatusNotRetryable {
 						log.Printf("thinking 签名拒绝但不重发（%s）: %s/%s", d.Reason, sp.ID, acct.ID)
+						signatureRejected = true
+						quality.RecordError(errSignature)
 					}
 				}
 
@@ -1813,13 +1825,6 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 						attempt--
 						continue
 					}
-					// 命中拒答特征但修不了：这是真实失败，补记一次
-					// （上面的通用记账为自愈让路了）。
-					quality.RecordError(classifyUpstreamError(
-						resp.StatusCode, string(sniff),
-						resp.StatusCode == 401 || resp.StatusCode == 403,
-						resp.StatusCode == 429,
-						fallback.IsContextTooLarge(string(sniff))))
 				}
 
 				// 协议兼容改写（对齐上游 PrefillCompat / AnthropicShapesPolicy）。
@@ -1839,6 +1844,26 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 						attempt--
 						continue
 					}
+				}
+
+				// 分类记账放在所有「改请求体就能过」的自愈分支之后：
+				// 签名重试 / 拒答改写 / 协议兼容改写成功时直接 continue，
+				// 不会走到这里；11148 与超限重裁还会在下面自愈，先不计。
+				// 旧实现把这次必然重试的失败先记成「真故障」，面板长期虚高。
+				transientSelfHeal := stepKind == provider.KindWorkBuddy &&
+					fallback.IsTransientToolReject(string(sniff)) && softRetries < maxSoftRetries
+				trimSelfHeal := fallback.IsContextTooLarge(string(sniff)) &&
+					trimRounds < maxTrimRounds && len(preTrimBody) > 0
+				if !signatureRejected && !transientSelfHeal && !trimSelfHeal {
+					kind := classifyUpstreamError(
+						resp.StatusCode, string(sniff),
+						resp.StatusCode == 401 || resp.StatusCode == 403,
+						resp.StatusCode == 429,
+						fallback.IsContextTooLarge(string(sniff)))
+					if fallback.IsChannelBlocked(string(sniff)) {
+						kind = errChannel
+					}
+					quality.RecordError(kind)
 				}
 
 				// 上游明确要求不重试时，直接停下。
@@ -1932,7 +1957,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					log.Printf("上游嫌请求过大，第 %d 轮重裁：上游报 %d/%d tokens，预算 %d，%d → %d tokens（%d → %d 字节）",
 						trimRounds, requested, limit, trimBudget, tr.Before, tr.Estimated,
 						len(preTrimBody), len(tr.Body))
-					quality.RecordTrim(tr.Before, tr.Estimated)
+					// 不在这里记 RecordTrim：tr.Before 仍是原始体积，
+					// 再记一次会把首轮已经算过的节省量重复累加。
+					// 裁剪收益按「一条请求一次」口径统计。
 					// 用同一账号、同一个 attempt 重发，不消耗换号次数
 					attempt--
 					continue
@@ -2016,13 +2043,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					return
 				}
 				// Trae 的流式转换要知道请求里声明了哪些工具
-				s.relayTrae(w, resp, head.Stream, stepNeedBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, uc)
+				s.relayTrae(w, resp, head.Stream, stepNeedBridge, proto, step.Model, trae.ToolSpecs(stepBody), sp.ID, attemptCtx, uc)
 				return
 			}
 			if stepKind == provider.KindQoder {
 				// Qoder 的 SSE 外面包着 {"statusCodeValue":200,"body":"…"}，
 				// 必须逐帧解包，不能走通用透传。
-				s.relayQoder(w, resp, head.Stream, stepNeedBridge, proto, step.Model, sp.ID, uc)
+				s.relayQoder(w, resp, head.Stream, stepNeedBridge, proto, step.Model, sp.ID, attemptCtx, uc)
 				return
 			}
 			// 用本轮尝试的 ctx，而不是入站 ctx：超时/取消要能被翻译器
@@ -2191,6 +2218,7 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		if clientGone {
 			// 客户端已断开：不能再写错误帧，但也不能把这次请求记成成功。
 			log.Printf("[STREAM-CLIENT-GONE] %s/%s 客户端提前断开，响应未完整送达", providerID, model)
+			uc.clientGone = true
 			quality.RecordError(errClientGone)
 		} else if truncated {
 			msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
@@ -2213,7 +2241,8 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		// 流已经发完了，改不了内容，但必须让用户和统计知道 ——
 		// 否则表现是「模型说要调工具，客户端什么都没发生」，无从排查。
 		toolProb := insp.toolProblem()
-		if toolProb != "" {
+		if toolProb != "" && !clientGone {
+			// 客户端取消导致的半截工具调用不是上游问题，不重复记故障。
 			log.Printf("[TOOL] %s/%s %s", providerID, model, toolProb)
 			quality.RecordError("toolpair")
 		}
@@ -2246,7 +2275,7 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 	// 所以先按 SSE 扫一遍，抽到 usage 就用它；扫不到再退回 JSON 解析
 	// （真正的非流式上游走后者）。
 	u := usageFromSSEBytes(raw)
-	if u.empty() {
+	if u.empty() && !u.HasUsageInfo() {
 		u = usageFromJSON(raw)
 	}
 	ok := resp.StatusCode >= 200 && resp.StatusCode < 300
@@ -2317,7 +2346,7 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 //
 // Trae 上游只会回它自己的 SSE（event/data 帧），必须逐帧转换后写给客户端，
 // 不能像其他供应商那样直接透传字节流；客户端要非流式时用 ConvertStream 整条聚合。
-func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, tools []trae.ToolSpec, providerID string, uc *usageCtx) {
+func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model string, tools []trae.ToolSpec, providerID string, clientCtx context.Context, uc *usageCtx) {
 	if uc != nil {
 		uc.status = resp.StatusCode
 	}
@@ -2419,6 +2448,8 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 			return
 		}
 		if !send(frames) {
+			// 客户端写失败 = 客户端断开，不算上游失败。
+			uc.clientGone = true
 			uc.record(providerID, model, false, insp.result())
 			return
 		}
@@ -2428,6 +2459,9 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 		}
 	}
 	if err := sc.Err(); err != nil {
+		if clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled) {
+			uc.clientGone = true
+		}
 		log.Printf("Trae 上游读取中断: %v", err)
 		uc.record(providerID, model, false, insp.result())
 		return
@@ -2440,7 +2474,8 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 		return
 	}
 	if !send(frames) {
-		// 客户端写失败：流没送达，不能记成功。
+		// 客户端写失败：流没送达，不能记成功，但也不算上游失败。
+		uc.clientGone = true
 		uc.record(providerID, model, false, insp.result())
 		return
 	}
@@ -2461,7 +2496,7 @@ func (s *Server) relayTrae(w http.ResponseWriter, resp *http.Response, stream, n
 // Qoder 的聊天端点只给 SSE，而且每帧 data 外面还包着 {"statusCodeValue":200,"body":"…"}，
 // body 里才是 OpenAI 形态的 chunk（请求带 Encode=1 时 body 还可能被自定义 base64 编过）。
 // 所以这里不能透传字节流：流式逐帧解出来重写，非流式整条聚合成一个 chat.completion。
-func (s *Server) relayQoder(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, uc *usageCtx) {
+func (s *Server) relayQoder(w http.ResponseWriter, resp *http.Response, stream, needBridge bool, clientProto protocol, model, providerID string, clientCtx context.Context, uc *usageCtx) {
 	defer resp.Body.Close()
 
 	// 上游明确报错时回的是普通 JSON（不是事件流），原样转出去让客户端看清原因。
@@ -2513,6 +2548,9 @@ func (s *Server) relayQoder(w http.ResponseWriter, resp *http.Response, stream, 
 	dst := &flushWriter{w: w, canFlush: canFlush, tap: insp.feed}
 	if err := qoder.RelayStream(dst, resp.Body); err != nil {
 		// 已经开始写响应体，改不了状态码，只能收尾（客户端读到 EOF 会视为结束）。
+		if clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled) {
+			uc.clientGone = true
+		}
 		log.Printf("Qoder 流转换中断: %v", err)
 		uc.record(providerID, model, false, insp.result())
 		return

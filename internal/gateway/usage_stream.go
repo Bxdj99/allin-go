@@ -328,7 +328,8 @@ func (s *sseInspector) settle() {
 			s.failed = true
 			s.done = true
 		}
-		if u := usageFromEvent(s.data); !u.empty() { // [DONE] 之类的非 JSON 会被跳过
+		// 显式上报全 0 usage 也是「已知」，不能被 empty() 当成没报。
+		if u := usageFromEvent(s.data); u.hasUsage || !u.empty() { // [DONE] 之类的非 JSON 会被跳过
 			s.usage.add(u)
 		}
 		s.observeTools(s.data)
@@ -436,6 +437,9 @@ type usageCtx struct {
 	// accountID 是本次实际使用的账号，用于按账号统计积分消耗。
 	// 用户反馈「积分莫名少了」时，只能靠这个数据自证。
 	accountID string
+	// clientGone 表示本次请求因客户端主动断开而结束。
+	// 它既不是成功，也不该算上游失败：账本单独记「取消」。
+	clientGone bool
 	// keyID 是本次请求使用的客户端 API Key（主口令为空）。
 	// 成功请求结束后按 in+out 累加到该 key 的配额用量。
 	keyID string
@@ -584,7 +588,12 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	if usageModel == "" {
 		usageModel = c.defaultModel
 	}
-	recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	if c.clientGone {
+		// 客户端取消：计入请求数，但不计入失败（不是上游或网关的错）。
+		addUsageCanceled(usageProvider, usageModel)
+	} else {
+		recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	}
 	status := c.status
 	if status == 0 && ok {
 		status = 200
@@ -608,8 +617,8 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	recordUsageEvent(usageEvent{
 		At: at, Start: start,
 		Provider: usageProvider, Account: c.accountID, Model: usageModel,
-		KeyID: c.keyID, OK: ok, Status: status,
-		In: u.In, Out: u.Out,
+		KeyID: c.keyID, OK: ok, Status: status, ClientGone: c.clientGone,
+		In: u.In, Out: u.Out, UsageKnown: u.HasUsageInfo(),
 		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheKnown: u.HasCacheInfo(),
 		Credit: u.Credit, CostYuan: cost, CostKnown: priced, LatencyMS: lat, Stream: c.stream,
 	})
@@ -630,7 +639,8 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 		}
 	}
 	if c.creditStats && c.accountID != "" {
-		recordAccountUsage(usageProvider, c.accountID, ok, u)
+		// 客户端取消不算失败：ok 传 true 只避免 Errors+1。
+		recordAccountUsage(usageProvider, c.accountID, ok || c.clientGone, u)
 	}
 	// 缓存命中写进日志：这是判断「省积分改动有没有效果」最直接的证据。
 	// 只在成功且上游报过缓存字段时打，避免刷无意义的行。
@@ -679,10 +689,11 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	//   累计 → 「这个号总共花了多少」
 	//   明细 → 「刚才那一次花了多少」
 	row := RequestLogRow{
-		Provider:  usageProvider,
-		Account:   c.accountID,
-		Model:     usageModel,
-		OK:        ok,
+		Provider:   usageProvider,
+		Account:    c.accountID,
+		Model:      usageModel,
+		OK:         ok,
+		ClientGone: c.clientGone,
 		In:        u.In,
 		Out:       u.Out,
 		CacheRead: u.CacheRead,

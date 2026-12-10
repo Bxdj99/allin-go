@@ -109,6 +109,13 @@ func (s *Server) handleImagesWorkBuddy(w http.ResponseWriter, r *http.Request, b
 			return true
 		}
 		lastErr = gerr.Error()
+		if r.Context().Err() == context.Canceled {
+			uc.clientGone = true
+			uc.record(prov.ID, head.Model, false, usageTokens{})
+			quality.RecordError(errClientGone)
+			return true
+		}
+		quality.RecordError(errNetwork)
 		s.pool.Fail(prov.ID, acct.ID, http.StatusBadGateway, truncate(lastErr, 160))
 		log.Printf("WorkBuddy 图片请求失败（%s/%s）: %v", prov.ID, acct.ID, gerr)
 	}

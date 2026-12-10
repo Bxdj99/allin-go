@@ -35,6 +35,8 @@ type RequestLogRow struct {
 	Model    string `json:"model"`
 	// OK 表示上游是否成功（状态码 2xx）。
 	OK bool `json:"ok"`
+	// ClientGone 表示这次请求因客户端主动断开而结束（不是上游失败）。
+	ClientGone bool `json:"clientGone,omitempty"`
 
 	// 真实 token 用量。
 	In  int `json:"in"`

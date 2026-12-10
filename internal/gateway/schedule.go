@@ -43,6 +43,8 @@ func (s *Server) handleSchedule(w http.ResponseWriter, r *http.Request) {
 			AutoCheckin:    cfg.Schedule.AutoCheckin,
 			CheckinHours:   cfg.Schedule.CheckinHours,
 			KeepaliveHours: cfg.Schedule.KeepaliveHours,
+			// 这个字段必须一起带上：面板只提交开关时，漏掉它会被静默重置成默认值。
+			CheckinIntervalMin: cfg.Schedule.CheckinIntervalMin,
 		}
 		if body.AutoCheckin != nil {
 			v := *body.AutoCheckin

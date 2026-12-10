@@ -76,6 +76,13 @@ func (s *Server) loadAccountUsage() {
 		st.OutTokens.Store(r.OutTokens)
 		st.CreditMilli.Store(int64(r.Credit*1000 + 0.5))
 		st.LastAt.Store(r.LastAt)
+		// 缓存统计与积分口径必须一起恢复：旧实现只恢复基础字段，
+		// 重启后命中率永远显示「—」，且 credit 口径会退回余额差。
+		st.CacheRead.Store(r.CacheRead)
+		st.CacheWrite.Store(r.CacheWrite)
+		st.CacheKnown.Store(r.CacheKnown)
+		st.PromptTotal.Store(r.PromptTotal)
+		st.CreditFromResponse.Store(r.CreditFromResponse)
 		accUsageTable[k] = st
 	}
 }

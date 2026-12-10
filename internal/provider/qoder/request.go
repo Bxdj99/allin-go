@@ -409,10 +409,40 @@ func taskName(prompt string) string {
 // 而且 body 有可能是自定义 base64（请求带 Encode=1 时），所以必须先解帧再透传；
 // 写出去的是干净的 `data: {...}\n\n`，客户端按标准 OpenAI 流式解析即可。
 func RelayStream(dst io.Writer, src io.Reader) error {
-	return walkEvents(src, func(payload string) error {
+	sawTerminal := false
+	err := walkEvents(src, func(payload string) error {
+		if payload == "[DONE]" || payloadHasFinish(payload) {
+			sawTerminal = true
+		}
 		_, err := io.WriteString(dst, "data: "+payload+"\n\n")
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	// EOF 不等于正常结束：没见 [DONE] / finish_reason 就是上游中途断开。
+	if !sawTerminal {
+		return errors.New("qoder: 上游在结束事件前断开（回答可能不完整）")
+	}
+	return nil
+}
+
+// payloadHasFinish 判断一帧 chunk 是否带有效 finish_reason。
+func payloadHasFinish(payload string) bool {
+	var chunk struct {
+		Choices []struct {
+			FinishReason *string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	if json.Unmarshal([]byte(payload), &chunk) != nil {
+		return false
+	}
+	for _, c := range chunk.Choices {
+		if c.FinishReason != nil && *c.FinishReason != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Aggregate 把整条 Qoder 事件流聚合成一个标准的 chat.completion 对象。
@@ -429,9 +459,11 @@ func Aggregate(src io.Reader, model string) ([]byte, error) {
 		finish          string
 		usage           json.RawMessage
 		business        bool
+		sawDone         bool
 	)
 	err := walkEvents(src, func(payload string) error {
 		if payload == "[DONE]" {
+			sawDone = true
 			return nil
 		}
 		var chunk struct {
@@ -509,6 +541,10 @@ func Aggregate(src io.Reader, model string) ([]byte, error) {
 	}
 	if !business && len(order) == 0 {
 		return nil, errors.New("qoder: 上游没有返回任何内容")
+	}
+	// 有内容但没见终止标记：不能补一个 stop 当成正常说完。
+	if finish == "" && !sawDone {
+		return nil, errors.New("qoder: 上游在结束事件前断开（回答可能不完整）")
 	}
 	if chunkID == "" {
 		chunkID = "chatcmpl-qoder"

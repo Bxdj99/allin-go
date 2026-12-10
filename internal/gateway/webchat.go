@@ -173,6 +173,18 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		if uc != nil {
 			uc.status = status
 		}
+		// 客户端主动断开不是上游故障：不冷却账号、不换号，也不记上游失败。
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			uc.clientGone = true
+			if gate != nil && gate.opened {
+				uc.record(p.ID, realModel, false, gate.usage())
+			} else {
+				uc.record(p.ID, realModel, false, usageTokens{})
+			}
+			quality.RecordError(errClientGone)
+			log.Printf("[CLIENT-GONE] %s/%s 客户端断开，停止转发", p.ID, acct.ID)
+			return
+		}
 		// 已经往客户端写过帧：状态码改不了了，只能记日志收尾。
 		if gate != nil && gate.opened {
 			if bridgeW != nil {
@@ -195,6 +207,10 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		// 旧实现在这里调用 uc.fail，把整条请求标记为已结束，
 		// 于是「前试失败、后试成功」的请求成功却漏记。
 		uc.noteAttemptFailure(p.ID, realModel, status)
+		// 网页版协议的失败也进质量统计，否则面板看不到这些渠道的问题。
+		quality.RecordError(classifyUpstreamError(status, truncate(err.Error(), 200),
+			status == http.StatusUnauthorized || status == http.StatusForbidden,
+			status == http.StatusTooManyRequests, false))
 		s.pool.Fail(p.ID, acct.ID, status, truncate(err.Error(), 160))
 		log.Printf("%s/%s 上游失败（http=%d）: %v", p.ID, acct.ID, status, err)
 		// 滑块验证：换号也没用（同一账号、同一 IP），而且重试会放大风控。

@@ -471,7 +471,19 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 		if rerr != nil {
 			entry.fail()
 			dsSessions.release(key, entry)
-			s.pool.Fail(p.ID, acct.ID, dsStatusOf(rerr), truncate(rerr.Error(), 160))
+			// 客户端主动断开：不冷却账号、不换号。
+			if errors.Is(r.Context().Err(), context.Canceled) {
+				uc.clientGone = true
+				uc.record(p.ID, realModel, false, dsUsageOf(st))
+				quality.RecordError(errClientGone)
+				log.Printf("[CLIENT-GONE] %s/%s 客户端断开，停止转发", p.ID, acct.ID)
+				return
+			}
+			dsStatus := dsStatusOf(rerr)
+			quality.RecordError(classifyUpstreamError(dsStatus, truncate(rerr.Error(), 200),
+				dsStatus == http.StatusUnauthorized || dsStatus == http.StatusForbidden,
+				dsStatus == http.StatusTooManyRequests, false))
+			s.pool.Fail(p.ID, acct.ID, dsStatus, truncate(rerr.Error(), 160))
 			lastErr = rerr
 			// 已经流出正文（可能还带了用量）时按实际用量记，否则只记失败
 			if relay.started {

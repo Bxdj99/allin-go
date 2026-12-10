@@ -169,6 +169,49 @@ func TestKeyUsageReservationLifecycle(t *testing.T) {
 	}
 }
 
+// 402 是额度问题，不应记成「其他错误/真故障」。
+func TestClassify402IsQuota(t *testing.T) {
+	if got := classifyUpstreamError(402, `{"error":"payment required"}`, false, false, false); got != errQuota {
+		t.Fatalf("402 分类 = %q，应为 %q", got, errQuota)
+	}
+}
+
+// 客户端取消只计请求数，不计失败。
+func TestAddUsageCanceledDoesNotCountError(t *testing.T) {
+	provider, model := "audit-p", "audit-cancel-model"
+	usageMu.Lock()
+	usageTable = map[string]*usageStat{}
+	usageDaily = map[string]map[string]*usageStat{}
+	usageMu.Unlock()
+
+	addUsageCanceled(provider, model)
+	usageMu.Lock()
+	st := usageOfLocked(usageKeyOf(provider, model))
+	req, errs := int64(0), int64(0)
+	if st != nil {
+		req, errs = st.Requests.Load(), st.Errors.Load()
+	}
+	usageMu.Unlock()
+	if req != 1 || errs != 0 {
+		t.Fatalf("取消请求应记 requests=1 errors=0，实际 %d/%d", req, errs)
+	}
+}
+
+// 响应已报 credit 的账号，余额下降量不能再叠加（防双计）。
+func TestAccountCreditNotDoubleCounted(t *testing.T) {
+	resetAccountUsage()
+	recordAccountUsage("audit-p", "audit-a", true, usageTokens{Credit: 2})
+	s := &Server{}
+	s.recordCreditDelta("audit-p", "audit-a", 3)
+	rows := accountUsageRows()
+	if len(rows) != 1 {
+		t.Fatalf("rows=%d", len(rows))
+	}
+	if rows[0].Credit != 2 {
+		t.Fatalf("credit=%v，应为 2（余额差被忽略）", rows[0].Credit)
+	}
+}
+
 // 聚合器必须区分「正常结束」与「截断/错误帧」（N10）。
 func TestAggregateSSECheckedRejectsTruncated(t *testing.T) {
 	truncated := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"半\"}}]}\n\n")

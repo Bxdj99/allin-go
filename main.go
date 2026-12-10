@@ -133,7 +133,8 @@ func main() {
 
 	// 退出前把统计刷盘：被 kill 时 ctx 不一定来得及走完，
 	// 定期落盘会丢掉最后一段（实测重启后 requests 从 11 掉回 7）。
-	gateway.FlushQuality()
+	// 账号用量、Key 配额与账本同样要同步落盘，不能只刷质量统计。
+	srv.FlushAll()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

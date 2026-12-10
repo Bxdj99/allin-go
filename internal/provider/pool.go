@@ -1096,6 +1096,22 @@ func (p *Pool) Reset(pid, aid string) {
 	delete(p.state, key(pid, aid))
 }
 
+// ResetCreditSnapshots 丢弃所有账号的余额基线。
+//
+// 面板「清零账号用量」后调用：不清基线的话，下一次额度刷新会把
+// 「清零前 → 现在」的整段余额下降量重新记进刚清零的统计。
+func (p *Pool) ResetCreditSnapshots() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, st := range p.state {
+		if st == nil {
+			continue
+		}
+		st.creditsAt = time.Time{}
+		st.spentSinceSnap = 0
+	}
+}
+
 // Snapshot 导出全部账号健康状态，供管理接口展示。
 func (p *Pool) Snapshot() []map[string]any {
 	p.mu.Lock()

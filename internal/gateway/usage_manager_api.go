@@ -47,6 +47,21 @@ func (s *Server) handleUsageRepair(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleUsageLedgerClear 清空用量账本（内存 + JSONL）。
+//
+//	POST /api/usage/ledger/clear
+func (s *Server) handleUsageLedgerClear(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 POST"})
+		return
+	}
+	if err := s.clearUsageLedger(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "清空账本失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared": true})
+}
+
 func (s *Server) handleUsageRebuild(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "只支持 POST"})
@@ -191,6 +206,8 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 			"total_cost":              aggCost(&total),
 			"total_unpriced":          aggUnpriced(&total),
 			"total_failed":            total.Failures,
+			"total_canceled":          total.Canceled,
+			"total_unknown_usage":     total.UnknownUsage,
 			"total_cache_hit_rate":    aggCacheHit(&total),
 			"total_success_rate":      aggSuccess(&total),
 			"total_avg_latency_ms":    aggAvgLatency(&total),
@@ -201,7 +218,10 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 			"cost_available": true,
 			"cost_currency":  "CNY",
 			"usage_health": map[string]any{
-				"ok": true, "logs_today": todayAgg.Requests, "detail": "",
+				"ok":         !usageLedgerDegraded.Load(),
+				"logs_today": todayAgg.Requests,
+				"detail":     ledgerHealthDetail(),
+				"canceled":   total.Canceled,
 			},
 			"failures": map[string]any{
 				"today_4xx": todayAgg.Fail4xx, "today_5xx": todayAgg.Fail5xx,

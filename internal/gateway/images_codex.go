@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -78,6 +79,13 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 		}
 
 		lastErr = gerr.Error()
+		// 客户端断开：不冷却账号，也不继续换号。
+		if r.Context().Err() == context.Canceled {
+			uc.clientGone = true
+			uc.record(prov.ID, head.Model, false, usageTokens{})
+			quality.RecordError(errClientGone)
+			return true
+		}
 		var he *codex.ImageHTTPError
 		if ok := asImageHTTPErr(gerr, &he); ok {
 			// 401/403 是账号问题，换个号可能就好；其余直接回报。
@@ -90,6 +98,7 @@ func (s *Server) handleImagesCodex(w http.ResponseWriter, r *http.Request, body 
 			s.fail(w, he.Status, "生图失败："+he.Body)
 			return true
 		}
+		quality.RecordError(errNetwork)
 		s.pool.Fail(prov.ID, acct.ID, 0, lastErr)
 	}
 

@@ -141,7 +141,12 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		// 配置落盘后同步发布价目，避免内存估价器和磁盘配置长期不一致。
 		setPricingOverride(incoming.Server.PricingOverride)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restartNeeded": incoming.Server.Port != cur.Server.Port})
+		resp := map[string]any{"ok": true, "restartNeeded": incoming.Server.Port != cur.Server.Port}
+		// 主文件写成功但模块副本没同步时明确告知：重启后可能回退。
+		if merr := s.store.MirrorError(); merr != "" {
+			resp["mirrorWarning"] = "配置已写入运行目录，但模块副本同步失败：" + merr
+		}
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET/POST"})
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -35,9 +36,14 @@ type usageEvent struct {
 	Model      string  `json:"model,omitempty"`
 	KeyID      string  `json:"keyId,omitempty"`
 	OK         bool    `json:"ok"`
+	// ClientGone 表示客户端主动断开；它不算失败，单独计数。
+	ClientGone bool    `json:"clientGone,omitempty"`
 	Status     int     `json:"status,omitempty"`
 	In         int     `json:"in,omitempty"`
 	Out        int     `json:"out,omitempty"`
+	// UsageKnown 表示上游确实上报了 usage；false 时 In/Out 的 0 是「未知」，
+	// 不能当成「确定没花钱」。
+	UsageKnown bool `json:"usageKnown,omitempty"`
 	CacheRead  int64   `json:"cacheRead,omitempty"`
 	CacheWrite int64   `json:"cacheWrite,omitempty"`
 	CacheKnown bool    `json:"cacheKnown,omitempty"`
@@ -49,10 +55,14 @@ type usageEvent struct {
 }
 
 type ledgerAgg struct {
-	Requests   int64
-	Failures   int64
-	Fail4xx    int64
-	Fail5xx    int64
+	Requests int64
+	Failures int64
+	// Canceled 是客户端主动断开的请求数：既不算成功，也不算上游失败。
+	Canceled int64
+	// UnknownUsage 是成功但上游没报 usage 的请求数。
+	UnknownUsage int64
+	Fail4xx      int64
+	Fail5xx      int64
 	In         int64
 	Out        int64
 	CacheRead  int64
@@ -74,12 +84,19 @@ func (a *ledgerAgg) add(e usageEvent) {
 	}
 	a.Requests++
 	if !e.OK {
-		a.Failures++
-		if e.Status >= 500 {
-			a.Fail5xx++
-		} else if e.Status >= 400 {
-			a.Fail4xx++
+		if e.ClientGone {
+			a.Canceled++
+		} else {
+			a.Failures++
+			if e.Status >= 500 {
+				a.Fail5xx++
+			} else if e.Status >= 400 {
+				a.Fail4xx++
+			}
 		}
+	}
+	if e.OK && !e.UsageKnown {
+		a.UnknownUsage++
 	}
 	a.In += int64(e.In)
 	a.Out += int64(e.Out)
@@ -107,8 +124,10 @@ func (a *ledgerAgg) merge(b *ledgerAgg) {
 	}
 	a.Requests += b.Requests
 	a.Failures += b.Failures
+	a.Canceled += b.Canceled
 	a.Fail4xx += b.Fail4xx
 	a.Fail5xx += b.Fail5xx
+	a.UnknownUsage += b.UnknownUsage
 	a.In += b.In
 	a.Out += b.Out
 	a.CacheRead += b.CacheRead
@@ -151,7 +170,35 @@ var (
 
 	usageInflight     atomic.Int64
 	usageInflightPeak atomic.Int64
+
+	// usageLedgerDegraded 表示账本当前写不进磁盘（文件打不开或刷盘失败）。
+	// 面板的健康状态据此显示降级，而不是永远 ok。
+	usageLedgerDegraded atomic.Bool
+	usageLedgerLastErr  atomic.Value // string
 )
+
+func markLedgerDegraded(err error) {
+	usageLedgerDegraded.Store(true)
+	if err != nil {
+		usageLedgerLastErr.Store(err.Error())
+	}
+}
+
+func markLedgerHealthy() {
+	usageLedgerDegraded.Store(false)
+	usageLedgerLastErr.Store("")
+}
+
+// ledgerHealthDetail 返回账本降级原因（空表示正常）。
+func ledgerHealthDetail() string {
+	if !usageLedgerDegraded.Load() {
+		return ""
+	}
+	if v, ok := usageLedgerLastErr.Load().(string); ok && v != "" {
+		return "账本未落盘：" + v
+	}
+	return "账本未落盘"
+}
 
 func usageMsNow() int64 { return time.Now().UnixMilli() }
 
@@ -261,11 +308,16 @@ func recordUsageEvent(e usageEvent) {
 				// 写失败也标脏：让周期 flush 有机会重试/暴露错误，
 				// 不能静默地把「内存里有、盘上没有」当成已保存。
 				usageLedgerDirty = true
+				markLedgerDegraded(err)
 				log.Printf("[USAGE-LEDGER] 写入失败: %v", err)
 			} else {
 				usageLedgerDirty = true
 			}
 		}
+	} else {
+		// 文件没打开：事件只在内存里，必须暴露为降级状态。
+		usageLedgerDirty = true
+		markLedgerDegraded(errors.New("账本文件未打开"))
 	}
 	usageLedgerMu.Unlock()
 }
@@ -371,6 +423,7 @@ func (s *Server) openUsageLedgerLocked() {
 	f, err := os.OpenFile(usageLedgerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		log.Printf("[USAGE-LEDGER] 打开失败: %v", err)
+		markLedgerDegraded(err)
 		return
 	}
 	usageLedgerFile = f
@@ -420,12 +473,23 @@ func (s *Server) flushUsageLedger() {
 	defer usageLedgerMu.Unlock()
 	if usageLedgerWriter != nil {
 		if err := usageLedgerWriter.Flush(); err != nil {
-			// 保留脏标记，下一轮继续尝试；同时让面板能看出降级。
-			log.Printf("[USAGE-LEDGER] 刷盘失败（数据仍在内存，稍后重试）: %v", err)
+			// bufio 的错误是粘滞的：同一个 Writer 之后每次 Flush 都会返回它。
+			// 必须关闭并重开文件，否则后续事件永远写不进去。
+			log.Printf("[USAGE-LEDGER] 刷盘失败（重建写入器后重试）: %v", err)
+			markLedgerDegraded(err)
+			if usageLedgerFile != nil {
+				_ = usageLedgerFile.Close()
+			}
+			usageLedgerFile = nil
+			usageLedgerWriter = nil
+			s.openUsageLedgerLocked()
 			return
 		}
 	}
 	usageLedgerDirty = false
+	if usageLedgerWriter != nil {
+		markLedgerHealthy()
+	}
 }
 
 func (s *Server) startUsageLedgerSaver(ctx context.Context) {
@@ -484,6 +548,7 @@ func (s *Server) rebuildUsageLedger() (events int, days int, ok bool) {
 
 	spans := map[string][]usageSpan{}
 	writeOK := true
+	parseFailures := 0
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
 	for sc.Scan() {
@@ -493,6 +558,7 @@ func (s *Server) rebuildUsageLedger() (events int, days int, ok bool) {
 		}
 		var e usageEvent
 		if json.Unmarshal([]byte(line), &e) != nil {
+			parseFailures++
 			continue
 		}
 		updated, changed := applyUsageEventLocked(e)
@@ -520,6 +586,16 @@ func (s *Server) rebuildUsageLedger() (events int, days int, ok bool) {
 		usageLedgerDays = oldDays
 		usageRecentNext, usageRecentCount = oldNext, oldCount
 		_ = os.Remove(tmpPath)
+		return 0, 0, false
+	}
+
+	// 一行都没解析出来、但文件并非空：多半是账本损坏，
+	// 不能按「全部过期」处理把原文件删掉。保留原文件并报失败。
+	if events == 0 && parseFailures > 0 {
+		log.Printf("[USAGE-LEDGER] 重建中止：%d 行全部解析失败，保留原账本", parseFailures)
+		_ = os.Remove(tmpPath)
+		usageLedgerDays = oldDays
+		usageRecentNext, usageRecentCount = oldNext, oldCount
 		return 0, 0, false
 	}
 
@@ -551,6 +627,38 @@ func (s *Server) rebuildUsageLedger() (events int, days int, ok bool) {
 	}
 	days = len(usageLedgerDays)
 	return events, days, true
+}
+
+// clearUsageLedger 清空用量账本（内存聚合 + JSONL 文件）。
+//
+// 旧版没有这个入口，用户点「重置计数」时账本纹丝不动，
+// 却收到 ok:true，看起来像没清干净。
+func (s *Server) clearUsageLedger() error {
+	usageLedgerMu.Lock()
+	defer usageLedgerMu.Unlock()
+
+	if usageLedgerWriter != nil {
+		_ = usageLedgerWriter.Flush()
+	}
+	if usageLedgerFile != nil {
+		_ = usageLedgerFile.Close()
+		usageLedgerFile = nil
+		usageLedgerWriter = nil
+	}
+	path := usageLedgerPath
+	if path == "" {
+		path = s.usageLedgerStorePath()
+	}
+	if err := os.Truncate(path, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.openUsageLedgerLocked()
+		return err
+	}
+	usageLedgerDays = map[string]*ledgerDay{}
+	usageRecentNext, usageRecentCount = 0, 0
+	usageLedgerDirty = false
+	usageLedgerPath = path
+	s.openUsageLedgerLocked()
+	return nil
 }
 
 // usageRecentSnapshot 返回最近 sinceMs 之后完成的事件（时间升序）。
