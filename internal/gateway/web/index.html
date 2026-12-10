@@ -7193,6 +7193,8 @@ function umRender(data) {
   // 趋势图：对齐 WorkBuddy Manager 的 ComposedChart。
   // 范围来自后端 range：今日/单日 → 24 小时桶；多日 → 按天；>30 天用面积图。
   const rng = data.range || {};
+  const hourly = data.hourly || [];
+  const daily = data.daily || [];
   const rangeDays = Number(rng.days) || _umDays || 1;
   const isHourly = rangeDays <= 1;
   const points = [];
