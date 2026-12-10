@@ -975,10 +975,14 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		}
 	}
 
-	// 其它供应商：把档位按各自协议写进请求体
+	// 其它供应商：把档位按各自协议写进请求体。
+	// 原生 Anthropic 且客户端自己带了 thinking/output_config 时，
+	// 跟随请求就原样保留；只有后缀或全局 force 才改写成手动预算。
 	if kind != provider.KindWorkBuddy {
 		effort := resolveEffort(cfg, effortSuffix, reqFields)
-		if effort != "" {
+		keepNative := upstreamProto == protocolAnthropic &&
+			!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(upstreamBody)
+		if effort != "" && !keepNative {
 			if nb, eerr := applyEffortToBody(upstreamBody, effort, upstreamProto == protocolAnthropic); eerr == nil {
 				upstreamBody = nb
 			}
@@ -1174,8 +1178,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 					if nbEffort, eEffort := stripEffort(stepBody); eEffort == nil {
 						stepBody = nbEffort
 					}
-				} else if nb4, e4 := applyEffortToBody(stepBody, resolveEffort(cfg, effortSuffix, reqFields), upstreamProto == protocolAnthropic); e4 == nil {
-					stepBody = nb4
+				} else {
+					fallbackEffort := resolveEffort(cfg, effortSuffix, reqFields)
+					keepNative := upstreamProto == protocolAnthropic &&
+						!effortOverrideExplicit(cfg, effortSuffix) && hasNativeThinking(stepBody)
+					if fallbackEffort != "" && !keepNative {
+						if nb4, e4 := applyEffortToBody(stepBody, fallbackEffort, upstreamProto == protocolAnthropic); e4 == nil {
+							stepBody = nb4
+						}
+					}
 				}
 				if upstreamProto == protocolOpenAI {
 					// 上面的改写会重新序列化请求体，include_usage 得补回来

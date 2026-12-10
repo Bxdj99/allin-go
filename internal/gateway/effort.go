@@ -175,6 +175,36 @@ func resolveEffort(cfg *config.Config, modelSuffix string, body map[string]json.
 	return ""
 }
 
+// effortOverrideExplicit 表示「用户在模型名后缀或全局 force 模式里明确指定了档位」。
+// 只有这种时候才应该把原生 Anthropic 的 thinking 改写成手动预算；
+// 跟随客户端请求时应保留 adaptive/display 等原字段。
+func effortOverrideExplicit(cfg *config.Config, modelSuffix string) bool {
+	if modelSuffix != "" {
+		return true
+	}
+	return cfg != nil && cfg.Reasoning.Mode == "force" && cfg.Reasoning.Effort != ""
+}
+
+// hasNativeThinking 判断客户端请求体里是否已经带了原生思考字段。
+func hasNativeThinking(body []byte) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return false
+	}
+	if raw, ok := m["thinking"]; ok && len(raw) > 0 && string(raw) != "null" {
+		return true
+	}
+	if raw, ok := m["output_config"]; ok {
+		var o map[string]json.RawMessage
+		if json.Unmarshal(raw, &o) == nil {
+			if v, ok := o["effort"]; ok && len(v) > 0 && string(v) != `""` {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // effortFromBudget 把 Anthropic thinking.budget_tokens 折算成内部档位。
 // 只用于旧客户端；新客户端直接给 output_config.effort。
 func effortFromBudget(budget int) string {

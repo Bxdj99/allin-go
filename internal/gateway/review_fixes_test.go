@@ -142,3 +142,26 @@ func TestUsageTokensHasUsageInfo(t *testing.T) {
 		t.Fatal("带 usage 的帧应标记为已上报")
 	}
 }
+
+func TestNativeThinkingDetection(t *testing.T) {
+	if !hasNativeThinking([]byte(`{"thinking":{"type":"adaptive","display":"updates"}}`)) {
+		t.Fatal("adaptive 应识别为原生思考")
+	}
+	if !hasNativeThinking([]byte(`{"output_config":{"effort":"max"}}`)) {
+		t.Fatal("output_config.effort 应识别为原生思考")
+	}
+	if hasNativeThinking([]byte(`{"messages":[]}`)) {
+		t.Fatal("空请求不应识别为原生思考")
+	}
+	cfg := &config.Config{}
+	if effortOverrideExplicit(cfg, "") {
+		t.Fatal("跟随请求不应算显式覆盖")
+	}
+	if !effortOverrideExplicit(cfg, "high") {
+		t.Fatal("模型后缀应算显式覆盖")
+	}
+	cfg.Reasoning = config.ReasoningConfig{Mode: "force", Effort: "max"}
+	if !effortOverrideExplicit(cfg, "") {
+		t.Fatal("force 模式应算显式覆盖")
+	}
+}

@@ -206,7 +206,7 @@ func applyUsageEventLocked(e usageEvent) (usageEvent, bool) {
 	// 旧账本（价目功能上线前写入）没有 cost 字段：读取/重建时按事件自己的
 	// 时间戳补算一次，这样历史用量也能显示「按官方价估算」，而不是只有新请求
 	// 才有费用。新事件在写入前已经算过，CostKnown=true，不会重复计算。
-	if !e.CostKnown {
+	if !e.CostKnown && e.In+e.Out > 0 {
 		if cost, ok := estimateCostYuan(e.Model, e.In, e.Out, e.CacheRead, e.CacheKnown, time.UnixMilli(e.At)); ok {
 			e.CostYuan = cost
 			e.CostKnown = true
