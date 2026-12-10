@@ -95,7 +95,9 @@ func (a *ledgerAgg) add(e usageEvent) {
 			}
 		}
 	}
-	if e.OK && !e.UsageKnown {
+	// 旧账本没有 usageKnown 字段：有 token 的按「已知」算，
+	// 只有成功且完全没 token 的才算未知。
+	if e.OK && !e.UsageKnown && e.In+e.Out == 0 {
 		a.UnknownUsage++
 	}
 	a.In += int64(e.In)
