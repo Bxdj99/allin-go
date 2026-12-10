@@ -5870,8 +5870,8 @@ function renderAuthStart(vendor, d, deadlineAt) {
   }
   if (d.hint) {
     if (d.mobileBlocked) {
-      // 该供应商在手机上根本走不通（如 ZCode 的 zcode:// 自定义协议），
-      // 用醒目告警块，别让人反复白试。
+      // 手机回调可能走不通（如 ZCode 的 zcode:// 自定义协议）；
+      // 仍可能有服务端轮询成功的情况，所以提示用「可能」而不是「一定失败」。
       html += '<div style="margin-top:8px;background:#3d1d1d;border:1px solid var(--err);' +
         'border-radius:8px;padding:10px;font-size:12px;line-height:1.6;color:#ffb3b3">' +
         esc(d.hint) + '</div>';
