@@ -1,4 +1,5 @@
 #!/system/bin/sh
+export GODEBUG=http2client=0
 # shellcheck shell=ash
 # All In（Go 版）模块启动脚本
 #
