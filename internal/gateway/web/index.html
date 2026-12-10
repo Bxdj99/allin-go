@@ -5158,6 +5158,9 @@ const DIAG_META = {
   network:  { name: '网络异常',     advice: '检查代理/DNS，或换个网络重试', must: true },
   toolpair: { name: '工具配对断裂', advice: '裁剪把 tool 调用切开了，可调高裁剪预算', must: true },
   signature:{ name: '签名校验失败', advice: 'thinking 签名不兼容，换模型或重新登录', must: true },
+  stream_incomplete: { name: '上游断流', advice: '上游在结束前断开；偶发可忽略，频繁出现看网络或换模型', must: true },
+  client_gone: { name: '客户端取消', advice: '客户端自己断开了请求，不算网关故障', must: false },
+  loop_guard: { name: '复读熔断', advice: '输出陷入重复，网关已主动中断以节省额度', must: false },
   other:    { name: '其他错误',     advice: '看下方日志明细定位', must: true },
 };
 

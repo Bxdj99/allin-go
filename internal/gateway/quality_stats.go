@@ -28,7 +28,9 @@ const (
 	errNetwork   = "network"   // 连接层失败
 	errToolPair  = "toolpair"  // 11148 工具配对
 	errSignature = "signature" // thinking 签名
-	errOther     = "other"
+	// errClientGone 是客户端主动取消（断开连接），不是网关或上游故障。
+	errClientGone = "client_gone"
+	errOther      = "other"
 )
 
 // QualityStats 是进程级的请求质量计数。全部原子操作，不阻塞请求路径。
@@ -141,8 +143,8 @@ func (q *QualityStats) Snapshot() QualitySnapshot {
 			continue
 		}
 		out.Errors[kind] = v
-		// 额度与限流不是故障，不计入真实错误
-		if kind != errQuota && kind != errRateLimit {
+		// 额度、限流与客户端主动取消都不是网关故障，不计入真实错误
+		if kind != errQuota && kind != errRateLimit && kind != errClientGone {
 			real += v
 		}
 	}

@@ -2191,7 +2191,7 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 		if clientGone {
 			// 客户端已断开：不能再写错误帧，但也不能把这次请求记成成功。
 			log.Printf("[STREAM-CLIENT-GONE] %s/%s 客户端提前断开，响应未完整送达", providerID, model)
-			quality.RecordError("client_gone")
+			quality.RecordError(errClientGone)
 		} else if truncated {
 			msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
 			if end == streamCopyIdle {
