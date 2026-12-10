@@ -30,6 +30,27 @@ type keyUsageRow struct {
 	LastAt     int64  `json:"lastAt"`
 }
 
+// keyUsageSnapshot 是落盘格式。2026-12-10 修：保存端一直写这个对象，
+// 读取端却按 []keyUsageRow 解码，失败后静默返回——每次重启都把 Key 用量归零。
+type keyUsageSnapshot struct {
+	SavedAt int64         `json:"savedAt"`
+	Rows    []keyUsageRow `json:"rows"`
+}
+
+// parseKeyUsageSnapshot 兼容对象格式与早期数组格式。
+func parseKeyUsageSnapshot(raw []byte) []keyUsageRow {
+	var snap keyUsageSnapshot
+	if json.Unmarshal(raw, &snap) == nil && snap.Rows != nil {
+		return snap.Rows
+	}
+	// 早期版本可能直接写过数组；对象解析失败时再试一次。
+	var rows []keyUsageRow
+	if json.Unmarshal(raw, &rows) == nil {
+		return rows
+	}
+	return nil
+}
+
 type keyUsageState struct {
 	mu         sync.Mutex
 	usedTokens int64
@@ -109,10 +130,7 @@ func (s *Server) loadKeyUsage() {
 	if err != nil {
 		return
 	}
-	var rows []keyUsageRow
-	if json.Unmarshal(raw, &rows) != nil {
-		return
-	}
+	rows := parseKeyUsageSnapshot(raw)
 	for _, r := range rows {
 		if r.ID == "" {
 			continue
@@ -153,10 +171,7 @@ func (s *Server) saveKeyUsage() {
 		})
 		st.mu.Unlock()
 	}
-	buf, err := json.Marshal(struct {
-		SavedAt int64         `json:"savedAt"`
-		Rows    []keyUsageRow `json:"rows"`
-	}{SavedAt: time.Now().Unix(), Rows: rows})
+	buf, err := json.Marshal(keyUsageSnapshot{SavedAt: time.Now().Unix(), Rows: rows})
 	if err != nil {
 		return
 	}

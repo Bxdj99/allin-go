@@ -70,6 +70,9 @@ func (s *Server) handleCountTokens(w http.ResponseWriter, r *http.Request) {
 		var v any
 		if len(m.Content) > 0 && json.Unmarshal(m.Content, &v) == nil {
 			total += estimateTokens(textOf(v))
+			// 工具结果的实际文本会随 role=tool 转发给上游；只跳过图片
+			// 等非文本块，不能整块忽略，否则读文件后的长结果完全不计数。
+			total += estimateTokens(toolResultText(v))
 		}
 	}
 	for _, t := range req.Tools {
@@ -125,6 +128,28 @@ func textOf(v any) string {
 			}
 		}
 		return ""
+	default:
+		return ""
+	}
+}
+
+// toolResultText 取 tool_result 里实际会转发的文本；图片块不计。
+func toolResultText(v any) string {
+	switch x := v.(type) {
+	case map[string]any:
+		if t, _ := x["type"].(string); t != "tool_result" {
+			return ""
+		}
+		return textOf(x["content"])
+	case []any:
+		var sb strings.Builder
+		for _, item := range x {
+			if s := toolResultText(item); s != "" {
+				sb.WriteString(s)
+				sb.WriteByte('\n')
+			}
+		}
+		return sb.String()
 	default:
 		return ""
 	}

@@ -50,6 +50,8 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, s.store.Snapshot().Redacted())
 	case http.MethodPost, http.MethodPut:
+		pricingCfgMu.Lock()
+		defer pricingCfgMu.Unlock()
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
 		if err != nil {
 			s.fail(w, http.StatusBadRequest, "读取失败: "+err.Error())
@@ -86,10 +88,17 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		// 供应商/账号的密钥同样要防"掩码写回"：面板拿到的是脱敏视图，
 		// 用户只改端口时会把整份视图原样回传，这里把掩码值还原成真实值。
 		mergeMaskedSecrets(cur, &incoming)
+		// 价目覆盖只由 /api/pricing/set 维护。旧设置页回传的整份配置通常
+		// 没有这个字段，不能因此把已经保存的价目清空。
+		if incoming.Server.PricingOverride == "" {
+			incoming.Server.PricingOverride = cur.Server.PricingOverride
+		}
 		if err := s.store.Save(&incoming); err != nil {
 			s.fail(w, http.StatusInternalServerError, "保存失败: "+err.Error())
 			return
 		}
+		// 配置落盘后同步发布价目，避免内存估价器和磁盘配置长期不一致。
+		setPricingOverride(incoming.Server.PricingOverride)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restartNeeded": incoming.Server.Port != cur.Server.Port})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET/POST"})

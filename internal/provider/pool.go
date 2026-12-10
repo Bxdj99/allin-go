@@ -1156,6 +1156,15 @@ type Stats struct {
 
 // pickLeastLoaded 取「已绑定会话数最少」的可用账号，用于 sticky 首次选号。
 // 完全跳过冷却中、被排除、余额不足的账号。
+// fasterAccount 只在两边都有足够速度样本时比较，避免拿一个样本的偶然值
+// 打破同负载平局。没有样本时保持原顺序。
+func fasterAccount(a, b *acctState) bool {
+	if a == nil || b == nil || a.speedN < 2 || b.speedN < 2 {
+		return false
+	}
+	return a.speed > 0 && b.speed > 0 && a.speed > b.speed
+}
+
 func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *config.Account {
 	if prov == nil {
 		return nil
@@ -1163,6 +1172,7 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 	p.mu.Lock()
 	now := time.Now()
 	var best *config.Account
+	var bestSt *acctState
 	bestLoad := -1
 	var fallback *config.Account
 	for _, a := range prov.Accounts {
@@ -1209,8 +1219,8 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		}
 
 		load := p.sessions.loadOf(a.ID)
-		if bestLoad < 0 || load < bestLoad {
-			best, bestLoad = a, load
+		if bestLoad < 0 || load < bestLoad || (load == bestLoad && fasterAccount(st, bestSt)) {
+			best, bestSt, bestLoad = a, st, load
 		}
 	}
 	// 严格模式：所有账号都低于保底值时，一个都不给。

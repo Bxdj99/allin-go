@@ -5558,16 +5558,24 @@ async function loadKeys() {
   }
 }
 
+// keyLimitDate 按浏览器本地时区显示到期日。回显和解析必须用同一时区，
+// 否则 UTC 以西的地区只改额度也会把到期日推后一天。
+function keyLimitDate(k) {
+  if (!k || !k.expiresAt) return '';
+  const ms = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
 // keyLimitString 把当前限额拼成一行，供「限额」按钮的输入框回显。
 function keyLimitString(k) {
   if (!k) return '';
   const parts = [];
   if (k.quotaTokens) parts.push('quota=' + k.quotaTokens);
   if (k.dailyQuota) parts.push('daily=' + k.dailyQuota);
-  if (k.expiresAt) {
-    const ms = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
-    parts.push('expire=' + new Date(ms).toISOString().slice(0, 10));
-  }
+  const exp = keyLimitDate(k);
+  if (exp) parts.push('expire=' + exp);
   if (k.ipAllowlist && k.ipAllowlist.length) parts.push('ips=' + k.ipAllowlist.join(','));
   if (k.models && k.models.length) parts.push('models=' + k.models.join(','));
   return parts.join('; ');
@@ -5583,14 +5591,23 @@ async function editKeyLimits(k) {
     '示例：quota=2000000; daily=200000; expire=2027-01-01; ips=127.0.0.1,192.168.1.0/24; models=workbuddy/glm-5.4',
     keyLimitString(k));
   if (raw === null) return;
+  // 未出现的字段保持原值，避免「只改额度」顺手清掉 IP/模型/到期。
   const body = {
     id: k.id,
-    quotaTokens: 0,
-    dailyQuota: 0,
-    expiresAt: 0,
-    ipAllowlist: [],
-    models: [],
+    quotaTokens: k.quotaTokens || 0,
+    dailyQuota: k.dailyQuota || 0,
+    expiresAt: k.expiresAt || 0,
+    ipAllowlist: (k.ipAllowlist || []).slice(),
+    models: (k.models || []).slice(),
   };
+  if (!raw.trim()) {
+    body.quotaTokens = 0;
+    body.dailyQuota = 0;
+    body.expiresAt = 0;
+    body.ipAllowlist = [];
+    body.models = [];
+  }
+  const origExpire = keyLimitDate(k);
   for (const part of raw.split(/[;\n]+/)) {
     const seg = part.trim();
     if (!seg) continue;
@@ -5602,6 +5619,8 @@ async function editKeyLimits(k) {
     else if (key === 'daily') body.dailyQuota = Math.max(0, parseInt(val, 10) || 0);
     else if (key === 'expire') {
       if (!val || val === '0') { body.expiresAt = 0; continue; }
+      // 日期没改时保留原始毫秒值，避免本地日末解析把非日末的到期时间改掉。
+      if (val === origExpire && k.expiresAt) { body.expiresAt = Number(k.expiresAt); continue; }
       let ms = 0;
       if (/^\d+$/.test(val)) {
         ms = Number(val) < 1e12 ? Number(val) * 1000 : Number(val);

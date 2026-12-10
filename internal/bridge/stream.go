@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 )
 
@@ -24,6 +25,13 @@ import (
 //   - 工具参数 → input_json_delta，分片原样透传，由客户端拼接；
 //   - message_delta 带累计 usage，input_tokens 要减去缓存命中/写入；
 //   - 出错时先发 error 事件，再正常收尾（error 在 message_stop 之前）。
+// pendingTool 是一个尚未输出的工具调用。
+type pendingTool struct {
+	id   string
+	name string
+	args []string
+}
+
 type AnthropicStream struct {
 	w        io.Writer
 	model    string
@@ -32,6 +40,7 @@ type AnthropicStream struct {
 
 	started   bool
 	ended     bool // 已见到 finish_reason：忽略后续内容帧
+	completed bool // 见过 finish_reason 或 [DONE]，协议层面正常结束
 	finalized bool
 	failed    bool
 
@@ -42,6 +51,13 @@ type AnthropicStream struct {
 	textSeen   bool
 	toolSeen   bool
 	thinkBuf   strings.Builder
+
+	// 并行工具调用：OpenAI 可能交错发送多个 tool_calls 的参数分片，
+	// Anthropic 的 content block 必须连续。先按上游 index 累积，等
+	// finish_reason/结束时再按 index 顺序整块输出，避免把参数串到别的工具。
+	pendingTools map[int]*pendingTool
+	pendingOrder []int
+	toolSeq      int
 
 	finishReason string
 
@@ -71,11 +87,13 @@ func NewAnthropicStream(w io.Writer, model string, thinking bool) *AnthropicStre
 // Failed 表示已经写过 error 事件或输出失败，调用方应停止读上游。
 func (t *AnthropicStream) Failed() bool { return t.failed }
 
-// Incomplete 表示上游在产出任何正文/工具调用之前就断了，而且没有给
-// finish_reason。典型场景是单次尝试超时：思考块收到一半，连接被取消。
-// 调用方应发 error 事件，而不是让客户端看到一条「只有思考」的正常消息。
+// Completed 表示上游发过 finish_reason 或 [DONE]，协议层面正常结束。
+func (t *AnthropicStream) Completed() bool { return t.completed }
+
+// Incomplete 表示流没有正常结束。已经有正文/工具不代表完整——
+// 客户端看到部分文字后连接断掉，同样需要报错，不能补一个正常的 end_turn。
 func (t *AnthropicStream) Incomplete() bool {
-	return !t.failed && !t.textSeen && !t.toolSeen && t.finishReason == ""
+	return !t.failed && !t.completed
 }
 
 // Fail 发一个 Anthropic error 事件。重复调用只发一次。
@@ -95,6 +113,10 @@ func (t *AnthropicStream) Feed(data string) {
 	if t.failed || t.finalized {
 		return
 	}
+	if strings.TrimSpace(data) == "[DONE]" {
+		t.completed = true
+		return
+	}
 	var obj struct {
 		Choices []struct {
 			Delta struct {
@@ -102,6 +124,7 @@ func (t *AnthropicStream) Feed(data string) {
 				Reasoning        *string `json:"reasoning"`
 				Content          *string `json:"content"`
 				ToolCalls        []struct {
+					Index    *int   `json:"index"`
 					ID       string `json:"id"`
 					Function struct {
 						Name      string `json:"name"`
@@ -114,6 +137,7 @@ func (t *AnthropicStream) Feed(data string) {
 				Reasoning        *string `json:"reasoning"`
 				Content          *string `json:"content"`
 				ToolCalls        []struct {
+					Index    *int   `json:"index"`
 					ID       string `json:"id"`
 					Function struct {
 						Name      string `json:"name"`
@@ -214,34 +238,24 @@ func (t *AnthropicStream) Feed(data string) {
 			t.closeBlock(t.textIndex)
 			t.textIndex = -1
 		}
-		if call.Function.Name != "" {
-			if t.toolIndex >= 0 {
-				t.closeBlock(t.toolIndex)
+		key := t.toolKey(call.Index, call.ID, call.Function.Name)
+		p := t.pendingTools[key]
+		if p == nil {
+			p = &pendingTool{}
+			t.pendingTools[key] = p
+			t.pendingOrder = append(t.pendingOrder, key)
+			if key >= t.toolSeq {
+				t.toolSeq = key + 1
 			}
-			t.toolIndex = t.nextIndex
-			t.nextIndex++
-			t.toolSeen = true
-			id := call.ID
-			if id == "" {
-				id = "toolu_" + randHex(12)
-			}
-			t.writeEvent("content_block_start", map[string]any{
-				"type":  "content_block_start",
-				"index": t.toolIndex,
-				"content_block": map[string]any{
-					"type":  "tool_use",
-					"id":    id,
-					"name":  call.Function.Name,
-					"input": map[string]any{},
-				},
-			})
 		}
-		if args := call.Function.Arguments; args != "" && t.toolIndex >= 0 {
-			t.writeEvent("content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": t.toolIndex,
-				"delta": map[string]any{"type": "input_json_delta", "partial_json": args},
-			})
+		if call.ID != "" && p.id == "" {
+			p.id = call.ID
+		}
+		if call.Function.Name != "" && p.name == "" {
+			p.name = call.Function.Name
+		}
+		if args := call.Function.Arguments; args != "" {
+			p.args = append(p.args, args)
 		}
 	}
 
@@ -250,17 +264,75 @@ func (t *AnthropicStream) Feed(data string) {
 		// 上游常在 finish 帧之后再来一帧「只有 usage」的数据，
 		// 提前收尾会丢掉最终 input_tokens（客户端整条流就看不到真实输入量）。
 		t.finishReason = ch.FinishReason
+		t.completed = true
 		t.ended = true
 		t.closeThink()
 		if t.textIndex >= 0 {
 			t.closeBlock(t.textIndex)
 			t.textIndex = -1
 		}
-		if t.toolIndex >= 0 {
-			t.closeBlock(t.toolIndex)
-			t.toolIndex = -1
-		}
+		t.flushPendingTools()
 	}
+}
+
+// toolKey 决定一个工具分片属于哪个调用。标准上游每帧都带 index；
+// 少数上游省略 index，只能按「只有一个待处理调用」或新出现 id/name 推断。
+func (t *AnthropicStream) toolKey(idx *int, id, name string) int {
+	if t.pendingTools == nil {
+		t.pendingTools = map[int]*pendingTool{}
+	}
+	if idx != nil {
+		return *idx
+	}
+	if id == "" && name == "" && len(t.pendingOrder) > 0 {
+		return t.pendingOrder[len(t.pendingOrder)-1]
+	}
+	return t.toolSeq
+}
+
+// flushPendingTools 按 index 顺序输出缓冲的工具调用块。
+func (t *AnthropicStream) flushPendingTools() {
+	if len(t.pendingTools) == 0 {
+		return
+	}
+	keys := make([]int, 0, len(t.pendingTools))
+	for k := range t.pendingTools {
+		keys = append(keys, k)
+	}
+	sort.Ints(keys)
+	for _, k := range keys {
+		p := t.pendingTools[k]
+		if p == nil || p.name == "" {
+			continue
+		}
+		idx := t.nextIndex
+		t.nextIndex++
+		t.toolSeen = true
+		id := p.id
+		if id == "" {
+			id = "toolu_" + randHex(12)
+		}
+		t.writeEvent("content_block_start", map[string]any{
+			"type":  "content_block_start",
+			"index": idx,
+			"content_block": map[string]any{
+				"type":  "tool_use",
+				"id":    id,
+				"name":  p.name,
+				"input": map[string]any{},
+			},
+		})
+		for _, args := range p.args {
+			t.writeEvent("content_block_delta", map[string]any{
+				"type":  "content_block_delta",
+				"index": idx,
+				"delta": map[string]any{"type": "input_json_delta", "partial_json": args},
+			})
+		}
+		t.closeBlock(idx)
+	}
+	t.pendingTools = nil
+	t.pendingOrder = nil
 }
 
 // Finish 收尾：补 message_start（如还没发）、关块、发 message_delta + message_stop。
@@ -278,9 +350,10 @@ func (t *AnthropicStream) Finish() {
 		t.closeBlock(t.textIndex)
 		t.textIndex = -1
 	}
-	if t.toolIndex >= 0 {
-		t.closeBlock(t.toolIndex)
-		t.toolIndex = -1
+	// 只有协议正常结束才输出缓冲的工具块；中断的流已经发过 error，
+	// 再补半个工具调用只会让客户端更难判断。
+	if t.completed {
+		t.flushPendingTools()
 	}
 
 	// max_tokens 被思考吃光：上游只回了 reasoning，没有正文，finish_reason=length。

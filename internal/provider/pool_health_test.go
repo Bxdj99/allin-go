@@ -22,6 +22,23 @@ func TestRiskPauseExcludesAccount(t *testing.T) {
 	}
 }
 
+// sticky 首次选号在负载平局时也要看速度；慢号排在配置前面时尤其明显。
+func TestStickyFirstPickTieUsesSpeed(t *testing.T) {
+	p := NewPool()
+	pr := prov(pid, acct("slow"), acct("fast"))
+	for i := 0; i < 2; i++ {
+		p.RecordSpeed(pid, "slow", 100, 5*time.Second) // 20 tok/s
+		p.RecordSpeed(pid, "fast", 100, time.Second)   // 100 tok/s
+	}
+	got := p.PickForSession(pr, nil, "new-session")
+	if got == nil {
+		t.Fatal("PickForSession 返回 nil")
+	}
+	if got.ID != "fast" {
+		t.Fatalf("同负载平局应选快号 fast，实际 %s", got.ID)
+	}
+}
+
 // 有速度样本后，快号应优先。
 func TestPickPrefersFasterAccount(t *testing.T) {
 	p := NewPool()

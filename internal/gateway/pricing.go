@@ -123,10 +123,26 @@ func pricingOverrideRaw() string {
 // 覆盖写了的字段（价目、别名、峰谷时段、节假日）用覆盖的，没写的继承内置，
 // 所以可以只贴一个模型的新价，不必复制整张表。
 func mergedPricing() pricingTable {
-	base := builtinPricing
+	// 内置表必须深拷贝后再合并。之前这里只复制了结构体，Models 等 map
+	// 仍与 builtinPricing 共享；面板写入同日覆盖或别名时会直接改到内置表，
+	// 清空覆盖后旧值还在，并发查价还可能触发 Go 的 map 并发读写 fatal。
+	base := clonePricingTable(builtinPricing)
 	if raw := strings.TrimSpace(pricingOverrideRaw()); raw != "" {
 		var over pricingTable
 		if err := json.Unmarshal([]byte(raw), &over); err == nil {
+			// 先把覆盖里的模型键按别名归一，再和内置表合并。
+			// 否则同日覆盖写了 deepseek-v4.1-flash，会与内置的
+			// deepseek-flash 并存；规范化时规范键又压过别名，覆盖看似保存了却不生效。
+			aliases := map[string]string{}
+			for k, v := range base.ModelAliases {
+				aliases[k] = v
+			}
+			for k, v := range over.ModelAliases {
+				aliases[k] = v
+			}
+			for i := range over.Versions {
+				normalizeVersionAliasKeys(&over.Versions[i], aliases)
+			}
 			// 先按 effective_from 对齐：同日期的覆盖版替换内置版，不同日期的追加。
 			byDay := map[string]*pricingVersion{}
 			order := []string{}
@@ -144,6 +160,7 @@ func mergedPricing() pricingTable {
 					continue
 				}
 				cp := ov
+				cp.Models = clonePricingModels(ov.Models)
 				byDay[ov.EffectiveFrom] = &cp
 				order = append(order, ov.EffectiveFrom)
 			}
@@ -151,20 +168,6 @@ func mergedPricing() pricingTable {
 			versions := make([]pricingVersion, 0, len(order))
 			for _, d := range order {
 				versions = append(versions, *byDay[d])
-			}
-			var inherited pricingVersion
-			for i := range versions {
-				v := &versions[i]
-				if len(v.PeakDays) == 0 {
-					v.PeakDays = inherited.PeakDays
-				}
-				if len(v.PeakWindows) == 0 {
-					v.PeakWindows = inherited.PeakWindows
-				}
-				if len(v.Holidays) == 0 {
-					v.Holidays = inherited.Holidays
-				}
-				inherited = *v
 			}
 			base.Versions = versions
 			if over.Currency != "" {
@@ -180,7 +183,154 @@ func mergedPricing() pricingTable {
 			}
 		}
 	}
+	// 新版本只写部分字段时，峰谷规则、节假日和未改价模型都要从上一版继承。
+	inheritPricingVersions(&base)
+	// 面板可能用别名（deepseek-v4.1-flash）作为模型键；查价会先归一到
+	// 规范键，所以保存时也要把键归一，否则价格表看得见、实际不生效。
+	normalizePricingAliasKeys(&base)
 	return base
+}
+
+// clonePricingTable 深拷贝价目表，确保后续合并不会写回 builtinPricing。
+func clonePricingTable(in pricingTable) pricingTable {
+	out := pricingTable{Currency: in.Currency, ModelAliases: map[string]string{}}
+	for k, v := range in.ModelAliases {
+		out.ModelAliases[k] = v
+	}
+	out.Versions = make([]pricingVersion, len(in.Versions))
+	for i, v := range in.Versions {
+		nv := v
+		nv.PeakDays = append([]int(nil), v.PeakDays...)
+		nv.PeakWindows = append([][2]int(nil), v.PeakWindows...)
+		nv.Holidays = map[string][]string{}
+		for y, days := range v.Holidays {
+			nv.Holidays[y] = append([]string(nil), days...)
+		}
+		nv.Models = clonePricingModels(v.Models)
+		out.Versions[i] = nv
+	}
+	return out
+}
+
+func clonePricingModels(in map[string]pricingEntry) map[string]pricingEntry {
+	out := make(map[string]pricingEntry, len(in))
+	for k, v := range in {
+		out[k] = pricingEntry{
+			Label:     v.Label,
+			CacheHit:  clonePriceBand(v.CacheHit),
+			CacheMiss: clonePriceBand(v.CacheMiss),
+			Output:    clonePriceBand(v.Output),
+		}
+	}
+	return out
+}
+
+func clonePriceBand(in priceByBand) priceByBand {
+	out := priceByBand{}
+	if in.Peak != nil {
+		v := *in.Peak
+		out.Peak = &v
+	}
+	if in.OffPeak != nil {
+		v := *in.OffPeak
+		out.OffPeak = &v
+	}
+	return out
+}
+
+// inheritPricingVersions 让每个版本继承上一版未声明的规则与模型价格。
+// 只改价格时不必复制整张表；只给某个模型调价也不会让其它模型变未计价。
+func inheritPricingVersions(t *pricingTable) {
+	var prev *pricingVersion
+	for i := range t.Versions {
+		v := &t.Versions[i]
+		if prev != nil {
+			if len(v.PeakDays) == 0 {
+				v.PeakDays = append([]int(nil), prev.PeakDays...)
+			}
+			if len(v.PeakWindows) == 0 {
+				v.PeakWindows = append([][2]int(nil), prev.PeakWindows...)
+			}
+			if len(v.Holidays) == 0 {
+				v.Holidays = map[string][]string{}
+				for y, days := range prev.Holidays {
+					v.Holidays[y] = append([]string(nil), days...)
+				}
+			}
+		}
+		models := map[string]pricingEntry{}
+		if prev != nil {
+			models = clonePricingModels(prev.Models)
+		}
+		for name, e := range v.Models {
+			models[name] = mergePricingEntry(models[name], e)
+		}
+		v.Models = models
+		prev = v
+	}
+}
+
+// mergePricingEntry 把 over 叠到 base 上，只覆盖真正写了的字段。
+func mergePricingEntry(base, over pricingEntry) pricingEntry {
+	if over.Label != "" {
+		base.Label = over.Label
+	}
+	base.CacheHit = mergeBand(base.CacheHit, over.CacheHit)
+	base.CacheMiss = mergeBand(base.CacheMiss, over.CacheMiss)
+	base.Output = mergeBand(base.Output, over.Output)
+	return base
+}
+
+// normalizeVersionAliasKeys 用一个现成的别名表折叠某版本的模型键。
+func normalizeVersionAliasKeys(v *pricingVersion, aliases map[string]string) {
+	if v == nil || len(v.Models) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(v.Models))
+	for name := range v.Models {
+		keys = append(keys, name)
+	}
+	for _, name := range keys {
+		canonical := aliases[name]
+		if canonical == "" || canonical == name {
+			continue
+		}
+		e := v.Models[name]
+		if existing, ok := v.Models[canonical]; ok {
+			v.Models[canonical] = mergePricingEntry(e, existing)
+		} else {
+			v.Models[canonical] = e
+		}
+		delete(v.Models, name)
+	}
+}
+
+// normalizePricingAliasKeys 把 models 里的别名键折叠到规范键。
+func normalizePricingAliasKeys(t *pricingTable) {
+	if len(t.ModelAliases) == 0 {
+		return
+	}
+	for i := range t.Versions {
+		v := &t.Versions[i]
+		keys := make([]string, 0, len(v.Models))
+		for name := range v.Models {
+			keys = append(keys, name)
+		}
+		for _, name := range keys {
+			canonical := t.ModelAliases[name]
+			if canonical == "" || canonical == name {
+				continue
+			}
+			e := v.Models[name]
+			if existing, ok := v.Models[canonical]; ok {
+				// 规范键已经写好时以规范键为准，别名只补缺字段。
+				v.Models[canonical] = mergePricingEntry(e, existing)
+			} else {
+				v.Models[canonical] = e
+			}
+			delete(v.Models, name)
+		}
+	}
 }
 
 // mergeVersion 把面板覆盖的版本叠到同日期的基础版本上。

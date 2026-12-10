@@ -512,7 +512,7 @@ func dsUsageOf(st *deepseekweb.StreamState) usageTokens {
 	if st == nil || st.Usage <= 0 {
 		return usageTokens{}
 	}
-	return usageTokens{Total: int(st.Usage), Out: int(st.Usage)}
+	return usageTokens{Total: int(st.Usage), Out: int(st.Usage), hasUsage: true}
 }
 
 // dsStatusOf 取上游 HTTP 状态码（没有就当 0，交给账号池按网络错误处理）。

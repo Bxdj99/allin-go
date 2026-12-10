@@ -247,14 +247,10 @@ func topModelName(byModel map[string]*ledgerAgg) string {
 // aggUnpriced 只统计「确实产生了 token 但没算钱」的请求；失败/无 token 的请求
 // 不算未计价，否则界面会把所有报错都算成「未收录价目」。
 func aggUnpriced(a *ledgerAgg) int64 {
-	if a == nil || a.In+a.Out == 0 {
+	if a == nil {
 		return 0
 	}
-	n := a.Requests - a.CostN
-	if n < 0 {
-		n = 0
-	}
-	return n
+	return a.Unpriced
 }
 
 func aggCost(a *ledgerAgg) any {

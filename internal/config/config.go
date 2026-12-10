@@ -89,10 +89,35 @@ type Server struct {
 	// （只在客户端传得更大时才下调，不会把小的改大）。
 	MaxOutputTokens *int `json:"maxOutputTokens,omitempty"`
 	// RequestBudgetMS 是整个请求的总时限（含换号重试），默认 15 分钟，最高 30 分钟。
-	RequestBudgetMS int64 `json:"requestBudgetMs,omitempty"`
+	RequestBudgetMS Millis `json:"requestBudgetMs,omitempty"`
 	// AttemptBudgetMS 是单次尝试的窗口，默认 5 分钟，最高 5 分钟。
 	// 首字节仍有 20 秒硬上限；这个窗口主要防「拿到响应头后彻底卡住」。
-	AttemptBudgetMS int64 `json:"attemptBudgetMs,omitempty"`
+	AttemptBudgetMS Millis `json:"attemptBudgetMs,omitempty"`
+}
+
+// Millis 是毫秒数；兼容旧配置里的十进制字符串（例如 "300000"）。
+// 直接声明成 int64 会让含字符串的老配置在启动解码时失败，进程起不来。
+type Millis int64
+
+func (m *Millis) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" || s == "" {
+		*m = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		*m = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("毫秒预算必须是整数或十进制字符串: %q", s)
+	}
+	*m = Millis(n)
+	return nil
 }
 
 // BudgetMap 把两个预算字段交给 gateway 的 RequestBudget/AttemptBudget。
@@ -100,10 +125,10 @@ type Server struct {
 func (s *Server) BudgetMap() map[string]any {
 	m := map[string]any{}
 	if s != nil && s.RequestBudgetMS > 0 {
-		m["requestBudgetMs"] = s.RequestBudgetMS
+		m["requestBudgetMs"] = int64(s.RequestBudgetMS)
 	}
 	if s != nil && s.AttemptBudgetMS > 0 {
-		m["attemptBudgetMs"] = s.AttemptBudgetMS
+		m["attemptBudgetMs"] = int64(s.AttemptBudgetMS)
 	}
 	return m
 }

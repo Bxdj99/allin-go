@@ -16,14 +16,15 @@ func TestAnthropicStreamIncompleteOnThinkingOnly(t *testing.T) {
 		t.Fatal("只有思考、没有 finish_reason 时应判为不完整")
 	}
 
+	// 出现正文不等于完整：上游还可能在中途断掉。
 	tr.Feed(`{"choices":[{"delta":{"content":"正文"}}]}`)
-	if tr.Incomplete() {
-		t.Fatal("已经出现正文后不应再判为不完整")
+	if tr.Completed() || !tr.Incomplete() {
+		t.Fatal("只有正文、没有 finish_reason 时仍应判为未完成")
 	}
 
 	tr.Feed(`{"choices":[{"delta":{},"finish_reason":"stop"}]}`)
-	if tr.Incomplete() {
-		t.Fatal("收到 finish_reason 后不应判为不完整")
+	if tr.Incomplete() || !tr.Completed() {
+		t.Fatal("收到 finish_reason 后应判为完整")
 	}
 }
 
@@ -49,5 +50,45 @@ func TestAnthropicStreamLengthWithOnlyThinkingInjectsNotice(t *testing.T) {
 	}
 	if gotText != ThinkingTruncationNotice {
 		t.Fatalf("应注入截断提示，实际 text_delta = %q", gotText)
+	}
+}
+
+// 两个工具并行时，参数分片必须各自归位，不能串到另一个工具块。
+func TestAnthropicStreamParallelToolCallsKeepOwnArgs(t *testing.T) {
+	var buf bytes.Buffer
+	tr := NewAnthropicStream(&buf, "m", false)
+	tr.Feed(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"one","arguments":"{\"x\":"}},{"index":1,"id":"b","function":{"name":"two","arguments":"{\"y\":"}}]}}]}`)
+	tr.Feed(`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"2}"}},{"index":0,"function":{"arguments":"1}"}}]}}]}`)
+	tr.Feed(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`)
+	tr.Finish()
+
+	evs := events(t, buf.String())
+	names := map[int]string{}
+	args := map[int]string{}
+	for _, e := range evs {
+		switch e["_event"] {
+		case "content_block_start":
+			idx := int(e["index"].(float64))
+			cb := e["content_block"].(map[string]any)
+			if cb["type"] == "tool_use" {
+				names[idx] = cb["name"].(string)
+			}
+		case "content_block_delta":
+			d := e["delta"].(map[string]any)
+			if d["type"] == "input_json_delta" {
+				idx := int(e["index"].(float64))
+				args[idx] += d["partial_json"].(string)
+			}
+		}
+	}
+	if len(names) != 2 {
+		t.Fatalf("应有两个工具块，实际 %#v", names)
+	}
+	got := map[string]string{}
+	for idx, name := range names {
+		got[name] = args[idx]
+	}
+	if got["one"] != `{"x":1}` || got["two"] != `{"y":2}` {
+		t.Fatalf("工具参数串块: %#v", got)
 	}
 }

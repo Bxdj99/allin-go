@@ -78,7 +78,7 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 			log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
 			quality.RecordError("toolpair")
 		}
-		uc.record(providerID, model, err == nil, insp.result())
+		uc.record(providerID, model, err == nil && !tr.Failed(), insp.result())
 		return
 	}
 
@@ -114,16 +114,18 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 	// 的正常消息；现在明确回 error，让客户端/用户知道是被中断而不是模型答完了。
 	incomplete := tr.Incomplete()
 	canceled := clientCtx != nil && errors.Is(clientCtx.Err(), context.Canceled)
+	okFinal := resp.StatusCode < 400 && !tr.Failed()
 	if incomplete && !canceled {
-		msg := "上游在生成正文前中断了连接（已收到思考，未收到回答）"
+		msg := "上游在生成回答时中断了连接（已收到的内容可能不完整）"
 		if clientCtx != nil && errors.Is(clientCtx.Err(), context.DeadlineExceeded) {
-			msg = "上游生成超时（单次尝试时限），未生成正文"
+			msg = "上游生成超时（单次尝试时限），回答可能不完整"
 		} else if readErr != nil && !errors.Is(readErr, io.EOF) {
 			msg += "：" + readErr.Error()
 		}
 		log.Printf("[STREAM-INCOMPLETE] %s/%s %s", providerID, model, msg)
 		tr.Fail(msg + "；请重试或降低思考档位")
 		quality.RecordError("stream_incomplete")
+		okFinal = false
 	}
 	tr.Finish()
 	if tap != nil {
@@ -133,7 +135,7 @@ func (s *Server) relayAnthropicStream(w http.ResponseWriter, resp *http.Response
 		log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
 		quality.RecordError("toolpair")
 	}
-	uc.record(providerID, model, resp.StatusCode < 400 && !(incomplete && !canceled), finalUsage)
+	uc.record(providerID, model, okFinal, finalUsage)
 }
 
 // openAICompletionFrame 把非流式的 OpenAI chat.completion 压成一帧伪 SSE
@@ -149,6 +151,7 @@ func openAICompletionFrame(raw []byte) ([]byte, string) {
 				ReasoningContent string `json:"reasoning_content"`
 				ToolCalls        []any  `json:"tool_calls"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
 		Usage any `json:"usage"`
 	}
@@ -176,11 +179,21 @@ func openAICompletionFrame(raw []byte) ([]byte, string) {
 	if len(m.ToolCalls) > 0 {
 		delta["tool_calls"] = m.ToolCalls
 	}
+	// 保留上游原始 finish_reason：length 要让翻译器给出截断提示，
+	// tool_calls 要映射成 stop_reason=tool_use。只有缺失时才按内容兜底。
+	finish := obj.Choices[0].FinishReason
+	if finish == "" {
+		if len(m.ToolCalls) > 0 {
+			finish = "tool_calls"
+		} else {
+			finish = "stop"
+		}
+	}
 	frame := map[string]any{
 		"choices": []any{map[string]any{
 			"index":         0,
 			"delta":         delta,
-			"finish_reason": "stop",
+			"finish_reason": finish,
 		}},
 	}
 	if obj.Usage != nil {

@@ -61,8 +61,11 @@ type ledgerAgg struct {
 	Credit     float64
 	CostYuan   float64
 	CostN      int64
-	LatencyMS  int64
-	LatencyN   int64
+	// Unpriced 是「确实产生了 token、但价目表没收录」的请求数。
+	// 按事件累计，避免用「总请求数 - 已计价数」把无 token 的失败也算进去。
+	Unpriced  int64
+	LatencyMS int64
+	LatencyN  int64
 }
 
 func (a *ledgerAgg) add(e usageEvent) {
@@ -89,6 +92,8 @@ func (a *ledgerAgg) add(e usageEvent) {
 	a.CostYuan += e.CostYuan
 	if e.CostKnown {
 		a.CostN++
+	} else if e.In+e.Out > 0 {
+		a.Unpriced++
 	}
 	if e.LatencyMS > 0 {
 		a.LatencyMS += e.LatencyMS
@@ -112,6 +117,7 @@ func (a *ledgerAgg) merge(b *ledgerAgg) {
 	a.Credit += b.Credit
 	a.CostYuan += b.CostYuan
 	a.CostN += b.CostN
+	a.Unpriced += b.Unpriced
 	a.LatencyMS += b.LatencyMS
 	a.LatencyN += b.LatencyN
 }
@@ -180,7 +186,11 @@ func aggFor(m map[string]*ledgerAgg, k string) *ledgerAgg {
 	return a
 }
 
-func applyUsageEventLocked(e usageEvent) {
+// applyUsageEventLocked 把事件计入内存聚合，并返回补算后的事件。
+// changed 表示费用字段被补算过，调用方应在写回账本时持久化新值——
+// 否则重启/重建时会按当时的价目重算，同一笔历史金额会来回变。
+func applyUsageEventLocked(e usageEvent) (usageEvent, bool) {
+	changed := false
 	if e.At == 0 {
 		e.At = usageMsNow()
 	}
@@ -200,6 +210,7 @@ func applyUsageEventLocked(e usageEvent) {
 		if cost, ok := estimateCostYuan(e.Model, e.In, e.Out, e.CacheRead, e.CacheKnown, time.UnixMilli(e.At)); ok {
 			e.CostYuan = cost
 			e.CostKnown = true
+			changed = true
 		}
 	}
 	d := ledgerDayForLocked(e.At)
@@ -222,6 +233,7 @@ func applyUsageEventLocked(e usageEvent) {
 	if cur := int(usageInflight.Load()); cur > d.PeakConcurrency {
 		d.PeakConcurrency = cur
 	}
+	return e, changed
 }
 
 func pushRecentEventLocked(e usageEvent) {
@@ -241,7 +253,7 @@ func recordUsageEvent(e usageEvent) {
 		e.Start = e.At
 	}
 	usageLedgerMu.Lock()
-	applyUsageEventLocked(e)
+	_, _ = applyUsageEventLocked(e)
 	pushRecentEventLocked(e)
 	if usageLedgerWriter != nil {
 		if b, err := json.Marshal(e); err == nil {
@@ -307,11 +319,16 @@ func (s *Server) loadUsageLedger() {
 			continue
 		}
 		kept++
-		applyUsageEventLocked(e)
-		pushRecentEventLocked(e)
-		spans[usageDayOfMs(e.At)] = append(spans[usageDayOfMs(e.At)], usageSpan{start: e.Start, end: e.At})
+		updated, changed := applyUsageEventLocked(e)
+		pushRecentEventLocked(updated)
+		spans[usageDayOfMs(updated.At)] = append(spans[usageDayOfMs(updated.At)], usageSpan{start: updated.Start, end: updated.At})
 		if terr == nil {
-			_, _ = tmp.Write(append(append([]byte{}, line...), '\n'))
+			if changed {
+				b, _ := json.Marshal(updated)
+				_, _ = tmp.Write(append(b, '\n'))
+			} else {
+				_, _ = tmp.Write(append(append([]byte{}, line...), '\n'))
+			}
 		}
 	}
 	_ = f.Close()
@@ -416,16 +433,36 @@ func (s *Server) rebuildUsageLedger() (events int, days int) {
 	if path == "" {
 		path = s.usageLedgerStorePath()
 	}
-	usageLedgerMu.Lock()
-	usageLedgerDays = map[string]*ledgerDay{}
-	usageRecentNext, usageRecentCount = 0, 0
-	usageLedgerMu.Unlock()
-
+	// 先打开源文件和临时文件，再清空内存。打不开时保留旧聚合，
+	// 不要出现「接口报成功、面板却空了」。
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0
 	}
 	defer f.Close()
+	tmpPath := path + ".tmp"
+	tmp, terr := os.Create(tmpPath)
+	if terr != nil {
+		return 0, 0
+	}
+	defer tmp.Close()
+
+	usageLedgerMu.Lock()
+	defer usageLedgerMu.Unlock()
+	// 整个重放期间持锁：新事件会排在后面，写回后继续追加到新文件，
+	// 不会出现「重放扫描不到、清空后也没了」的窗口。
+	if usageLedgerWriter != nil {
+		_ = usageLedgerWriter.Flush()
+	}
+	if usageLedgerFile != nil {
+		_ = usageLedgerFile.Close()
+		usageLedgerFile = nil
+		usageLedgerWriter = nil
+	}
+	usageLedgerPath = path
+	usageLedgerDays = map[string]*ledgerDay{}
+	usageRecentNext, usageRecentCount = 0, 0
+
 	spans := map[string][]usageSpan{}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8<<20)
@@ -438,25 +475,33 @@ func (s *Server) rebuildUsageLedger() (events int, days int) {
 		if json.Unmarshal([]byte(line), &e) != nil {
 			continue
 		}
-		usageLedgerMu.Lock()
-		applyUsageEventLocked(e)
-		pushRecentEventLocked(e)
-		usageLedgerMu.Unlock()
-		spans[usageDayOfMs(e.At)] = append(spans[usageDayOfMs(e.At)], usageSpan{start: e.Start, end: e.At})
+		updated, changed := applyUsageEventLocked(e)
+		pushRecentEventLocked(updated)
+		spans[usageDayOfMs(updated.At)] = append(spans[usageDayOfMs(updated.At)], usageSpan{start: updated.Start, end: updated.At})
 		events++
+		// 补算过的历史费用写回文件，避免下次重建又按新价目改一遍。
+		if changed {
+			b, _ := json.Marshal(updated)
+			_, _ = tmp.Write(append(b, '\n'))
+		} else {
+			_, _ = tmp.WriteString(line + "\n")
+		}
 	}
+	_ = tmp.Close()
+	if events == 0 {
+		_ = os.Remove(tmpPath)
+	} else if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
+	s.openUsageLedgerLocked()
 	for day, list := range spans {
-		usageLedgerMu.Lock()
 		if d := usageLedgerDays[day]; d != nil {
 			if peak := maxSpanOverlap(list); peak > d.PeakConcurrency {
 				d.PeakConcurrency = peak
 			}
 		}
-		usageLedgerMu.Unlock()
 	}
-	usageLedgerMu.Lock()
 	days = len(usageLedgerDays)
-	usageLedgerMu.Unlock()
 	return events, days
 }
 
