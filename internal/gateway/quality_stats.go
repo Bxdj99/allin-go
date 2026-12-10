@@ -160,7 +160,10 @@ func (q *QualityStats) Snapshot() QualitySnapshot {
 	return out
 }
 
-// ResetQuality 清零质量统计。
+// Reset 清零质量统计。
+//
+// 必须标脏：否则只改了内存，磁盘上仍是旧快照，重启后
+// loadQuality 会把清零前的数字原样读回来（「清了又回来」）。
 func (q *QualityStats) Reset() {
 	q.errMu.Lock()
 	q.errCnts = map[string]*atomic.Int64{}
@@ -171,6 +174,7 @@ func (q *QualityStats) Reset() {
 	q.Attempts.Store(0)
 	q.Requests.Store(0)
 	q.AccountSwitches.Store(0)
+	markQualityDirty()
 }
 
 // classifyUpstreamError 把一个上游失败归类。
