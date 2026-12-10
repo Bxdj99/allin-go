@@ -468,6 +468,21 @@
   .um-bar:hover { opacity:1; }
   .um-bar.alt { background:var(--ok); }
   .um-xaxis { display:flex; justify-content:space-between; gap:8px; margin-top:5px; font-size:10px; color:var(--dim); }
+  /* 趋势图：对齐 WorkBuddy Manager 的 ComposedChart（Token 柱 + 成功/积分/失败线） */
+  .um-trend { position:relative; height:260px; margin-top:4px; }
+  .um-trend svg { width:100%; height:100%; display:block; overflow:visible; }
+  .um-trend .um-tip {
+    position:absolute; z-index:5; pointer-events:none; min-width:150px;
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:8px 10px; font-size:12px; line-height:1.65; box-shadow:0 8px 24px rgba(0,0,0,.18);
+    opacity:0; transform:translateY(4px); transition:opacity .12s;
+  }
+  .um-trend .um-tip.on { opacity:1; transform:none; }
+  .um-tip .um-tip-t { color:var(--dim); font-size:11px; margin-bottom:2px; }
+  .um-tip .um-tip-r { display:flex; justify-content:space-between; gap:14px; }
+  .um-tip .um-tip-r b { font-variant-numeric:tabular-nums; }
+  .um-sharebar { height:4px; border-radius:999px; background:var(--line); margin-top:4px; overflow:hidden; }
+  .um-sharebar i { display:block; height:100%; border-radius:999px; background:var(--accent); }
   .um-empty { height:92px; display:grid; place-items:center; color:var(--dim); font-size:11px; border-bottom:1px dashed var(--line); }
   .um-legend { display:flex; gap:12px; font-size:10px; color:var(--dim); margin-top:6px; flex-wrap:wrap; }
   .um-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:4px; vertical-align:1px; }
@@ -6980,6 +6995,131 @@ function umBars(values, opts) {
   }).join('') + '</div>' +
     (opts.axis ? '<div class="um-xaxis"><span>' + esc(opts.axis[0]) + '</span><span>' + esc(opts.axis[1]) + '</span></div>' : '');
 }
+// umNiceMax 把坐标轴上界取成 1/2/5×10^n，和 Recharts 的默认刻度观感一致。
+function umNiceMax(v) {
+  v = Number(v) || 0;
+  if (v <= 1) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const n = v / p;
+  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  return step * p;
+}
+
+// umTrendChart 画 WorkBuddy Manager 风格的组合图：
+// Token 柱（左轴）+ 成功/失败线（右轴）+ 积分线（独立缩放，隐藏轴）。
+function umTrendChart(points, opts) {
+  opts = opts || {};
+  if (!points || !points.length) return '<div class="um-empty">暂无数据</div>';
+  const W = Math.max(300, Number(opts.width) || 720), H = 260;
+  const L = 46, R = 46, T = 10, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const n = points.length;
+  const slot = pw / n;
+  const area = opts.shape === 'area';
+  const maxTok = umNiceMax(Math.max.apply(null, points.map(function (p) { return Number(p.tokens) || 0; })));
+  const maxCnt = umNiceMax(Math.max.apply(null, points.map(function (p) { return Math.max(Number(p.success) || 0, Number(p.failed) || 0); })));
+  const maxCr = Math.max.apply(null, points.map(function (p) { return Number(p.credit) || 0; })) || 1;
+  function x(i) { return L + slot * i + slot / 2; }
+  function yTok(v) { return T + ph - (Number(v) || 0) / maxTok * ph; }
+  function yCnt(v) { return T + ph - (Number(v) || 0) / maxCnt * ph; }
+  function yCr(v) { return T + ph - (Number(v) || 0) / maxCr * ph; }
+
+  const out = ['<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Token 消耗趋势">'];
+  for (let g = 0; g <= 4; g++) {
+    const gy = T + ph * g / 4;
+    out.push('<line x1="' + L + '" y1="' + gy.toFixed(1) + '" x2="' + (L + pw) + '" y2="' + gy.toFixed(1) +
+      '" stroke="var(--line)" stroke-dasharray="3 3"/>');
+    out.push('<text x="' + (L - 6) + '" y="' + (gy + 3.5).toFixed(1) +
+      '" text-anchor="end" font-size="10" fill="var(--dim)">' + esc(umTok(maxTok * (4 - g) / 4)) + '</text>');
+    out.push('<text x="' + (L + pw + 6) + '" y="' + (gy + 3.5).toFixed(1) +
+      '" text-anchor="start" font-size="10" fill="var(--dim)">' + esc(umNum(Math.round(maxCnt * (4 - g) / 4))) + '</text>');
+  }
+  if (area) {
+    let d = 'M ' + x(0).toFixed(1) + ' ' + (T + ph);
+    points.forEach(function (p, i) { d += ' L ' + x(i).toFixed(1) + ' ' + yTok(p.tokens).toFixed(1); });
+    d += ' L ' + x(n - 1).toFixed(1) + ' ' + (T + ph) + ' Z';
+    out.push('<path d="' + d + '" fill="var(--accent)" opacity="0.16"/>');
+    let lp = '';
+    points.forEach(function (p, i) { lp += (i ? ' L ' : 'M ') + x(i).toFixed(1) + ' ' + yTok(p.tokens).toFixed(1); });
+    out.push('<path d="' + lp + '" fill="none" stroke="var(--accent)" stroke-width="2"/>');
+  } else {
+    const bw = Math.max(2, Math.min(48, slot * 0.55));
+    points.forEach(function (p, i) {
+      const v = Number(p.tokens) || 0;
+      if (v <= 0) return;
+      const h = ph * v / maxTok;
+      out.push('<rect x="' + (x(i) - bw / 2).toFixed(1) + '" y="' + (T + ph - h).toFixed(1) +
+        '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="3" fill="' +
+        (p.isNow ? 'var(--ok)' : 'var(--accent)') + '" opacity="0.9"/>');
+    });
+  }
+  function line(key, color) {
+    let d = '';
+    points.forEach(function (p, i) {
+      const y = key === 'credit' ? yCr(p.credit) : yCnt(p[key]);
+      d += (i ? ' L ' : 'M ') + x(i).toFixed(1) + ' ' + y.toFixed(1);
+    });
+    return '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+  }
+  out.push(line('success', 'var(--ok)'));
+  out.push(line('failed', 'var(--err)'));
+  out.push(line('credit', '#a855f7'));
+  const every = Math.max(1, Number(opts.tickEvery) || 1);
+  points.forEach(function (p, i) {
+    if (i % every !== 0 && i !== n - 1) return;
+    out.push('<text x="' + x(i).toFixed(1) + '" y="' + (H - 8) +
+      '" text-anchor="middle" font-size="10" fill="var(--dim)">' + esc(p.label) + '</text>');
+  });
+  points.forEach(function (p, i) {
+    out.push('<rect class="um-hit" data-i="' + i + '" x="' + (L + slot * i).toFixed(1) + '" y="' + T +
+      '" width="' + slot.toFixed(1) + '" height="' + ph + '" fill="transparent" style="pointer-events:all"/>');
+  });
+  out.push('</svg><div class="um-tip" id="umTrendTip"></div>');
+  return out.join('');
+}
+
+// umBindTrend 给趋势图挂悬浮/触摸提示。
+function umBindTrend(points) {
+  const wrap = el('umTrendWrap');
+  if (!wrap) return;
+  const tip = el('umTrendTip');
+  if (!tip) return;
+  function show(i, cx, cy) {
+    const p = points[i];
+    if (!p) return;
+    tip.innerHTML = '<div class="um-tip-t">' + esc(p.full || p.label) + '</div>' +
+      '<div class="um-tip-r"><span style="color:var(--accent)">Token</span><b>' + esc(umTok(p.tokens)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:var(--ok)">成功请求</span><b>' + esc(umNum(p.success)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:#a855f7">积分消耗</span><b>' + esc(umCredit(p.credit)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:var(--err)">失败请求</span><b>' + esc(umNum(p.failed)) + '</b></div>';
+    const box = wrap.getBoundingClientRect();
+    const tw = tip.offsetWidth || 160;
+    let left = cx + 12;
+    if (left + tw > box.width - 4) left = cx - tw - 12;
+    tip.style.left = Math.max(4, left) + 'px';
+    tip.style.top = Math.max(4, cy - 24) + 'px';
+    tip.classList.add('on');
+  }
+  wrap.querySelectorAll('.um-hit').forEach(function (r) {
+    const i = Number(r.getAttribute('data-i'));
+    function ev(e) {
+      const box = wrap.getBoundingClientRect();
+      const pt = (e.touches && e.touches[0]) || e;
+      show(i, pt.clientX - box.left, pt.clientY - box.top);
+    }
+    r.addEventListener('mouseenter', ev);
+    r.addEventListener('mousemove', ev);
+    r.addEventListener('touchstart', ev, { passive: true });
+  });
+  wrap.addEventListener('mouseleave', function () { tip.classList.remove('on'); });
+}
+
+// umDayKey 返回本地时区的 YYYY-MM-DD。
+function umDayKey(d) {
+  const p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
 function umTable(title, rows, cols) {
   let html = '<div class="um-subcard"><div class="um-subhead">' + esc(title) + '</div>';
   if (!rows || !rows.length) return html + '<div class="um-empty" style="height:64px">暂无数据</div></div>';
@@ -7032,44 +7172,77 @@ function umRender(data) {
     (s.today_unpriced > 0 ? ' 今日另有 ' + umNum(s.today_unpriced) + ' 次未收录价目，未计入费用。' : '') +
     '</div>';
 
-  const daily = data.daily || [];
-  const reqVals = daily.map(function (x) { return x.requests; });
-  const tokVals = daily.map(function (x) { return x.tokens; });
-  const dayAxis = daily.length ? [daily[0].day, daily[daily.length - 1].day] : ['', ''];
+  // 趋势图：对齐 WorkBuddy Manager 的 ComposedChart。
+  // 今日 → 24 小时桶；多日 → 按天；>30 天用面积图。
   const hourly = data.hourly || [];
-  const credits = data.credits || [];
-  const creditVals = credits.map(function (x) { return x.credit; });
-  el('umCharts').innerHTML = '<div class="um-subcard"><div class="um-subhead">每日请求' +
-    '<span class="dim">按天</span></div>' +
-    umBars(reqVals, { axis: dayAxis, tip: function (i) { return daily[i].day; } }) +
-    '<div class="um-legend"><span><i class="um-dot" style="background:var(--accent)"></i>请求数</span>' +
-    '<span>共 ' + umNum(s.week_requests) + ' 次（本周）</span></div></div>' +
-    '<div class="um-subcard" style="margin-top:12px"><div class="um-subhead">每日 Token' +
-    '<span class="dim">输入 + 输出</span></div>' +
-    umBars(tokVals, { alt: true, axis: dayAxis, fmt: umTok, tip: function (i) { return daily[i].day; } }) +
-    '<div class="um-legend"><span><i class="um-dot" style="background:var(--ok)"></i>Token</span>' +
-    '<span>共 ' + umTok(s.week_tokens) + '（本周）</span></div></div>' +
-    '<div class="um-subcard" style="margin-top:12px"><div class="um-subhead">按小时分布' +
-    '<span class="dim">0–23 点</span></div>' +
-    umBars(hourly.map(function (x) { return x.requests; }), { alt: true, axis: ['00:00', '23:00'], tip: function (i) { return i + ':00'; } }) +
-    '<div class="um-legend"><span><i class="um-dot" style="background:var(--ok)"></i>请求数</span></div></div>' +
-    '<div class="um-subcard" style="margin-top:12px"><div class="um-subhead">积分趋势' +
-    '<span class="dim">按天</span></div>' +
-    umBars(creditVals, { axis: dayAxis, fmt: umCredit, tip: function (i) { return credits[i].day; } }) +
-    '<div class="um-legend"><span><i class="um-dot" style="background:var(--accent)"></i>积分</span>' +
-    '<span>累计 ' + umCredit(s.total_credit) + '</span></div></div>' +
-    '<div class="um-subcard" style="margin-top:12px"><div class="um-subhead">费用趋势' +
-    '<span class="dim">按天 · 元（官方价估算）</span></div>' +
-    umBars(daily.map(function (x) { return x.cost; }), { alt: true, axis: dayAxis, fmt: umYuan, tip: function (i) { return daily[i].day; } }) +
-    '<div class="um-legend"><span><i class="um-dot" style="background:var(--warn)"></i>估算费用</span>' +
-    '<span>累计 ' + umYuan(s.total_cost) + ' 元</span></div></div>';
+  const daily = data.daily || [];
+  const isHourly = _umDays <= 1;
+  const points = [];
+  let tickEvery = 1;
+  let shape = 'bar';
+  if (isHourly) {
+    const nowH = new Date().getHours();
+    const todayKey = umDayKey(new Date());
+    for (let h = 0; h < 24; h++) {
+      const row = hourly[h] || {};
+      const hh = (h < 10 ? '0' : '') + h;
+      points.push({
+        label: hh + ':00',
+        full: todayKey + ' ' + hh + ':00',
+        tokens: Number(row.tokens) || 0,
+        success: Math.max(0, (Number(row.requests) || 0) - (Number(row.failed) || 0)),
+        failed: Number(row.failed) || 0,
+        credit: Number(row.credit) || 0,
+        isNow: h === nowH,
+      });
+    }
+    tickEvery = 3;
+  } else {
+    const byDay = {};
+    daily.forEach(function (x) { byDay[x.day] = x; });
+    const today = new Date();
+    for (let i = _umDays - 1; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+      const key = umDayKey(d);
+      const row = byDay[key] || {};
+      points.push({
+        label: key.slice(5),
+        full: key,
+        tokens: Number(row.tokens) || 0,
+        success: Number(row.success) || 0,
+        failed: Number(row.failed) || 0,
+        credit: Number(row.credit) || 0,
+        isNow: i === 0,
+      });
+    }
+    tickEvery = _umDays <= 7 ? 1 : _umDays <= 30 ? 5 : 15;
+    shape = _umDays > 30 ? 'area' : 'bar';
+  }
+  const trendW = Math.max(320, (el('umCharts').clientWidth || 360) - 30);
+  el('umCharts').innerHTML = '<div class="um-subcard"><div class="um-subhead">Token 消耗趋势' +
+    '<span class="dim">' + (isHourly ? '按小时（当日汇总）' : '按天') + '</span></div>' +
+    '<div class="um-trend" id="umTrendWrap">' +
+    umTrendChart(points, { width: trendW, shape: shape, tickEvery: tickEvery }) + '</div>' +
+    '<div class="um-legend">' +
+    '<span><i class="um-dot" style="background:var(--accent)"></i>Token</span>' +
+    '<span><i class="um-dot" style="background:var(--ok)"></i>成功请求</span>' +
+    '<span><i class="um-dot" style="background:#a855f7"></i>积分消耗</span>' +
+    '<span><i class="um-dot" style="background:var(--err)"></i>失败请求</span>' +
+    '</div></div>';
+  umBindTrend(points);
   if (el('umPricingLink')) el('umPricingLink').addEventListener('click', function (e) { e.preventDefault(); showPricing(); });
 
-  el('umByModel').innerHTML = umTable('按模型', data.by_model, [
-    { key: 'name', label: '模型' },
+  // 按模型：像 Manager 一样在名称下画占比条（按 token 份额）。
+  const modelRows = (data.by_model || []).slice();
+  const maxModelTok = Math.max.apply(null, modelRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  modelRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxModelTok * 100); });
+  el('umByModel').innerHTML = umTable('按模型', modelRows, [
+    { key: 'name', label: '名称', html: true, fmt: function (r) {
+      return '<i class="um-dot" style="background:var(--accent);margin-right:6px"></i>' + esc(r.name || '—') +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%"></i></div>';
+    } },
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
-    { key: 'prompt_tokens', label: '输入', num: true, fmt: function (r) { return umTok(r.prompt_tokens); } },
-    { key: 'completion_tokens', label: '输出', num: true, fmt: function (r) { return umTok(r.completion_tokens); } },
+    { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
     { key: 'cache_hit_rate', label: '缓存命中', num: true, fmt: function (r) { return umPct(r.cache_hit_rate); } },
     { key: 'tokens_per_sec', label: '速度', num: true, fmt: function (r) { return r.tokens_per_sec == null ? '—' : Number(r.tokens_per_sec).toFixed(1) + ' tok/s'; } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
@@ -7185,6 +7358,13 @@ async function umAction(path, label) {
 }
 
 on('umRefresh', 'click', loadUsageManager);
+// 旋转/改窗口宽度后按新宽度重画趋势图（SVG viewBox 是渲染时算的）。
+let _umResizeTimer = 0;
+window.addEventListener('resize', function () {
+  if (S.tab !== 'usage') return;
+  clearTimeout(_umResizeTimer);
+  _umResizeTimer = setTimeout(loadUsageManager, 250);
+});
 on('umRange', 'change', function () {
   _umDays = Number(el('umRange').value) || 7;
   loadUsageManager();
