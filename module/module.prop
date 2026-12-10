@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.166.6-go
-versionCode=219818
+version=v1.166.7-go
+versionCode=219819
 author=M0SS
-description=**v1.166.6 用量页继续对齐 Manager**：支持自定义起止日期（含当日、上限 90 天），趋势图/按模型/密钥/账号随范围联动；费用卡补「未计价次数」；按账号与账号×模型表补占比条；上游账号状态标注口径差异。
+description=**v1.166.7 修复历史压缩摘要被模型复读**：压缩摘要改为写入 tool 结果（保留 tool_calls 与 WorkBuddy 签名），不再以 assistant 文本插入历史，避免模型把摘要当成自己上一句而提前结束回合。
