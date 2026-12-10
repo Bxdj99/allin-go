@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.166.5-go
-versionCode=219817
+version=v1.166.6-go
+versionCode=219818
 author=M0SS
-description=**v1.166.5 用量页对齐 Manager**：Token 消耗趋势改为四序列组合图（Token 柱 + 成功/积分/失败线、双轴、悬浮提示），今日按小时、多日按天；按模型表补占比条。原 v1.166.4 统计与取消口径修复。
+description=**v1.166.6 用量页继续对齐 Manager**：支持自定义起止日期（含当日、上限 90 天），趋势图/按模型/密钥/账号随范围联动；费用卡补「未计价次数」；按账号与账号×模型表补占比条；上游账号状态标注口径差异。

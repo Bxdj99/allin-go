@@ -20,13 +20,41 @@ import (
 // （界面显示“不限”）。
 
 func (s *Server) handleUsageManager(w http.ResponseWriter, r *http.Request) {
-	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	q := r.URL.Query()
+	days, _ := strconv.Atoi(q.Get("days"))
 	if days <= 0 {
 		days = 7
 	}
-	report := s.buildUsageManagerReport(days)
+	// 自定义日期范围（两端都含）。格式非法时退回 days 口径。
+	start := strings.TrimSpace(q.Get("start"))
+	end := strings.TrimSpace(q.Get("end"))
+	if s, e, ok := normalizeDayRange(start, end); ok {
+		start, end = s, e
+	} else {
+		start, end = "", ""
+	}
+	report := s.buildUsageManagerReportRange(days, start, end)
 	report["ok"] = true
 	writeJSON(w, http.StatusOK, report)
+}
+
+// normalizeDayRange 校验并规范化自定义日期范围，跨度上限为账本保留天数。
+func normalizeDayRange(start, end string) (string, string, bool) {
+	if start == "" || end == "" {
+		return "", "", false
+	}
+	s, err1 := time.ParseInLocation("2006-01-02", start, time.Local)
+	e, err2 := time.ParseInLocation("2006-01-02", end, time.Local)
+	if err1 != nil || err2 != nil {
+		return "", "", false
+	}
+	if s.After(e) {
+		s, e = e, s
+	}
+	if span := int(e.Sub(s).Hours()/24) + 1; span > usageLedgerRetentionDays {
+		s = e.AddDate(0, 0, -(usageLedgerRetentionDays - 1))
+	}
+	return s.Format("2006-01-02"), e.Format("2006-01-02"), true
 }
 
 func (s *Server) handleUsageRepair(w http.ResponseWriter, r *http.Request) {
@@ -81,13 +109,31 @@ func (s *Server) handleUsageRebuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) buildUsageManagerReport(days int) map[string]any {
+	return s.buildUsageManagerReportRange(days, "", "")
+}
+
+func (s *Server) buildUsageManagerReportRange(days int, start, end string) map[string]any {
 	if days < 1 {
 		days = 1
 	}
 	if days > usageLedgerRetentionDays {
 		days = usageLedgerRetentionDays
 	}
-	snaps := usageDaySnapshots(days)
+	from := time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	to := time.Now().Format("2006-01-02")
+	custom := start != "" && end != ""
+	var snaps []ledgerDaySnapshot
+	if custom {
+		from, to = start, end
+		if s, err1 := time.ParseInLocation("2006-01-02", start, time.Local); err1 == nil {
+			if e, err2 := time.ParseInLocation("2006-01-02", end, time.Local); err2 == nil {
+				days = int(e.Sub(s).Hours()/24) + 1
+			}
+		}
+		snaps = usageDaySnapshotsBetween(from, to)
+	} else {
+		snaps = usageDaySnapshots(days)
+	}
 	allSnaps := usageDaySnapshots(usageLedgerRetentionDays)
 	today := time.Now().Format("2006-01-02")
 
@@ -162,9 +208,10 @@ func (s *Server) buildUsageManagerReport(days int) map[string]any {
 
 	report := map[string]any{
 		"range": map[string]any{
-			"days": days,
-			"from": time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02"),
-			"to":   today,
+			"days":   days,
+			"from":   from,
+			"to":     to,
+			"custom": custom,
 		},
 		"summary": map[string]any{
 			"today_requests":          todayAgg.Requests,

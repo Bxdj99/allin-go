@@ -707,13 +707,24 @@ func usageDaySnapshots(days int) []ledgerDaySnapshot {
 		days = usageLedgerRetentionDays
 	}
 	from := time.Now().AddDate(0, 0, -(days - 1)).Format("2006-01-02")
+	return usageDaySnapshotsBetween(from, "")
+}
+
+// usageDaySnapshotsBetween 返回 [from, to] 闭区间内的快照；to 为空表示不设上限。
+//
+// 供自定义日期范围使用：账本只保留 90 天，范围外的日期自然没有数据。
+func usageDaySnapshotsBetween(from, to string) []ledgerDaySnapshot {
 	usageLedgerMu.Lock()
 	defer usageLedgerMu.Unlock()
 	keys := make([]string, 0, len(usageLedgerDays))
 	for day := range usageLedgerDays {
-		if day >= from {
-			keys = append(keys, day)
+		if day < from {
+			continue
 		}
+		if to != "" && day > to {
+			continue
+		}
+		keys = append(keys, day)
 	}
 	sort.Strings(keys)
 	out := make([]ledgerDaySnapshot, 0, len(keys))

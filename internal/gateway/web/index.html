@@ -460,7 +460,7 @@
   .um-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
   .um-title { font-size:19px; font-weight:650; letter-spacing:-.015em; }
   .um-desc { font-size:11px; margin-top:4px; }
-  .um-subcard { background:var(--inner); border-radius:18px; padding:14px; }
+  .um-subcard { background:var(--inner); border-radius:20px; padding:16px; }
   .um-subhead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:9px; font-size:12px; font-weight:600; }
   .um-subhead .dim { font-weight:400; }
   .um-bars { display:flex; align-items:flex-end; gap:3px; height:92px; padding-top:6px; border-bottom:1px solid var(--line); }
@@ -1105,7 +1105,14 @@
           <option value="7">最近 7 天</option>
           <option value="30">最近 30 天</option>
           <option value="90">最近 90 天</option>
+          <option value="custom">自定义</option>
         </select>
+        <span id="umCustomWrap" style="display:none;align-items:center;gap:6px">
+          <input type="date" id="umStart" style="width:auto" aria-label="开始日期">
+          <span class="dim">至</span>
+          <input type="date" id="umEnd" style="width:auto" aria-label="结束日期">
+          <button class="btn" id="umApplyRange">应用</button>
+        </span>
         <button class="btn" id="umRefresh">刷新</button>
         <button class="btn" id="umRepair">修复统计</button>
         <button class="btn" id="umRebuild">重建统计</button>
@@ -6957,7 +6964,7 @@ document.querySelectorAll('[data-authflow]').forEach((b) => {
    ===================================================================== */
 
 /* ===================== Manager 风格用量统计 ===================== */
-let _umDays = 1, _umTimer = null, _umGen = 0;
+let _umDays = 1, _umTimer = null, _umGen = 0, _umStart = "", _umEnd = "";
 
 function umTok(n) {
   n = Number(n) || 0;
@@ -7121,8 +7128,15 @@ function umDayKey(d) {
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
 
-function umTable(title, rows, cols) {
-  let html = '<div class="um-subcard"><div class="um-subhead">' + esc(title) + '</div>';
+// umParseDay 把 YYYY-MM-DD 按本地时区解析成 Date。
+function umParseDay(key) {
+  const p = String(key || '').split('-');
+  return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+}
+
+function umTable(title, rows, cols, note) {
+  let html = '<div class="um-subcard"><div class="um-subhead">' + esc(title) +
+    (note ? '<span class="dim">' + esc(note) + '</span>' : '') + '</div>';
   if (!rows || !rows.length) return html + '<div class="um-empty" style="height:64px">暂无数据</div></div>';
   html += '<div class="um-tablewrap"><table class="um-tbl"><thead><tr>' +
     cols.map(function (c) { return '<th' + (c.num ? ' class="num"' : '') + '>' + esc(c.label) + '</th>'; }).join('') +
@@ -7164,9 +7178,12 @@ function umRender(data) {
     '<span class="dim">' + (s.cost_available ? '分高峰/空闲、缓存命中/未命中，仅供参考' : '价目未加载，费用显示 —') +
     ' · <a href="#" id="umPricingLink">价目与说明 →</a></span></div>' +
     '<div class="statgrid">' +
-    umCard('今日费用', s.today_cost == null ? '—' : umYuan(s.today_cost), '按调用时刻官方价') +
-    umCard('本周费用', s.week_cost == null ? '—' : umYuan(s.week_cost), '近 7 天') +
-    umCard('累计费用', s.total_cost == null ? '—' : umYuan(s.total_cost), '账本内累计') +
+    umCard('今日费用', s.today_cost == null ? '—' : umYuan(s.today_cost),
+      '按调用时刻官方价' + (s.today_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.today_unpriced) + ' 次未计价</span>' : '')) +
+    umCard('本周费用', s.week_cost == null ? '—' : umYuan(s.week_cost),
+      '近 7 天' + (s.week_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.week_unpriced) + ' 次未计价</span>' : '')) +
+    umCard('累计费用', s.total_cost == null ? '—' : umYuan(s.total_cost),
+      '账本内累计' + (s.total_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.total_unpriced) + ' 次未计价</span>' : '')) +
     umCard('今日积分', umCredit(s.today_credit), '上游实际扣费') +
     '</div>' +
     '<div class="dim" style="margin-top:6px">按每次调用时刻的官方价目估算（分高峰/空闲、缓存命中/未命中），仅供参考。上游真实扣的积分见右边的「今日积分」。' +
@@ -7174,36 +7191,38 @@ function umRender(data) {
     '</div>';
 
   // 趋势图：对齐 WorkBuddy Manager 的 ComposedChart。
-  // 今日 → 24 小时桶；多日 → 按天；>30 天用面积图。
-  const hourly = data.hourly || [];
-  const daily = data.daily || [];
-  const isHourly = _umDays <= 1;
+  // 范围来自后端 range：今日/单日 → 24 小时桶；多日 → 按天；>30 天用面积图。
+  const rng = data.range || {};
+  const rangeDays = Number(rng.days) || _umDays || 1;
+  const isHourly = rangeDays <= 1;
   const points = [];
   let tickEvery = 1;
   let shape = 'bar';
   if (isHourly) {
+    const dayKey = rng.from || umDayKey(new Date());
+    const isToday = dayKey === umDayKey(new Date());
     const nowH = new Date().getHours();
-    const todayKey = umDayKey(new Date());
     for (let h = 0; h < 24; h++) {
       const row = hourly[h] || {};
       const hh = (h < 10 ? '0' : '') + h;
       points.push({
         label: hh + ':00',
-        full: todayKey + ' ' + hh + ':00',
+        full: dayKey + ' ' + hh + ':00',
         tokens: Number(row.tokens) || 0,
         success: Math.max(0, (Number(row.requests) || 0) - (Number(row.failed) || 0)),
         failed: Number(row.failed) || 0,
         credit: Number(row.credit) || 0,
-        isNow: h === nowH,
+        isNow: isToday && h === nowH,
       });
     }
     tickEvery = 3;
   } else {
     const byDay = {};
     daily.forEach(function (x) { byDay[x.day] = x; });
-    const today = new Date();
-    for (let i = _umDays - 1; i >= 0; i--) {
-      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+    const startDay = rng.from ? umParseDay(rng.from) : new Date(Date.now() - (rangeDays - 1) * 86400000);
+    const endDay = rng.to ? umParseDay(rng.to) : new Date();
+    const todayKey = umDayKey(new Date());
+    for (let d = new Date(startDay); d <= endDay; d.setDate(d.getDate() + 1)) {
       const key = umDayKey(d);
       const row = byDay[key] || {};
       points.push({
@@ -7213,11 +7232,11 @@ function umRender(data) {
         success: Number(row.success) || 0,
         failed: Number(row.failed) || 0,
         credit: Number(row.credit) || 0,
-        isNow: i === 0,
+        isNow: key === todayKey,
       });
     }
-    tickEvery = _umDays <= 7 ? 1 : _umDays <= 30 ? 5 : 15;
-    shape = _umDays > 30 ? 'area' : 'bar';
+    tickEvery = rangeDays <= 7 ? 1 : rangeDays <= 30 ? 5 : 15;
+    shape = rangeDays > 30 ? 'area' : 'bar';
   }
   const trendW = Math.max(320, (el('umCharts').clientWidth || 360) - 30);
   el('umCharts').innerHTML = '<div class="um-subcard"><div class="um-subhead">Token 消耗趋势' +
@@ -7259,16 +7278,29 @@ function umRender(data) {
     { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
     { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
   ]);
-  el('umByAccount').innerHTML = umTable('按账号', data.by_account, [
-    { key: 'account', label: '账号', fmt: function (r) { return (r.account || '—') + ' · ' + (r.provider || ''); } },
+  const accRows = (data.by_account || []).slice();
+  const maxAccTok = Math.max.apply(null, accRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  accRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxAccTok * 100); });
+  el('umByAccount').innerHTML = umTable('按账号', accRows, [
+    { key: 'account', label: '账号', html: true, fmt: function (r) {
+      return '<i class="um-dot" style="background:var(--ok);margin-right:6px"></i>' + esc(r.account || '—') +
+        '<span class="dim" style="font-size:11px"> · ' + esc(r.provider || '') + '</span>' +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%;background:var(--ok)"></i></div>';
+    } },
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
     { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
     { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
     { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
     { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
   ]);
-  el('umByAccountModel').innerHTML = umTable('按账号 × 模型', data.by_account_model, [
-    { key: 'account', label: '账号', fmt: function (r) { return r.account || '—'; } },
+  const amRows = (data.by_account_model || []).slice();
+  const maxAmTok = Math.max.apply(null, amRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  amRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxAmTok * 100); });
+  el('umByAccountModel').innerHTML = umTable('按账号 × 模型', amRows, [
+    { key: 'account', label: '账号', html: true, fmt: function (r) {
+      return esc(r.account || '—') + '<div class="dim" style="font-size:11px">' + esc(r.model || '') + '</div>' +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%;background:var(--warn)"></i></div>';
+    } },
     { key: 'model', label: '模型' },
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
     { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
@@ -7287,7 +7319,7 @@ function umRender(data) {
       if (r.cooling) return '<span class="badge warn">冷却 ' + umNum(r.cool_remain_sec) + 's</span>';
       return '<span class="badge ok">正常</span>';
     }, html: true },
-  ]);
+  ], '来自账号额度/积分接口，与上方账本口径不同；直连上游的调用不可见');
   el('umCredits').innerHTML = umTable('额度流水', data.credits, [
     { key: 'day', label: '日期' },
     { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
@@ -7334,8 +7366,15 @@ async function loadUsageManager() {
   // 请求代次：多个请求重叠时只让最新一次提交视图、错误和刷新计时，
   // 否则旧响应会把新范围的数据覆盖回去，计时器也会被反复重排。
   const gen = ++_umGen;
+  const mode = el('umRange') ? el('umRange').value : '';
+  let url = '/api/usage/manager?';
+  if (mode === 'custom' && _umStart && _umEnd) {
+    url += 'start=' + encodeURIComponent(_umStart) + '&end=' + encodeURIComponent(_umEnd);
+  } else {
+    url += 'days=' + encodeURIComponent(_umDays);
+  }
   try {
-    const d = await api('/api/usage/manager?days=' + encodeURIComponent(_umDays));
+    const d = await api(url);
     if (gen !== _umGen) return;
     umRender(d);
   } catch (e) {
@@ -7367,7 +7406,31 @@ window.addEventListener('resize', function () {
   _umResizeTimer = setTimeout(loadUsageManager, 250);
 });
 on('umRange', 'change', function () {
-  _umDays = Number(el('umRange').value) || 7;
+  const v = el('umRange').value;
+  const wrap = el('umCustomWrap');
+  if (v === 'custom') {
+    wrap.style.display = 'inline-flex';
+    if (!_umStart) {
+      const end = new Date();
+      const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
+      _umStart = umDayKey(start);
+      _umEnd = umDayKey(end);
+      el('umStart').value = _umStart;
+      el('umEnd').value = _umEnd;
+    }
+    return; // 等用户点「应用」
+  }
+  wrap.style.display = 'none';
+  _umDays = Number(v) || 7;
+  loadUsageManager();
+});
+on('umApplyRange', 'click', function () {
+  const s = el('umStart').value;
+  const e = el('umEnd').value;
+  if (!s || !e) { toast('请选择起止日期', 'err'); return; }
+  if (s > e) { toast('开始日期不能晚于结束日期', 'err'); return; }
+  _umStart = s;
+  _umEnd = e;
   loadUsageManager();
 });
 on('umRepair', 'click', function () { umAction('/api/usage/repair', '修复统计'); });
