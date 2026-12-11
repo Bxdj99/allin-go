@@ -38,18 +38,15 @@ import (
 )
 
 // forwardWebChat 处理三家网页版协议的聊天请求。
-func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *config.Provider, kind, realModel string, body []byte, stream bool, proto protocol, uc *usageCtx) {
-	// 客户端说 Anthropic 形态时先转成 OpenAI 请求内部使用。跨协议的流式仍然不支持，
-	// 口径跟 forward 里其它供应商保持一致，别让客户端以为能用。
+func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *config.Provider, kind, realModel string, body []byte, stream bool, proto protocol, thinking bool, uc *usageCtx) {
+	if uc != nil {
+		uc.stream = stream
+	}
+	// 客户端说 Anthropic 形态时先转成 OpenAI 请求内部使用。
+	// 流式时用 bridge.AnthropicStream 逐帧翻译（与通用 OpenAI 上游同一条路）。
 	needBridge := proto == protocolAnthropic
 	upstreamBody := body
 	if needBridge {
-		if stream {
-			uc.fail(p.ID, realModel)
-			s.fail(w, http.StatusBadRequest,
-				"当前版本还不支持跨协议的流式转换（客户端是 anthropic，上游是 openai），请把 stream 设为 false")
-			return
-		}
 		converted, err := bridge.AnthropicToOpenAI(body, realModel)
 		if err != nil {
 			uc.fail(p.ID, realModel)
@@ -113,13 +110,23 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 
 		// 流式：先挂一个「首帧才写响应头」的闸门；非流式：整份结果先在内存里攒好。
 		var (
-			dst  io.Writer
-			gate *streamGate
-			buf  *bytes.Buffer
+			dst     io.Writer
+			gate    *streamGate
+			buf     *bytes.Buffer
+			bridgeW *sseBridgeWriter
 		)
 		if stream {
 			gate = newStreamGate(w)
-			dst = gate
+			if needBridge {
+				tr := bridge.NewAnthropicStream(gate, realModel, thinking)
+				insp := &sseInspector{}
+				insp.enableLoopGuard()
+				insp.onFrame = tr.Feed
+				bridgeW = &sseBridgeWriter{insp: insp, tr: tr}
+				dst = bridgeW
+			} else {
+				dst = gate
+			}
 		} else {
 			buf = &bytes.Buffer{}
 			dst = buf
@@ -129,8 +136,17 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		if err == nil {
 			s.pool.Success(p.ID, acct.ID)
 			if stream {
-				// 内容已经边转边写给客户端了；用量从写出去的 SSE 里扫
-				uc.record(p.ID, realModel, true, gate.usage())
+				// 内容已经边转边写给客户端了；用量从写出去的 SSE 里扫。
+				// 跨协议时上游是 OpenAI SSE、客户端是 Anthropic SSE，
+				// 必须用入站 inspector 的用量，不能扫已翻译的输出。
+				if bridgeW != nil {
+					// 先结算最后一帧再收尾，避免丢掉没有换行结尾的 usage 帧。
+					u := bridgeW.insp.result()
+					bridgeW.tr.Finish()
+					uc.record(p.ID, realModel, true, u)
+				} else {
+					uc.record(p.ID, realModel, true, gate.usage())
+				}
 				return
 			}
 			out := buf.Bytes()
@@ -154,13 +170,47 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 
 		lastErr = err
 		status := webChatStatus(err)
+		if uc != nil {
+			uc.status = status
+		}
+		// 客户端主动断开不是上游故障：不冷却账号、不换号，也不记上游失败。
+		if errors.Is(r.Context().Err(), context.Canceled) {
+			uc.clientGone = true
+			if gate != nil && gate.opened {
+				uc.record(p.ID, realModel, false, gate.usage())
+			} else {
+				uc.record(p.ID, realModel, false, usageTokens{})
+			}
+			quality.RecordError(errClientGone)
+			log.Printf("[CLIENT-GONE] %s/%s 客户端断开，停止转发", p.ID, acct.ID)
+			return
+		}
 		// 已经往客户端写过帧：状态码改不了了，只能记日志收尾。
 		if gate != nil && gate.opened {
-			uc.record(p.ID, realModel, false, gate.usage())
+			if bridgeW != nil {
+				msg := err.Error()
+				if errors.Is(err, errLoopGuard) {
+					msg = "上游输出陷入重复循环，已自动中断以节省额度"
+					quality.RecordError("loop_guard")
+				}
+				u := bridgeW.insp.result()
+				bridgeW.tr.Fail(msg)
+				bridgeW.tr.Finish()
+				uc.record(p.ID, realModel, false, u)
+			} else {
+				uc.record(p.ID, realModel, false, gate.usage())
+			}
 			log.Printf("%s/%s 流式转发中断: %v", p.ID, acct.ID, err)
 			return
 		}
-		uc.fail(p.ID, realModel)
+		// 只记尝试失败，不封账：后面换号成功时仍要正常记用量。
+		// 旧实现在这里调用 uc.fail，把整条请求标记为已结束，
+		// 于是「前试失败、后试成功」的请求成功却漏记。
+		uc.noteAttemptFailure(p.ID, realModel, status)
+		// 网页版协议的失败也进质量统计，否则面板看不到这些渠道的问题。
+		quality.RecordError(classifyUpstreamError(status, truncate(err.Error(), 200),
+			status == http.StatusUnauthorized || status == http.StatusForbidden,
+			status == http.StatusTooManyRequests, false))
 		s.pool.Fail(p.ID, acct.ID, status, truncate(err.Error(), 160))
 		log.Printf("%s/%s 上游失败（http=%d）: %v", p.ID, acct.ID, status, err)
 		// 滑块验证：换号也没用（同一账号、同一 IP），而且重试会放大风控。
@@ -168,11 +218,13 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		var captcha *doubaowork.CaptchaError
 		if errors.As(err, &captcha) {
 			log.Printf("[CAPTCHA] %s 触发滑块验证（subtype=%s），返回指引", p.ID, captcha.Subtype)
+			uc.fail(p.ID, realModel)
 			s.fail(w, http.StatusTooManyRequests, captcha.Error())
 			return
 		}
 		// 请求内容不被协议支持 / 能力未实现：换号也没用，直接回，别拿账号池空转。
 		if status == http.StatusBadRequest || status == http.StatusNotImplemented {
+			uc.fail(p.ID, realModel)
 			s.fail(w, status, err.Error())
 			return
 		}

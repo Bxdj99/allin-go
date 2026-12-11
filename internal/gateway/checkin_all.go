@@ -31,6 +31,7 @@ const checkinRunAllTimeout = 3 * time.Minute
 type checkinJob struct {
 	providerID string
 	accountID  string
+	rev        int64
 	acc        *provider.AllowanceAccount
 }
 
@@ -54,7 +55,7 @@ func (s *Server) handleCheckinRunAll(w http.ResponseWriter, r *http.Request) {
 			if av == nil {
 				continue
 			}
-			jobs = append(jobs, checkinJob{providerID: p.ID, accountID: a.ID, acc: av.acc})
+			jobs = append(jobs, checkinJob{providerID: p.ID, accountID: a.ID, rev: a.Rev, acc: av.acc})
 		}
 	}
 	if len(jobs) == 0 {
@@ -118,7 +119,7 @@ func (s *Server) runCheckinJobs(ctx context.Context, jobs []checkinJob) []Checki
 			}
 			rows[i] = row{j.providerID, j.accountID, res}
 			if res != nil {
-				s.recordCheckin(j.providerID, j.accountID, res)
+				s.recordCheckin(j.providerID, j.accountID, j.rev, res)
 				log.Printf("[CHECKIN] %s/%s → %s %s", j.providerID, j.accountID, res.Outcome, res.Message)
 			}
 		}(i, j)

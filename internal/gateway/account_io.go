@@ -210,6 +210,10 @@ func (s *Server) handleAccountsImport(w http.ResponseWriter, r *http.Request) {
 				target = candidate
 				added++
 			} else {
+				// AddOrUpdateAccount 的 append 只作用在它收到的 slice 副本上，
+				// 不会写回 p.Accounts。这里必须由持有 slice 的调用方插入，
+				// 否则接口报 added，账号其实没进配置。
+				p.Accounts = append(p.Accounts, candidate)
 				target = candidate
 				added++
 			}

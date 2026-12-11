@@ -34,12 +34,31 @@ PORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$RUNDATA/c
 API="http://127.0.0.1:$PORT/api/workbuddy/tasks"
 RUNAS=2000
 BUSYBOX=""
-for c in /data/adb/magisk/busybox /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /system/xbin/busybox /system/bin/busybox; do
+# 与 service.sh 的 find_busybox 保持同一份路径清单，避免开机能降权、
+# 守护重拉却找不到 busybox 的差异。
+for c in \
+    /data/adb/magisk/busybox \
+    /data/adb/ksu/bin/busybox \
+    /data/adb/ap/bin/busybox \
+    /data/adb/modules/busybox-ndk/system/bin/busybox \
+    /system/xbin/busybox \
+    /system/bin/busybox \
+    /vendor/bin/busybox
+do
     [ -x "$c" ] && { BUSYBOX="$c"; break; }
 done
 [ -z "$BUSYBOX" ] && command -v busybox >/dev/null 2>&1 && BUSYBOX=$(command -v busybox)
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+
+# 可信、原子的在线更新安装器（与 service.sh 共用）。
+if [ -f "$MODDIR/update.sh" ]; then
+    . "$MODDIR/update.sh"
+else
+    apply_staged_update() { log "缺少 update.sh，拒绝自动应用在线更新"; return 1; }
+    rollback_staged_update() { return 0; }
+    finalize_staged_update() { return 0; }
+fi
 
 # 把 /api/checkin/run-all 的返回压成一行：claimed 3 done 4 failed 1
 # busybox 的 grep -o + sort + uniq -c 足够，别引入 jq 依赖。
@@ -49,10 +68,36 @@ summarize_checkin() {
         | awk '{printf "%s=%s ", $2, $1}'
 }
 
+# 精确匹配监听端口：旧写法 grep ":$PORT" 会把 3425 当成 34250 的前缀。
 port_up() {
-    ss -tln 2>/dev/null | grep -q ":$PORT" && return 0
-    netstat -tln 2>/dev/null | grep -q ":$PORT" && return 0
+    ss -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
+    netstat -tln 2>/dev/null | grep -Eq "[:.]$PORT[[:space:]]" && return 0
     return 1
+}
+
+# gateway_pid 返回「精确监听本端口、且 cmdline 确实是 allin」的 PID。
+gateway_pid() {
+    for pid in $(ss -tlnp 2>/dev/null | grep -E "[:.]$PORT[[:space:]]" \
+        | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u); do
+        [ -r "/proc/$pid/cmdline" ] || continue
+        tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -e "$RUNDIR/allin" -e "$MODDIR/bin/allin" && {
+            echo "$pid"
+            return 0
+        }
+    done
+    return 1
+}
+
+# 端口有监听 + PID 身份正确 + /api/health 回 service=allin-go。
+gateway_healthy() {
+    gateway_pid >/dev/null 2>&1 || return 1
+    if ! command -v curl >/dev/null 2>&1; then
+        return 0
+    fi
+    _key=$(sed -n 's/.*"authKey"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$RUNDATA/config.json" 2>/dev/null | head -1)
+    [ -n "$_key" ] || return 1
+    curl -s -m 3 -H "Authorization: Bearer $_key" \
+        "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -q '"service":"allin-go"'
 }
 
 file_sum() {
@@ -125,59 +170,34 @@ summarize_tasks() {
 }
 
 start_gateway() {
-    if [ -n "$BUSYBOX" ]; then
-        setsid "$BUSYBOX" setuidgid "$RUNAS" "$RUNDIR/allin" \
-            -config "$RUNDATA/config.json" >> "$RUNLOG" 2>&1 < /dev/null &
-    else
-        setsid "$RUNDIR/allin" -config "$RUNDATA/config.json" >> "$RUNLOG" 2>&1 < /dev/null &
+    # 缺少降权工具时拒绝以 root 启动，与 service.sh 同一口径。
+    if [ -z "$BUSYBOX" ]; then
+        log "找不到 busybox/setuidgid，拒绝以 root 重启网关"
+        return 1
     fi
-}
+    setsid "$BUSYBOX" setuidgid "$RUNAS" "$RUNDIR/allin" \
+        -config "$RUNDATA/config.json" >> "$RUNLOG" 2>&1 < /dev/null &
 
-apply_staged_update() {
-    ZIP="$STAGE/allin-update.zip"
-    [ -f "$ZIP" ] || return 0
-    log "发现待应用的在线更新包"
-
-    WORK="$STAGE/x"
-    rm -rf "$WORK"
-    mkdir -p "$WORK" 2>/dev/null
-    if [ -n "$BUSYBOX" ]; then
-        "$BUSYBOX" unzip -o -q "$ZIP" -d "$WORK" 2>/dev/null
-    else
-        unzip -o -q "$ZIP" -d "$WORK" 2>/dev/null
-    fi
-
-    if [ ! -f "$WORK/module.prop" ] || [ ! -f "$WORK/bin/allin" ]; then
-        log "更新包不完整，丢弃"
-        rm -rf "$ZIP" "$WORK"
-        return 0
-    fi
-    if ! grep -q '^id=allin' "$WORK/module.prop" 2>/dev/null; then
-        log "更新包 id 不是 allin，拒绝安装"
-        rm -rf "$ZIP" "$WORK"
-        return 0
-    fi
-
-    cp -f "$MODDIR/module.prop" "$STAGE/module.prop.bak" 2>/dev/null
-
-    if [ -f "$WORK/bin/allin" ]; then
-        cp -f "$WORK/bin/allin" "$MODDIR/bin/allin.pending" 2>/dev/null &&
-            chmod 755 "$MODDIR/bin/allin.pending" 2>/dev/null &&
-            log "已放置新二进制（pending）"
-    fi
-    cp -f "$WORK/module.prop" "$MODDIR/module.prop" 2>/dev/null
-
-    if [ -f "$WORK/service.sh" ]; then
-        cp -f "$WORK/service.sh" "$MODDIR/service.sh.pending" 2>/dev/null &&
-            chmod 755 "$MODDIR/service.sh.pending" 2>/dev/null &&
-            log "已放置新 service.sh（pending，下次启动替换）"
-    fi
-    for f in action.sh uninstall.sh watchdog.sh boot-completed.sh guard.sh; do
-        [ -f "$WORK/$f" ] && cp -f "$WORK/$f" "$MODDIR/$f" 2>/dev/null && chmod 755 "$MODDIR/$f" 2>/dev/null
+    n=0
+    pid=""
+    while [ $n -lt 20 ]; do
+        sleep 1
+        pid=$(gateway_pid) && break
+        pid=""
+        n=$((n+1))
     done
-
-    log "在线更新包已应用"
-    rm -rf "$ZIP" "$WORK"
+    if [ -z "$pid" ]; then
+        log "重启后 20 秒内未监听端口 $PORT"
+        return 1
+    fi
+    real_uid=$(awk '/^Uid:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+    if [ "$real_uid" != "$RUNAS" ]; then
+        log "重启后网关实际 UID=$real_uid，不是 $RUNAS（停止 pid $pid）"
+        kill -9 "$pid" 2>/dev/null
+        return 1
+    fi
+    log "网关已以 uid=$RUNAS 重启（pid $pid）"
+    return 0
 }
 
 # ---- 单实例保护 ----
@@ -212,11 +232,11 @@ while true; do
 
     if [ -f "$STAGE/allin-update.zip" ]; then
         log "守护循环发现更新包，开始应用"
-        apply_staged_update
-        if [ -f "$MODDIR/bin/allin.pending" ]; then
-            OLDPID=$(ss -tlnp 2>/dev/null | grep ":$PORT" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | head -1)
+        if apply_staged_update; then
+            # 安装器已经替换了模块目录里的文件；运行目录是网关实际执行的副本，
+            # 必须同步过去并重启旧进程。
+            OLDPID=$(gateway_pid)
             [ -n "$OLDPID" ] && kill -9 "$OLDPID" 2>/dev/null && sleep 1
-            mv -f "$MODDIR/bin/allin.pending" "$MODDIR/bin/allin" 2>/dev/null
             cp -f "$MODDIR/bin/allin" "$RUNDIR/allin" 2>/dev/null
             chown "$RUNAS:$RUNAS" "$RUNDIR/allin" 2>/dev/null
             chmod 755 "$RUNDIR/allin" 2>/dev/null
@@ -224,10 +244,24 @@ while true; do
             start_gateway
             n=0
             while [ $n -lt 20 ]; do
-                port_up && { log "网关已重启 $PORT"; break; }
+                gateway_healthy && {
+                    log "网关已重启并通过健康检查 $PORT"
+                    finalize_staged_update
+                    break
+                }
                 sleep 2
                 n=$((n+1))
             done
+            if [ $n -ge 20 ]; then
+                log "新版本未通过健康检查，回滚到更新前版本"
+                rollback_staged_update
+                OLDPID=$(gateway_pid)
+                [ -n "$OLDPID" ] && kill -9 "$OLDPID" 2>/dev/null && sleep 1
+                cp -f "$MODDIR/bin/allin" "$RUNDIR/allin" 2>/dev/null
+                chown "$RUNAS:$RUNAS" "$RUNDIR/allin" 2>/dev/null
+                chmod 755 "$RUNDIR/allin" 2>/dev/null
+                start_gateway
+            fi
         fi
         sync_back
     fi
@@ -235,7 +269,7 @@ while true; do
     CFGPORT=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' "$RUNDATA/config.json" 2>/dev/null | head -1)
     if [ -n "$CFGPORT" ] && [ "$CFGPORT" != "$PORT" ]; then
         log "端口配置变更 $PORT → $CFGPORT，重启网关"
-        OLDPID=$(ss -tlnp 2>/dev/null | grep ":$PORT" | grep -oE 'pid=[0-9]+' | cut -d= -f2 | head -1)
+        OLDPID=$(gateway_pid)
         [ -n "$OLDPID" ] && kill -9 "$OLDPID" 2>/dev/null
         PORT="$CFGPORT"
         API="http://127.0.0.1:$PORT/api/workbuddy/tasks"
@@ -243,8 +277,8 @@ while true; do
         start_gateway
     fi
 
-    if ! port_up; then
-        log "网关掉线，重拉"
+    if ! gateway_healthy; then
+        log "网关掉线或身份不符，重拉"
         start_gateway
     fi
 

@@ -2,6 +2,7 @@ package doubaowork
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"net"
 	"net/http"
 	"time"
@@ -9,14 +10,10 @@ import (
 
 // HTTPClient 是豆包所有请求共用的客户端。
 //
-// 为什么要 InsecureSkipVerify（与 codex / antigravity 同因，2026-12-03 实测）：
-// 用户环境里 Clash 以 TUN 方式接管出站，代理节点返回的证书不是豆包的真实证书，
-// Go 直接报 x509: certificate signed by unknown authority，
-// 请求根本发不出去 —— 表现为「Cookie 校验失败」，但实际 Cookie 是对的。
-//
-// 权衡：豆包的鉴权靠 Cookie，不靠证书绑定；关掉校验不影响凭据安全性，
-// 而开着校验在这个网络环境下功能完全不可用。范围严格限定在本包内，
-// 其它供应商仍走各自原有的校验策略。
+// 2026-12-10 修：这里曾经用 InsecureSkipVerify 绕过代理节点的证书错配。
+// 豆包请求携带 Cookie 凭据，不能对中间人敞开；现在恢复严格校验，
+// 证书或主机名不匹配就拒绝。根证书由 provider 包注入内置 CA 池
+// （Android 静态二进制找不到系统根证书）。
 var HTTPClient = &http.Client{
 	Timeout: 180 * time.Second,
 	Transport: &http.Transport{
@@ -31,6 +28,19 @@ var HTTPClient = &http.Client{
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 15 * time.Second,
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	},
+}
+
+// SetRootCAs 给豆包客户端挂上根证书池（由 provider 包在 init 调用）。
+func SetRootCAs(pool *x509.CertPool) {
+	if pool == nil {
+		return
+	}
+	if tr, ok := HTTPClient.Transport.(*http.Transport); ok {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.RootCAs = pool
+	}
 }

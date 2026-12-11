@@ -94,7 +94,8 @@ func TestCompressSkipsShortConversation(t *testing.T) {
 
 // 最近几组必须保留原文（当前任务上下文）
 func TestCompressKeepsRecentGroups(t *testing.T) {
-	body := buildToolConv(20, 3000)
+	const groups = 20
+	body := buildToolConv(groups, 3000)
 	out, _ := CompressHistory(body)
 
 	var m map[string]json.RawMessage
@@ -102,21 +103,35 @@ func TestCompressKeepsRecentGroups(t *testing.T) {
 	var msgs []json.RawMessage
 	json.Unmarshal(m["messages"], &msgs)
 
-	// 统计还有多少 tool 消息（最近 6 组应完整保留）
-	toolMsgs := 0
+	// 按顺序收集 tool 结果内容：前 14 组应是摘要，最近 6 组应保留 3000 字原文。
+	var contents []string
 	for _, raw := range msgs {
 		var x struct {
-			Role string `json:"role"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
 		}
 		json.Unmarshal(raw, &x)
-		if x.Role == "tool" {
-			toolMsgs++
+		if x.Role != "tool" {
+			continue
+		}
+		var s string
+		json.Unmarshal(x.Content, &s)
+		contents = append(contents, s)
+	}
+	if len(contents) != groups {
+		t.Fatalf("tool 结果应保留 %d 条，实际 %d", groups, len(contents))
+	}
+	for i, s := range contents {
+		if i >= groups-6 {
+			if len(s) != 3000 {
+				t.Fatalf("最近 6 组应保留原文，第 %d 条只剩 %d 字", i, len(s))
+			}
+			continue
+		}
+		if !strings.Contains(s, "原始内容已省略") {
+			t.Fatalf("较早的组应被摘要，第 %d 条仍是 %d 字原文", i, len(s))
 		}
 	}
-	if toolMsgs < 6 {
-		t.Fatalf("最近 6 组应保留原文，实际只剩 %d 条 tool 消息", toolMsgs)
-	}
-	t.Logf("保留了 %d 条 tool 原文", toolMsgs)
 }
 
 // 压缩结果应能通过 Prepare 与裁剪而不报错
@@ -133,4 +148,71 @@ func TestCompressThenPipeline(t *testing.T) {
 	}
 	checkPairsOK(t, trimmed.Body)
 	t.Logf("压缩 %d → Prepare %d → 裁剪 %d 字节", len(compressed), len(prepared), len(trimmed.Body))
+}
+
+// 回归（2026-12-11）：摘要必须写在 tool 结果里，不能变成 assistant 文本。
+// 模型会把 assistant 摘要当成自己的上一句话复读并 end_turn，整轮空转。
+func TestCompressSummaryLivesInToolResult(t *testing.T) {
+	body := buildToolConv(20, 3000)
+	out, n := CompressHistory(body)
+	if n == 0 {
+		t.Fatal("应压缩掉一些工具组")
+	}
+	var m map[string]json.RawMessage
+	json.Unmarshal(out, &m)
+	var msgs []json.RawMessage
+	json.Unmarshal(m["messages"], &msgs)
+
+	inTool := 0
+	for _, raw := range msgs {
+		var x struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		json.Unmarshal(raw, &x)
+		var s string
+		if json.Unmarshal(x.Content, &s) != nil {
+			continue
+		}
+		if !strings.Contains(s, "原始内容已省略") {
+			continue
+		}
+		if x.Role == "assistant" {
+			t.Fatalf("摘要不应是 assistant 文本：%s", s)
+		}
+		if x.Role == "tool" {
+			inTool++
+		}
+	}
+	if inTool == 0 {
+		t.Fatal("摘要应写在 tool 结果里")
+	}
+	checkPairsOK(t, out)
+}
+
+// 压缩组的 tool_calls 声明必须原样保留，否则 WorkBuddy 签名会对不上。
+func TestCompressKeepsToolCallDeclarations(t *testing.T) {
+	const groups = 20
+	body := buildToolConv(groups, 3000)
+	out, _ := CompressHistory(body)
+	var m map[string]json.RawMessage
+	json.Unmarshal(out, &m)
+	var msgs []json.RawMessage
+	json.Unmarshal(m["messages"], &msgs)
+
+	ids := map[string]bool{}
+	for _, raw := range msgs {
+		var x struct {
+			ToolCalls []struct {
+				ID string `json:"id"`
+			} `json:"tool_calls"`
+		}
+		json.Unmarshal(raw, &x)
+		for _, c := range x.ToolCalls {
+			ids[c.ID] = true
+		}
+	}
+	if len(ids) != groups {
+		t.Fatalf("tool_calls 声明应保留 %d 个，实际 %d", groups, len(ids))
+	}
 }

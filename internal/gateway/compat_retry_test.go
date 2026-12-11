@@ -28,9 +28,9 @@ func TestExtractErrorText(t *testing.T) {
 		{`{"error":"plain error"}`, "plain error"},
 		{`{"message":"msg field"}`, "msg field"},
 		{`{"msg":"msg shortcut"}`, "msg shortcut"},
-		{`{"bad": }`, ""},           // 畸形 envelope：证据不足
-		{`<html>401</html>`, ""},     // HTML：证据不足
-		{`["array start"]`, ""},      // 数组：证据不足
+		{`{"bad": }`, ""},        // 畸形 envelope：证据不足
+		{`<html>401</html>`, ""}, // HTML：证据不足
+		{`["array start"]`, ""},  // 数组：证据不足
 		{`requests ending with a model turn are not supported`, "requests ending with a model turn are not supported"},
 	}
 	for _, c := range cases {

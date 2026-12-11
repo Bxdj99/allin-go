@@ -31,7 +31,7 @@ const (
 
 var (
 	qualitySaveMu       sync.Mutex
-	qualityDirty        bool
+	qualityDirtyGen     uint64
 	qualityFlushPending bool
 	qualityPath         string
 	qualitySaveOnce     sync.Once
@@ -65,7 +65,7 @@ type qualityReqSnapshot struct {
 // 5 秒窗口足够把一轮请求的变更合并成一次写，又不至于丢太多。
 func markQualityDirty() {
 	qualitySaveMu.Lock()
-	qualityDirty = true
+	qualityDirtyGen++
 	already := qualityFlushPending
 	qualityFlushPending = true
 	qualitySaveMu.Unlock()
@@ -148,12 +148,11 @@ func loadQuality() {
 // saveQuality 把当前累计值写盘。
 func saveQuality() {
 	qualitySaveMu.Lock()
-	if !qualityDirty {
-		qualitySaveMu.Unlock()
+	gen := qualityDirtyGen
+	qualitySaveMu.Unlock()
+	if gen == 0 {
 		return
 	}
-	qualityDirty = false
-	qualitySaveMu.Unlock()
 
 	snap := qualitySnapshot{
 		SavedAt: time.Now().Unix(),
@@ -191,7 +190,15 @@ func saveQuality() {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return
+	}
+	// 写成功且期间没有新变更才清脏；失败或并发变更都保留，下一轮重试。
+	qualitySaveMu.Lock()
+	if qualityDirtyGen == gen {
+		qualityDirtyGen = 0
+	}
+	qualitySaveMu.Unlock()
 }
 
 // startQualitySaver 定期落盘，并在 ctx 结束时再存一次。
@@ -220,7 +227,7 @@ func (s *Server) startQualitySaver(done <-chan struct{}) {
 // 因为磁盘上还是 30 秒前的快照。
 func FlushQuality() {
 	qualitySaveMu.Lock()
-	qualityDirty = true // 强制写一次
+	qualityDirtyGen++ // 强制写一次
 	qualitySaveMu.Unlock()
 	saveQuality()
 }

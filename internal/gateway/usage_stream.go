@@ -37,7 +37,14 @@ type usageTokens struct {
 	CacheWrite    int64
 	hasCacheRead  bool
 	hasCacheWrite bool
+
+	// hasUsage 表示上游真的发过 usage 对象。缺失 usage 时不能当成
+	// 「已知 0 token、费用 0 元」——那会把未上报显示成确定没花钱。
+	hasUsage bool
 }
+
+// HasUsageInfo 返回上游是否上报过 usage。
+func (u usageTokens) HasUsageInfo() bool { return u.hasUsage }
 
 // add 把另一来源并入（同一项取较大值，兼容「部分帧只给增量」的上游）。
 func (u *usageTokens) add(o usageTokens) {
@@ -67,6 +74,9 @@ func (u *usageTokens) add(o usageTokens) {
 			u.CacheWrite = o.CacheWrite
 		}
 		u.hasCacheWrite = true
+	}
+	if o.hasUsage {
+		u.hasUsage = true
 	}
 }
 
@@ -107,14 +117,15 @@ func usageFromJSON(raw []byte) usageTokens {
 	var u usageTokens
 	if env.Usage != nil {
 		u = usageTokens{
-			In:     firstNonZero(env.Usage.PromptTokens, env.Usage.InputTokens),
-			Out:    firstNonZero(env.Usage.CompletionTokens, env.Usage.OutputTokens),
-			Total:  env.Usage.TotalTokens,
-			Credit: env.Usage.Credit,
+			In:       firstNonZero(env.Usage.PromptTokens, env.Usage.InputTokens),
+			Out:      firstNonZero(env.Usage.CompletionTokens, env.Usage.OutputTokens),
+			Total:    env.Usage.TotalTokens,
+			Credit:   env.Usage.Credit,
+			hasUsage: true,
 		}
 	}
 	if env.Message != nil && env.Message.Usage != nil {
-		u.add(usageTokens{In: env.Message.Usage.InputTokens, Out: env.Message.Usage.OutputTokens})
+		u.add(usageTokens{In: env.Message.Usage.InputTokens, Out: env.Message.Usage.OutputTokens, hasUsage: true})
 	}
 	attachCacheUsage(&u, raw)
 	return u
@@ -155,10 +166,11 @@ func usageFromEvent(data []byte) usageTokens {
 	var u usageTokens
 	if env.Usage != nil {
 		u = usageTokens{
-			In:     firstNonZero(env.Usage.PromptTokens, env.Usage.InputTokens),
-			Out:    firstNonZero(env.Usage.CompletionTokens, env.Usage.OutputTokens),
-			Total:  env.Usage.TotalTokens,
-			Credit: env.Usage.Credit,
+			In:       firstNonZero(env.Usage.PromptTokens, env.Usage.InputTokens),
+			Out:      firstNonZero(env.Usage.CompletionTokens, env.Usage.OutputTokens),
+			Total:    env.Usage.TotalTokens,
+			Credit:   env.Usage.Credit,
+			hasUsage: true,
 		}
 		if env.Usage.InputTokens > 0 {
 			// Anthropic 的 input 不含缓存命中/写入部分，按总量补齐更接近计费口径
@@ -167,7 +179,7 @@ func usageFromEvent(data []byte) usageTokens {
 	}
 	if env.Message != nil && env.Message.Usage != nil {
 		in := env.Message.Usage.InputTokens + env.Message.Usage.CacheRead + env.Message.Usage.CacheCreation
-		u.add(usageTokens{In: in, Out: env.Message.Usage.OutputTokens})
+		u.add(usageTokens{In: in, Out: env.Message.Usage.OutputTokens, hasUsage: true})
 		// Anthropic 形态：缓存量在上面已经加进 In 了，
 		// 这里单独记一份原始值，供命中率计算用（分母要按含缓存的口径）。
 		if env.Message.Usage.CacheRead > 0 {
@@ -250,6 +262,12 @@ type sseInspector struct {
 	tools       *provider.ToolCompletionTracker
 	finish      string
 	toolsBroken bool
+	// done 表示见过协议终止标记（finish_reason / [DONE] / message_stop /
+	// response.completed）。只收到 EOF 不代表完整：上游可能在中途断开。
+	done bool
+	// failed 表示上游在流中明确发了错误事件（OpenAI error / response.failed）。
+	// 这类流即使有终止帧也不能算成功。
+	failed bool
 
 	// onFrame 是可选的逐帧回调，用来采集 WorkBuddy 的工具签名。
 	// 为 nil 表示不采集（绝大多数请求）。
@@ -303,7 +321,15 @@ func (s *sseInspector) endLine() {
 // settle 结算一帧。
 func (s *sseInspector) settle() {
 	if s.isData && len(s.data) > 0 {
-		if u := usageFromEvent(s.data); !u.empty() { // [DONE] 之类的非 JSON 会被跳过
+		if strings.TrimSpace(string(s.data)) == "[DONE]" {
+			s.done = true
+		}
+		if sseFrameIsError(s.data) {
+			s.failed = true
+			s.done = true
+		}
+		// 显式上报全 0 usage 也是「已知」，不能被 empty() 当成没报。
+		if u := usageFromEvent(s.data); u.hasUsage || !u.empty() { // [DONE] 之类的非 JSON 会被跳过
 			s.usage.add(u)
 		}
 		s.observeTools(s.data)
@@ -402,9 +428,29 @@ type usageCtx struct {
 	started         time.Time
 	done            bool
 
+	// 尝试级失败只更新这三个字段，不封账。整条请求最终失败时才用它
+	// 写一条失败记录；如果后面换号成功，成功记录仍然能正常入账。
+	lastFailProvider string
+	lastFailModel    string
+	lastFailStatus   int
+
 	// accountID 是本次实际使用的账号，用于按账号统计积分消耗。
 	// 用户反馈「积分莫名少了」时，只能靠这个数据自证。
 	accountID string
+	// clientGone 表示本次请求因客户端主动断开而结束。
+	// 它既不是成功，也不该算上游失败：账本单独记「取消」。
+	clientGone bool
+	// keyID 是本次请求使用的客户端 API Key（主口令为空）。
+	// 成功请求结束后按 in+out 累加到该 key 的配额用量。
+	keyID string
+	// keyReservation 是准入时原子预留的配额；estimatedTokens 是预留依据。
+	// 上游没给 usage 时按预估结算，不能把未知用量当成免费。
+	keyReservation  *keyUsageReservation
+	estimatedTokens int64
+	// stream 表示客户端是否要求流式；status 是上游最终状态码（0=未知）。
+	// 两者只用于用量账本的维度统计。
+	stream bool
+	status int
 	// creditStats 表示是否记账号级积分统计（面板可关）。
 	creditStats bool
 
@@ -417,6 +463,9 @@ type usageCtx struct {
 
 	// onCacheRate 把本次命中情况喂给账号池，供保底判断参考。
 	onCacheRate func(cacheRead, prompt int64, known bool)
+
+	// onSpeed 把本次生成速度喂给账号池，供「快号优先」排序使用。
+	onSpeed func(providerID, accountID string, tokens int, elapsed time.Duration)
 
 	// latencyMS 记录本次上游耗时，写进逐请求明细。
 	latencyMS int64
@@ -539,9 +588,59 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	if usageModel == "" {
 		usageModel = c.defaultModel
 	}
-	recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	if c.clientGone {
+		// 客户端取消：计入请求数，但不计入失败（不是上游或网关的错）。
+		addUsageCanceled(usageProvider, usageModel)
+	} else {
+		recordUsageStat(usageProvider, usageModel, ok, u.counts())
+	}
+	status := c.status
+	if status == 0 && ok {
+		status = 200
+	}
+	if status == 0 && c.lastFailStatus != 0 {
+		status = c.lastFailStatus
+	}
+	at := time.Now().UnixMilli()
+	start := c.started.UnixMilli()
+	if start <= 0 || start > at {
+		start = at
+	}
+	lat := c.latencyMS
+	if lat <= 0 {
+		lat = at - start
+	}
+	cost, priced := 0.0, false
+	if u.HasUsageInfo() {
+		cost, priced = estimateCostYuan(usageModel, u.In, u.Out, u.CacheRead, u.HasCacheInfo(), time.UnixMilli(at))
+	}
+	recordUsageEvent(usageEvent{
+		At: at, Start: start,
+		Provider: usageProvider, Account: c.accountID, Model: usageModel,
+		KeyID: c.keyID, OK: ok, Status: status, ClientGone: c.clientGone,
+		In: u.In, Out: u.Out, UsageKnown: u.HasUsageInfo(),
+		CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheKnown: u.HasCacheInfo(),
+		Credit: u.Credit, CostYuan: cost, CostKnown: priced, LatencyMS: lat, Stream: c.stream,
+	})
+	if c.keyID != "" {
+		// 配额按「输入 + 输出」计；失败请求不扣，避免上游抖动把额度烧光。
+		// 上游没报 usage 时按请求预估结算 —— 未知用量不能当成免费。
+		if ok {
+			tokens := int64(u.In + u.Out)
+			if !u.HasUsageInfo() || tokens <= 0 {
+				tokens = c.estimatedTokens
+				if tokens <= 0 {
+					tokens = 1
+				}
+			}
+			c.settleKeyUsage(true, tokens)
+		} else {
+			c.settleKeyUsage(false, 0)
+		}
+	}
 	if c.creditStats && c.accountID != "" {
-		recordAccountUsage(usageProvider, c.accountID, ok, u)
+		// 客户端取消不算失败：ok 传 true 只避免 Errors+1。
+		recordAccountUsage(usageProvider, c.accountID, ok || c.clientGone, u)
 	}
 	// 缓存命中写进日志：这是判断「省积分改动有没有效果」最直接的证据。
 	// 只在成功且上游报过缓存字段时打，避免刷无意义的行。
@@ -556,6 +655,12 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 				c.onCacheRate(u.CacheRead, int64(u.In), true)
 			}
 		}
+	}
+
+	// 生成速度：成功且确有输出时采样。非流式请求的 elapsed 里包含首字等待，
+	// 比真实吐字速度略低，但有 50 token 的样本门槛兜底，只影响排序不影响正确性。
+	if ok && c.onSpeed != nil && u.Out >= 50 && c.accountID != "" {
+		c.onSpeed(usageProvider, c.accountID, u.Out, time.Since(c.started))
 	}
 
 	// 把真实 token 数喂给选号调度器。
@@ -584,10 +689,11 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	//   累计 → 「这个号总共花了多少」
 	//   明细 → 「刚才那一次花了多少」
 	row := RequestLogRow{
-		Provider:  usageProvider,
-		Account:   c.accountID,
-		Model:     usageModel,
-		OK:        ok,
+		Provider:   usageProvider,
+		Account:    c.accountID,
+		Model:      usageModel,
+		OK:         ok,
+		ClientGone: c.clientGone,
 		In:        u.In,
 		Out:       u.Out,
 		CacheRead: u.CacheRead,
@@ -604,18 +710,90 @@ func (c *usageCtx) record(usageProvider, usageModel string, ok bool, u usageToke
 	recordRequestLog(row)
 }
 
-// fail 记一次失败（没有 token）。providerID/model 传空则用默认值；传一个参数时两者都取默认。
+// settleKeyUsage 结算准入时预留的配额。
+//
+// 成功时把预留换成实际（或预估）用量；失败只释放预留，不扣额度。
+// 没有预留的路径（测试等）退回直接记账。
+func (c *usageCtx) settleKeyUsage(ok bool, tokens int64) {
+	if c == nil || c.keyID == "" {
+		return
+	}
+	if c.keyReservation != nil {
+		if ok {
+			c.keyReservation.settle(tokens)
+		} else {
+			c.keyReservation.cancel()
+		}
+		c.keyReservation = nil
+		return
+	}
+	if ok {
+		recordKeyUsage(c.keyID, tokens)
+	}
+}
+
+// releaseKeyReservation 在请求结束仍未结算时释放预留（defer 用）。
+func (c *usageCtx) releaseKeyReservation() {
+	if c != nil && c.keyReservation != nil {
+		c.keyReservation.cancel()
+		c.keyReservation = nil
+	}
+}
+
+// noteAttemptFailure 只记录「这一轮上游失败了」，不封账。
+// 换号成功时后续 record 仍会正常写一条成功记录；整条请求耗尽时
+// fail() 会使用这里保存的最后一个失败目标。
+func (c *usageCtx) noteAttemptFailure(providerID, model string, status int) {
+	if c == nil || c.done {
+		return
+	}
+	c.lastFailProvider = providerID
+	c.lastFailModel = model
+	c.lastFailStatus = status
+}
+
+// fail 记一次最终失败（没有 token）。providerID/model 传空则用最近一次
+// 尝试失败的记录或默认值。
 func (c *usageCtx) fail(usageProviderAndModel ...string) {
 	var p, m string
 	if len(usageProviderAndModel) >= 2 {
 		p, m = usageProviderAndModel[0], usageProviderAndModel[1]
+	} else if c != nil {
+		p, m = c.lastFailProvider, c.lastFailModel
 	}
 	c.record(p, m, false, usageTokens{})
+}
+
+// sseFrameIsError 判断一帧是否是协议层错误事件。
+//
+// OpenAI Chat：{"error":{...}}；Responses：type=response.failed / error；
+// Anthropic：type=error。收到这些帧时，后面的 EOF 不能当成功。
+func sseFrameIsError(data []byte) bool {
+	var probe struct {
+		Type  string          `json:"type"`
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(data, &probe) != nil {
+		return false
+	}
+	if len(probe.Error) > 0 && string(probe.Error) != "null" {
+		return true
+	}
+	switch probe.Type {
+	case "error", "response.failed", "response.error":
+		return true
+	}
+	return false
 }
 
 // observeTools 从一帧里收集工具调用分片与 finish_reason。
 func (s *sseInspector) observeTools(data []byte) {
 	var ch struct {
+		// Anthropic 的结束标记：message_stop 事件，或 message_delta 里的 stop_reason。
+		Type  string `json:"type"`
+		Delta struct {
+			StopReason string `json:"stop_reason"`
+		} `json:"delta"`
 		Choices []struct {
 			Delta struct {
 				ToolCalls []any `json:"tool_calls"`
@@ -625,6 +803,18 @@ func (s *sseInspector) observeTools(data []byte) {
 	}
 	if json.Unmarshal(data, &ch) != nil {
 		return
+	}
+	if ch.Type == "message_stop" || (ch.Type == "message_delta" && ch.Delta.StopReason != "") {
+		s.done = true
+	}
+	// Responses API 的合法终态：completed / incomplete 都是「上游已结束」；
+	// failed / error 是业务失败，必须记失败而不是截断成功。
+	switch ch.Type {
+	case "response.completed", "response.incomplete":
+		s.done = true
+	case "response.failed", "response.error":
+		s.done = true
+		s.failed = true
 	}
 	for _, c := range ch.Choices {
 		if len(c.Delta.ToolCalls) > 0 {
@@ -637,6 +827,7 @@ func (s *sseInspector) observeTools(data []byte) {
 		}
 		if c.FinishReason != "" {
 			s.finish = c.FinishReason
+			s.done = true
 		}
 	}
 }

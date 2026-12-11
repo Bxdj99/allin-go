@@ -466,6 +466,32 @@ func (s *Server) syncTargets(cfg *config.Config, providerID string) ([]*config.P
 	return out, nil
 }
 
+// providerSourceFingerprint 概括「目录结果来自哪个上游来源」。
+//
+// 包含地址、类型、供应商级 Key 与每个账号的代次/凭据/UID。
+// 提交目录结果前比对它，来源变了就丢弃旧结果，避免同 ID 换了上游后
+// 旧来源的模型混进新目录。
+func providerSourceFingerprint(p *config.Provider) string {
+	if p == nil {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(p.ID)
+	b.WriteByte(0)
+	b.WriteString(p.Kind)
+	b.WriteByte(0)
+	b.WriteString(p.BaseURL)
+	b.WriteByte(0)
+	b.WriteString(p.APIKey)
+	for _, a := range p.Accounts {
+		if a == nil {
+			continue
+		}
+		fmt.Fprintf(&b, "\x01%s\x00%d\x00%s\x00%s", a.ID, a.Rev, a.Access, a.UID)
+	}
+	return b.String()
+}
+
 // handleProviderCatalog 只读预览：拉目录但不写配置。
 //
 //	GET /api/providers/catalog?providerId=xxx
@@ -544,10 +570,20 @@ func (s *Server) handleProviderSync(w http.ResponseWriter, r *http.Request) {
 	rows := make([]syncRow, 0, len(targets))
 	anyOK := false
 	changed := false
+	// 目录拉取要打上游，期间用户可能改供应商来源或换账号。
+	// 先记下发起时的来源指纹，提交时只合并目录字段，来源变了就丢弃。
+	type pendingCatalog struct {
+		providerID  string
+		fingerprint string
+		ids         []string
+		meta        map[string]any
+	}
+	var pending []pendingCatalog
 
 	for _, p := range targets {
 		row := syncRow{ProviderID: p.ID, Kind: p.Kind, Added: []string{}, Kept: []string{}, Total: len(p.Models)}
 
+		fp := providerSourceFingerprint(p)
 		ctx, cancel := context.WithTimeout(r.Context(), syncTimeout)
 		ids, warn, ferr := s.syncProviderModels(ctx, p)
 		cancel()
@@ -567,23 +603,44 @@ func (s *Server) handleProviderSync(w http.ResponseWriter, r *http.Request) {
 		row.Warning = warn
 		anyOK = true
 
-		if len(added) > 0 {
-			p.Models = merged
-			changed = true
-		}
+		var meta map[string]any
 		// 模型元数据（推理档位等参数取值）随目录一起落地。
 		// 即便模型名没有新增也要写：元数据可能变了（上游调整了可选档位）。
 		if raw, ok := s.pendingModelMeta.LoadAndDelete(p.ID); ok {
-			if meta, ok := raw.(map[string]any); ok && len(meta) > 0 {
-				p.ModelMeta = meta
-				changed = true
+			if m, ok := raw.(map[string]any); ok && len(m) > 0 {
+				meta = m
 			}
+		}
+		if len(added) > 0 || meta != nil {
+			pending = append(pending, pendingCatalog{
+				providerID: p.ID, fingerprint: fp, ids: ids, meta: meta,
+			})
+			changed = true
 		}
 		rows = append(rows, row)
 	}
 
-	if changed {
-		if err := s.store.Save(cfg); err != nil {
+	if len(pending) > 0 {
+		err := s.store.Update(func(fresh *config.Config) error {
+			for _, pc := range pending {
+				fp := fresh.FindProvider(pc.providerID)
+				if fp == nil {
+					continue
+				}
+				// 来源（地址/凭据/账号代次）已变：这份目录不再可信。
+				if providerSourceFingerprint(fp) != pc.fingerprint {
+					log.Printf("[CATALOG] %s 来源在同步期间变化，丢弃本次目录结果", pc.providerID)
+					continue
+				}
+				merged, _, _ := mergeModels(fp.Models, pc.ids)
+				fp.Models = merged
+				if pc.meta != nil {
+					fp.ModelMeta = pc.meta
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok": false, "error": "保存配置失败: " + err.Error(), "providers": rows,
 			})
@@ -621,6 +678,7 @@ func (s *Server) StartAutoSyncModels(ctx context.Context) {
 	}
 
 	for _, p := range targets {
+		sourceFP := providerSourceFingerprint(p)
 		ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 		ids, warn, err := s.syncProviderModels(ctx, p)
 		cancel()
@@ -632,23 +690,32 @@ func (s *Server) StartAutoSyncModels(ctx context.Context) {
 			log.Printf("自动同步模型目录 [%s]: %s", p.ID, warn)
 		}
 
-		// 重新取快照再改：同步期间面板可能改过配置，直接写旧副本会把改动冲掉。
-		fresh := s.store.Snapshot()
-		fp := fresh.FindProvider(p.ID)
-		if fp == nil {
-			continue
-		}
-		merged, added, _ := mergeModels(fp.Models, ids)
-		if len(added) == 0 {
-			log.Printf("自动同步模型目录 [%s]: 无新增（上游 %d 个，配置 %d 个）", p.ID, len(ids), len(fp.Models))
-			continue
-		}
-		fp.Models = merged
-		if err := s.store.Save(fresh); err != nil {
+		// 只提交目录字段，并校验来源未变：同步期间面板可能改过
+		// 供应商地址/账号，旧来源拉回的模型不能混进新目录。
+		addedN := 0
+		totalN := 0
+		err = s.store.Update(func(fresh *config.Config) error {
+			fp := fresh.FindProvider(p.ID)
+			if fp == nil || providerSourceFingerprint(fp) != sourceFP {
+				return nil
+			}
+			merged, added, _ := mergeModels(fp.Models, ids)
+			if len(added) == 0 {
+				return nil
+			}
+			fp.Models = merged
+			addedN, totalN = len(added), len(merged)
+			return nil
+		})
+		if err != nil {
 			log.Printf("自动同步模型目录 [%s]: 保存失败: %v", p.ID, err)
 			continue
 		}
-		log.Printf("自动同步模型目录 [%s]: 新增 %d 个，共 %d 个", p.ID, len(added), len(merged))
+		if addedN > 0 {
+			log.Printf("自动同步模型目录 [%s]: 新增 %d 个，共 %d 个", p.ID, addedN, totalN)
+		} else {
+			log.Printf("自动同步模型目录 [%s]: 无新增（上游 %d 个）", p.ID, len(ids))
+		}
 	}
 }
 

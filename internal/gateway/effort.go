@@ -133,7 +133,38 @@ func resolveEffort(cfg *config.Config, modelSuffix string, body map[string]json.
 		if json.Unmarshal(raw, &r) == nil {
 			var v string
 			if json.Unmarshal(r["effort"], &v) == nil && validEffort(v) {
-				return v
+				return canonicalEffort(v)
+			}
+		}
+	}
+	// Claude Code 2.1.3xx 的新形态：thinking.type="adaptive" +
+	// output_config.effort="max"。旧代码只认 reasoning_effort，导致 max 被
+	// 静默丢弃，上游按默认档位跑 —— 表现就是「选了 max 但不思考」。
+	if raw, ok := body["output_config"]; ok {
+		var o map[string]json.RawMessage
+		if json.Unmarshal(raw, &o) == nil {
+			var v string
+			if json.Unmarshal(o["effort"], &v) == nil && validEffort(v) {
+				return canonicalEffort(v)
+			}
+		}
+	}
+	// Anthropic 的 thinking 块：enabled/adaptive 都表示要思考。
+	// 旧客户端只给 thinking.budget_tokens，这里按预算折算档位；adaptive 没有
+	// 预算，按 high 处理（输出配置里的 effort 优先，见上）。
+	if raw, ok := body["thinking"]; ok {
+		var t struct {
+			Type         string `json:"type"`
+			BudgetTokens int    `json:"budget_tokens"`
+		}
+		if json.Unmarshal(raw, &t) == nil {
+			switch t.Type {
+			case "enabled":
+				return effortFromBudget(t.BudgetTokens)
+			case "adaptive":
+				return "high"
+			case "disabled":
+				return "off"
 			}
 		}
 	}
@@ -142,6 +173,55 @@ func resolveEffort(cfg *config.Config, modelSuffix string, body map[string]json.
 		return cfg.Reasoning.Effort
 	}
 	return ""
+}
+
+// effortOverrideExplicit 表示「用户在模型名后缀或全局 force 模式里明确指定了档位」。
+// 只有这种时候才应该把原生 Anthropic 的 thinking 改写成手动预算；
+// 跟随客户端请求时应保留 adaptive/display 等原字段。
+func effortOverrideExplicit(cfg *config.Config, modelSuffix string) bool {
+	if modelSuffix != "" {
+		return true
+	}
+	return cfg != nil && cfg.Reasoning.Mode == "force" && cfg.Reasoning.Effort != ""
+}
+
+// hasNativeThinking 判断客户端请求体里是否已经带了原生思考字段。
+func hasNativeThinking(body []byte) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return false
+	}
+	if raw, ok := m["thinking"]; ok && len(raw) > 0 && string(raw) != "null" {
+		return true
+	}
+	if raw, ok := m["output_config"]; ok {
+		var o map[string]json.RawMessage
+		if json.Unmarshal(raw, &o) == nil {
+			if v, ok := o["effort"]; ok && len(v) > 0 && string(v) != `""` {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// effortFromBudget 把 Anthropic thinking.budget_tokens 折算成内部档位。
+// 只用于旧客户端；新客户端直接给 output_config.effort。
+func effortFromBudget(budget int) string {
+	switch {
+	case budget <= 0:
+		return "high"
+	case budget <= 2048:
+		return "low"
+	case budget <= 8192:
+		return "medium"
+	case budget <= 24576:
+		return "high"
+	case budget <= 49152:
+		return "xhigh"
+	default:
+		return "max"
+	}
 }
 
 // canonicalEffort 把档位统一成内部写法：关闭一律叫 "off"。

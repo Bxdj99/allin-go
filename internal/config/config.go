@@ -81,10 +81,56 @@ type Server struct {
 	// 如果你更在意性能或不想在磁盘上留记录，可以关掉——
 	// 关闭后不再累加新数据，已有数据保留不动。
 	CreditStats *bool `json:"creditStats,omitempty"`
+	// PricingOverride 是面板贴进去的价目覆盖 JSON（结构同 pricing.json），
+	// 空串表示用内置官方价目。
+	PricingOverride string `json:"pricingOverride,omitempty"`
 	// MaxOutputTokens 是输出 token 上限。0 表示不改写客户端请求。
 	// 设为正数时，请求里的 max_tokens / max_completion_tokens 会被封到这个值以内
 	// （只在客户端传得更大时才下调，不会把小的改大）。
 	MaxOutputTokens *int `json:"maxOutputTokens,omitempty"`
+	// RequestBudgetMS 是整个请求的总时限（含换号重试），默认 15 分钟，最高 30 分钟。
+	RequestBudgetMS Millis `json:"requestBudgetMs,omitempty"`
+	// AttemptBudgetMS 是单次尝试的窗口，默认 5 分钟，最高 5 分钟。
+	// 首字节仍有 20 秒硬上限；这个窗口主要防「拿到响应头后彻底卡住」。
+	AttemptBudgetMS Millis `json:"attemptBudgetMs,omitempty"`
+}
+
+// Millis 是毫秒数；兼容旧配置里的十进制字符串（例如 "300000"）。
+// 直接声明成 int64 会让含字符串的老配置在启动解码时失败，进程起不来。
+type Millis int64
+
+func (m *Millis) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" || s == "" {
+		*m = 0
+		return nil
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		*m = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("毫秒预算必须是整数或十进制字符串: %q", s)
+	}
+	*m = Millis(n)
+	return nil
+}
+
+// BudgetMap 把两个预算字段交给 gateway 的 RequestBudget/AttemptBudget。
+// 没有配置时返回空 map，由 request_timing.go 里的默认值兜底。
+func (s *Server) BudgetMap() map[string]any {
+	m := map[string]any{}
+	if s != nil && s.RequestBudgetMS > 0 {
+		m["requestBudgetMs"] = int64(s.RequestBudgetMS)
+	}
+	if s != nil && s.AttemptBudgetMS > 0 {
+		m["attemptBudgetMs"] = int64(s.AttemptBudgetMS)
+	}
+	return m
 }
 
 // CreditReserveEnabled 返回切号保底是否开启（未配置视为关闭）。
@@ -174,6 +220,13 @@ type Account struct {
 	MachineID  string `json:"machineId,omitempty"`
 	PublicKey  string `json:"publicKey,omitempty"`
 	PrivateKey string `json:"privateKey,omitempty"` // 敏感：不要外发
+
+	// Rev 是账号代次，每次凭据/身份字段变化时由 Store 自动 +1。
+	//
+	// 用途：续期、保活、签到这类异步任务在发起时记下 Rev，
+	// 回写时只在 Rev 仍相同的情况下合并结果。否则同 ID 重新登录
+	// 后，旧任务的结果会覆盖新凭据。
+	Rev int64 `json:"rev,omitempty"`
 }
 
 // IsEnabled 默认启用。
@@ -462,12 +515,27 @@ func (sc ScheduleConfig) Hours() []int {
 }
 
 // APIKey 是发给客户端的调用凭据（可与主网关口令并存）。
+//
+// 限额字段（2026-12 从 38 服务器 keysvc 移植）：
+//   - ExpiresAt 毫秒时间戳；0 表示永不过期；
+//   - QuotaTokens 累计 token 上限；0 表示不限；
+//   - DailyQuota 每日 token 上限；0 表示不限；
+//   - IPAllowlist 允许的 IP/CIDR；空表示不限制；
+//   - Models 允许的模型白名单；空表示不限制，支持 `*` 后缀通配。
+//
+// 实际用量不写进配置文件：每次请求都回写整份 config 既慢又容易和面板编辑
+// 互相覆盖，单独落在 key-usage.json（见 gateway/key_usage.go）。
 type APIKey struct {
-	ID        string `json:"id"`
-	Note      string `json:"note,omitempty"`
-	Key       string `json:"key"`
-	Enabled   *bool  `json:"enabled,omitempty"`
-	CreatedAt int64  `json:"createdAt,omitempty"`
+	ID          string   `json:"id"`
+	Note        string   `json:"note,omitempty"`
+	Key         string   `json:"key"`
+	Enabled     *bool    `json:"enabled,omitempty"`
+	CreatedAt   int64    `json:"createdAt,omitempty"`
+	ExpiresAt   int64    `json:"expiresAt,omitempty"`
+	QuotaTokens int64    `json:"quotaTokens,omitempty"`
+	DailyQuota  int64    `json:"dailyQuota,omitempty"`
+	IPAllowlist []string `json:"ipAllowlist,omitempty"`
+	Models      []string `json:"models,omitempty"`
 }
 
 // IsEnabled 默认启用。
@@ -526,7 +594,24 @@ type Store struct {
 	// 空表示没有影子路径（普通单文件部署）。
 	mirror string
 	cfg    *Config
+	// gen 是配置代次：每次成功落盘后 +1。异步任务可用它判断
+	// 「我拿到快照之后，配置是否已经被别人改过」。
+	gen uint64
+	// mirrorErr 记录最近一次影子配置写失败的原因（空表示正常）。
+	// 主文件已成功、但模块副本没同步时，接口应把这件事告诉用户，
+	// 否则重启后可能出现「设置回退」而无人知情。
+	mirrorErr string
 }
+
+// MirrorError 返回影子配置最近一次写失败的原因（空表示正常）。
+func (s *Store) MirrorError() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.mirrorErr
+}
+
+// ErrConfigConflict 表示条件更新所依赖的代次已经过期。
+var ErrConfigConflict = errors.New("配置已被其他操作更新")
 
 // NewStore 打开（必要时创建）配置文件。
 func NewStore(path string) (*Store, error) {
@@ -580,11 +665,11 @@ func (s *Store) load() error {
 	}
 	s.cfg = cfg
 	if len(raw) == 0 || firstRun {
-		if err := s.saveLocked(); err != nil {
+		if err := s.saveConfigLocked(cfg); err != nil {
 			return err
 		}
 	}
-	// 已有配置升级上来时走不到上面的 saveLocked，哨兵文件可能不存在。
+	// 已有配置升级上来时走不到上面的 saveConfigLocked，哨兵文件可能不存在。
 	// shell 侧读不到哨兵会回退成默认值（把用户手动关掉的自动任务又打开），
 	// 所以加载后无条件重写一次；幂等且很便宜。
 	_ = s.writeScheduleStateLocked()
@@ -642,29 +727,171 @@ func generateKey() string {
 	return "mp-" + hex.EncodeToString(buf)
 }
 
+// cloneConfig 深拷贝一份配置；失败返回 nil。
+func cloneConfig(cfg *Config) *Config {
+	if cfg == nil {
+		return nil
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil
+	}
+	out := &Config{}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return nil
+	}
+	return out
+}
+
 // Snapshot 返回一份深拷贝，调用方可以随便改。
 func (s *Store) Snapshot() *Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	clone, _ := json.Marshal(s.cfg)
-	out := &Config{}
-	_ = json.Unmarshal(clone, out)
-	return out
+	return cloneConfig(s.cfg)
+}
+
+// SnapshotWithGen 返回深拷贝和当前代次，供「读-改-条件写」使用。
+func (s *Store) SnapshotWithGen() (*Config, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneConfig(s.cfg), s.gen
+}
+
+// Generation 返回当前配置代次。
+func (s *Store) Generation() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gen
 }
 
 // Path 返回配置文件路径。
 func (s *Store) Path() string { return s.path }
 
 // Save 落盘（先写临时文件再 rename，避免半截文件）。
+//
+// 关键顺序：只有主文件写成功后才替换内存里的 s.cfg。
+// 旧实现先发布内存指针再写盘，写失败时调用方收到错误，
+// 但后续读取已经能看到被拒绝的配置，重启又回退 —— 状态自相矛盾。
 func (s *Store) Save(cfg *Config) error {
+	if cfg == nil {
+		return errors.New("配置为空")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cfg = cfg
-	return s.saveLocked()
+	return s.saveCandidateLocked(cfg)
 }
 
-func (s *Store) saveLocked() error {
-	raw, err := json.MarshalIndent(s.cfg, "", "  ")
+// SaveIfGen 只在配置代次仍等于 gen 时保存，否则返回 ErrConfigConflict。
+func (s *Store) SaveIfGen(cfg *Config, gen uint64) error {
+	if cfg == nil {
+		return errors.New("配置为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return ErrConfigConflict
+	}
+	return s.saveCandidateLocked(cfg)
+}
+
+// Update 在锁内对当前配置做字段级修改，成功落盘后才发布。
+//
+// 异步任务回写结果时应使用它：fn 拿到的是「此刻」的配置，
+// 只合并自己负责的字段，不会用发起任务时的旧快照覆盖别人的编辑。
+func (s *Store) Update(fn func(*Config) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	candidate := cloneConfig(s.cfg)
+	if candidate == nil {
+		candidate = &Config{}
+	}
+	if err := fn(candidate); err != nil {
+		return err
+	}
+	return s.saveCandidateLocked(candidate)
+}
+
+// saveCandidateLocked 先把候选配置写盘，成功后才替换内存指针。
+func (s *Store) saveCandidateLocked(candidate *Config) error {
+	published := cloneConfig(candidate)
+	if published == nil {
+		return errors.New("配置序列化失败")
+	}
+	normalizeAccountRevs(s.cfg, published)
+	if err := s.saveConfigLocked(published); err != nil {
+		return err
+	}
+	s.cfg = published
+	s.gen++
+	return nil
+}
+
+// normalizeAccountRevs 在保存前维护账号代次。
+//
+// 只有凭据/身份字段变化才 +1；改名、启停、签到结果等不影响代次。
+// 这样异步任务可以用 Rev 判断「还是不是发起时那个账号」。
+func normalizeAccountRevs(prev, next *Config) {
+	if next == nil {
+		return
+	}
+	prevByKey := map[string]*Account{}
+	if prev != nil {
+		for _, p := range prev.Providers {
+			if p == nil {
+				continue
+			}
+			for _, a := range p.Accounts {
+				if a != nil {
+					prevByKey[p.ID+"\x00"+a.ID] = a
+				}
+			}
+		}
+	}
+	for _, p := range next.Providers {
+		if p == nil {
+			continue
+		}
+		for _, a := range p.Accounts {
+			if a == nil {
+				continue
+			}
+			old := prevByKey[p.ID+"\x00"+a.ID]
+			if old == nil {
+				if a.Rev <= 0 {
+					a.Rev = 1
+				}
+				continue
+			}
+			if accountIdentityChanged(old, a) {
+				if a.Rev < old.Rev+1 {
+					a.Rev = old.Rev + 1
+				}
+			} else if a.Rev < old.Rev {
+				a.Rev = old.Rev
+			}
+		}
+	}
+}
+
+// accountIdentityChanged 判断两个同 ID 账号是否已经不是同一代。
+func accountIdentityChanged(a, b *Account) bool {
+	return a.Access != b.Access ||
+		a.Refresh != b.Refresh ||
+		a.Type != b.Type ||
+		a.UID != b.UID ||
+		a.Domain != b.Domain ||
+		a.Realm != b.Realm ||
+		a.Email != b.Email ||
+		a.Expires != b.Expires ||
+		a.DeviceID != b.DeviceID ||
+		a.MachineID != b.MachineID ||
+		a.PublicKey != b.PublicKey ||
+		a.PrivateKey != b.PrivateKey
+}
+
+// saveConfigLocked 把指定配置写盘（调用方已持有锁）。
+func (s *Store) saveConfigLocked(cfg *Config) error {
+	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -689,11 +916,14 @@ func (s *Store) saveLocked() error {
 	if s.mirror != "" && s.mirror != s.path {
 		pending := mirrorStagingPath(s.mirror)
 		if err := writeFileAtomic(pending, raw, 0o644); err != nil {
+			s.mirrorErr = err.Error()
 			log.Printf("配置中转文件写入失败（%s）: %v；权威盘可能落后，下次重启会回退", pending, err)
+		} else {
+			s.mirrorErr = ""
 		}
 	}
 	// 哨兵文件不是主配置，写失败不能影响保存结果（旧版脚本还能靠回退跑）。
-	_ = s.writeScheduleStateLocked()
+	_ = s.writeScheduleStateForLocked(cfg)
 	return nil
 }
 
@@ -764,15 +994,23 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 //	checkinHours=9,21
 const ScheduleStateName = "schedule.state"
 
-// writeScheduleStateLocked 写自动任务哨兵文件（调用方已持有锁）。
+// writeScheduleStateLocked 写当前内存配置对应的哨兵文件（调用方已持有锁）。
 func (s *Store) writeScheduleStateLocked() error {
+	return s.writeScheduleStateForLocked(s.cfg)
+}
+
+// writeScheduleStateForLocked 写指定配置对应的哨兵文件。
+//
+// 保存时必须传「即将落盘的候选配置」：saveCandidateLocked 在写盘成功前
+// 不会替换 s.cfg，若这里读 s.cfg 会把上一版开关写进哨兵。
+func (s *Store) writeScheduleStateForLocked(cfg *Config) error {
 	auto := 0
-	if s.cfg != nil && s.cfg.Schedule.AutoCheckinEnabled() {
+	if cfg != nil && cfg.Schedule.AutoCheckinEnabled() {
 		auto = 1
 	}
 	var hours []int
-	if s.cfg != nil {
-		hours = s.cfg.Schedule.Hours()
+	if cfg != nil {
+		hours = cfg.Schedule.Hours()
 	} else {
 		hours = []int{9, 21}
 	}

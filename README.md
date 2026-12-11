@@ -63,13 +63,17 @@ DeepSeek、OpenAI、Anthropic、OpenRouter、SiliconFlow、腾讯混元、智谱
 ### 作为 KernelSU 模块
 
 ```bash
-# 打包（需要 Go 1.24+）
-go build -trimpath -ldflags "-s -w" -o allin .
-mkdir -p module/bin && cp allin module/bin/
-cd module && zip -r ../AllIn-Go.zip .
+# 打包（需要 Go 1.24+）。必须用 build.sh：
+# 它会注入版本号、锁定 linux/arm64，并把 update.sh 打进包里。
+./build.sh
 ```
 
-刷入模块后：`service.sh` 负责开机解包、降权到 `uid 2000` 启动、每 30 秒查端口（掉线自愈）、09/21 点签到。
+不要按「手工 go build + zip」打包：不注入版本号会得到 `dev` 版本，
+在线更新永远判不出新旧；宿主机架构的二进制在手机上直接 Exec format error。
+
+刷入模块后：`service.sh` 负责开机解包、降权到 `uid 2000` 启动、
+按端口 + 进程身份 + `/api/health` 三重探活（掉线自愈）、09/21 点签到。
+在线更新只接受带 Ed25519 签名的包（同名 `.sig`），未签名或验签失败一律不安装。
 
 管理面板：`http://127.0.0.1:3425/`（带 `#key=<authKey>` 自动登录）
 

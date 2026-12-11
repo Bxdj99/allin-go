@@ -438,7 +438,8 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 
 		client, cerr := deepseekweb.NewClient(acct.Key())
 		if cerr != nil {
-			uc.fail(p.ID, realModel)
+			// 只记尝试失败，后续换号成功仍要正常结算。
+			uc.noteAttemptFailure(p.ID, realModel, 0)
 			s.pool.Fail(p.ID, acct.ID, 0, cerr.Error())
 			lastErr = cerr
 			continue
@@ -470,19 +471,34 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 		if rerr != nil {
 			entry.fail()
 			dsSessions.release(key, entry)
-			s.pool.Fail(p.ID, acct.ID, dsStatusOf(rerr), truncate(rerr.Error(), 160))
+			// 客户端主动断开：不冷却账号、不换号。
+			if errors.Is(r.Context().Err(), context.Canceled) {
+				uc.clientGone = true
+				uc.record(p.ID, realModel, false, dsUsageOf(st))
+				quality.RecordError(errClientGone)
+				log.Printf("[CLIENT-GONE] %s/%s 客户端断开，停止转发", p.ID, acct.ID)
+				return
+			}
+			dsStatus := dsStatusOf(rerr)
+			quality.RecordError(classifyUpstreamError(dsStatus, truncate(rerr.Error(), 200),
+				dsStatus == http.StatusUnauthorized || dsStatus == http.StatusForbidden,
+				dsStatus == http.StatusTooManyRequests, false))
+			s.pool.Fail(p.ID, acct.ID, dsStatus, truncate(rerr.Error(), 160))
 			lastErr = rerr
 			// 已经流出正文（可能还带了用量）时按实际用量记，否则只记失败
-			uc.record(p.ID, realModel, false, dsUsageOf(st))
 			if relay.started {
+				uc.record(p.ID, realModel, false, dsUsageOf(st))
 				// 已经把响应头发给客户端，改不了状态码，只能断流（客户端读到 EOF 会当结束）
 				log.Printf("DeepSeek 网页版流中断: %v", rerr)
 				return
 			}
 			if !dsRetryable(rerr) {
+				uc.record(p.ID, realModel, false, dsUsageOf(st))
 				s.fail(w, dsGatewayStatus(rerr), "DeepSeek 网页版上游失败: "+rerr.Error())
 				return
 			}
+			// 可重试：只记尝试失败，不封账；换号成功后由下面正常结算。
+			uc.noteAttemptFailure(p.ID, realModel, dsStatusOf(rerr))
 			continue
 		}
 
@@ -512,7 +528,7 @@ func dsUsageOf(st *deepseekweb.StreamState) usageTokens {
 	if st == nil || st.Usage <= 0 {
 		return usageTokens{}
 	}
-	return usageTokens{Total: int(st.Usage), Out: int(st.Usage)}
+	return usageTokens{Total: int(st.Usage), Out: int(st.Usage), hasUsage: true}
 }
 
 // dsStatusOf 取上游 HTTP 状态码（没有就当 0，交给账号池按网络错误处理）。

@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.164.0-go
-versionCode=219800
+version=v1.166.7-go
+versionCode=219819
 author=M0SS
-description=**v1.164.0 登录不再挤掉网关面板**：①OAuth 回调页去掉自动 location.href 跳回面板，改为静止回调页 + postMessage + 用户主动点的「切回网关面板」按钮；②「在浏览器打开」改新标签打开，网关页留在原地；③面板 onBackToPanel 兜底：visibilitychange / pageshow(bfcache) / focus 三处触发，切回来无条件恢复浮条并即时查登录态。承接 v1.163.0 登录竞态修复与流式复读熔断。
+description=**v1.166.7 修复历史压缩摘要被模型复读**：压缩摘要改为写入 tool 结果（保留 tool_calls 与 WorkBuddy 签名），不再以 assistant 文本插入历史，避免模型把摘要当成自己上一句而提前结束回合。

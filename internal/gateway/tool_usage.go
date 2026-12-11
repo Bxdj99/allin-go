@@ -243,7 +243,11 @@ func (s *Server) handleToolUsage(w http.ResponseWriter, r *http.Request) {
 		toolUsageTable = map[string]*toolUsageStat{}
 		toolUsageMu.Unlock()
 		toolUsageRequests.Store(0)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已清零"})
+		// 工具统计与质量统计共用 quality-stats.json：
+		// 只清内存不标脏的话，异常退出后重启会把旧数据读回来。
+		markQualityDirty()
+		FlushQuality()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "已清零", "persisted": true})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET/POST"})
 	}

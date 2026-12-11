@@ -50,9 +50,9 @@ func TestSSEInspectorNoTripOnVaried(t *testing.T) {
 
 func TestSSEDeltaText(t *testing.T) {
 	cases := []struct {
-		data         string
-		wantThink    string
-		wantText     string
+		data      string
+		wantThink string
+		wantText  string
 	}{
 		{`{"choices":[{"delta":{"reasoning_content":"thinking...","content":"answer"}}]}`, "thinking...", "answer"},
 		{`{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}`, "", "hello"},

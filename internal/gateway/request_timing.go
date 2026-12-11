@@ -29,7 +29,18 @@ const (
 	// 默认与上限（毫秒）。
 	defaultRequestBudgetMS = 15 * 60 * 1000
 	maxRequestBudgetMS     = 30 * 60 * 1000
-	defaultAttemptBudgetMS = 60 * 1000
+	// 单次尝试默认 5 分钟。
+	//
+	// 2026-12-10 修：原来默认 60 秒，把「一次很长的推理流」当成卡死换号。
+	// 实测 deepseek-v4.1-flash 在 max 档生成一个完整 HTML 页面时，光是思考就
+	// 超过 60 秒，流被 deadline 准时切断，翻译器只收到 thinking、没有正文，
+	// 又因为没见过 finish_reason 而收尾成 end_turn —— 客户端看到一条
+	// 「只有思考、没有回答」的消息，重试几次都撞同一堵墙。
+	//
+	// 换号要防的是「一个号卡死」，首字节已由 ResponseHeaderTimeout(20s) 兜底；
+	// 拿到响应头后还在持续出字，就不该按失败处理。总预算 15 分钟仍是硬上限，
+	// 这里把单次窗口放宽到 5 分钟（上限），给长推理留足时间，也仍能换 2~3 个号。
+	defaultAttemptBudgetMS = 5 * 60 * 1000
 	maxAttemptBudgetMS     = 5 * 60 * 1000
 )
 

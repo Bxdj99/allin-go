@@ -21,6 +21,12 @@ import (
 //   - 最近 N 组永远不压缩（当前任务上下文）
 //   - 每个 tool_call_id 在压缩后要么仍有对应 tool 消息，要么调用声明一起去掉
 //   - 压缩后仍走一遍 sanitizeToolPairs 做最终校验
+//
+// 输出形态（2026-12-11 改）：保留 assistant 的 tool_calls 原文（含 WorkBuddy
+// 签名 extra_fields），只把 tool 结果的内容换成摘要。之前是把整组换成一条
+// role=assistant 的摘要文本，结果模型会把它当成自己上一句话复读，
+// 直接 end_turn，整轮空转（12-11 00:35 实例：out=28 tokens 就是那条摘要）。
+// 摘要放在 tool 结果里，模型不会再把它当成自己的发言。
 
 // CompressOptions 控制压缩力度。
 type CompressOptions struct {
@@ -133,11 +139,16 @@ func CompressHistoryWith(body []byte, opts CompressOptions) ([]byte, int) {
 			continue
 		}
 		summary := summarizeToolGroup(g.msgs)
-		if summary == nil {
+		if summary == "" {
 			rebuilt = append(rebuilt, g.msgs...)
 			continue
 		}
-		rebuilt = append(rebuilt, summary)
+		replaced := replaceToolResults(g.msgs, summary)
+		if replaced == nil {
+			rebuilt = append(rebuilt, g.msgs...)
+			continue
+		}
+		rebuilt = append(rebuilt, replaced...)
 		compressed++
 		droppedChars += g.chars
 		summaryChars += len(summary)
@@ -162,13 +173,13 @@ func CompressHistoryWith(body []byte, opts CompressOptions) ([]byte, int) {
 	return res, compressed
 }
 
-// summarizeToolGroup 把一组工具调用压成一条 assistant 摘要。
+// summarizeToolGroup 生成一组工具调用的摘要文本。
 //
-// 输出形态：一条 role=assistant 的普通消息，content 描述「调用了哪些工具、结果如何」。
-// 不含 tool_calls，因此不会留下悬空的调用声明。
-func summarizeToolGroup(msgs []json.RawMessage) json.RawMessage {
+// 文本会写进该组第一条 tool 消息的 content；assistant 的 tool_calls 原样保留，
+// 这样配对和 WorkBuddy 签名都不动，模型也不会把摘要当成自己的发言。
+func summarizeToolGroup(msgs []json.RawMessage) string {
 	if len(msgs) == 0 {
-		return nil
+		return ""
 	}
 	var asst struct {
 		ToolCalls []struct {
@@ -178,10 +189,10 @@ func summarizeToolGroup(msgs []json.RawMessage) json.RawMessage {
 		} `json:"tool_calls"`
 	}
 	if json.Unmarshal(msgs[0], &asst) != nil {
-		return nil
+		return ""
 	}
 	if len(asst.ToolCalls) == 0 {
-		return nil
+		return ""
 	}
 
 	// 统计调用了哪些工具
@@ -222,16 +233,59 @@ func summarizeToolGroup(msgs []json.RawMessage) json.RawMessage {
 		}
 	}
 
-	content := fmt.Sprintf("[已压缩 %d 次工具调用：%s，返回约 %d 字。原始内容已省略]",
-		toolCount, strings.Join(parts, "、"), totalChars)
-
-	out := map[string]any{
-		"role":    "assistant",
-		"content": content,
+	if toolCount == 0 {
+		return ""
 	}
-	buf, err := json.Marshal(out)
-	if err != nil {
+
+	return fmt.Sprintf("[已压缩 %d 次工具调用：%s，返回约 %d 字。原始内容已省略]",
+		toolCount, strings.Join(parts, "、"), totalChars)
+}
+
+// replaceToolResults 保留 assistant 的 tool_calls 原文，只把组内 tool 结果的内容
+// 换成摘要：第一条带完整摘要，其余标「已省略」。
+//
+// 返回 nil 表示这组没有可替换的 tool 结果，调用方应原样保留整组。
+func replaceToolResults(msgs []json.RawMessage, summary string) []json.RawMessage {
+	if len(msgs) == 0 || summary == "" {
 		return nil
 	}
-	return buf
+	out := make([]json.RawMessage, 0, len(msgs))
+	out = append(out, msgs[0])
+	first := true
+	changed := false
+	for _, raw := range msgs[1:] {
+		var t map[string]json.RawMessage
+		if json.Unmarshal(raw, &t) != nil {
+			out = append(out, raw)
+			continue
+		}
+		var role string
+		_ = json.Unmarshal(t["role"], &role)
+		if role != "tool" {
+			out = append(out, raw)
+			continue
+		}
+		text := "[已省略]"
+		if first {
+			text = summary
+			first = false
+		}
+		nb, err := json.Marshal(text)
+		if err != nil {
+			out = append(out, raw)
+			continue
+		}
+		t["content"] = nb
+		b, err := json.Marshal(t)
+		if err != nil {
+			out = append(out, raw)
+			continue
+		}
+		out = append(out, b)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return out
 }

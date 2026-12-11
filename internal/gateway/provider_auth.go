@@ -749,14 +749,13 @@ func startAuthFlow(ctx context.Context, vendor string) (*authFlow, map[string]an
 		out["url"] = f.AuthorizeURL
 		out["flowId"] = f.FlowID
 		out["intervalSec"] = int(f.Interval.Seconds())
-		// ZCode 的回调是自定义协议 zcode://oauth/callback，
-		// 只有桌面客户端能接。手机上授权完会停在
-		// 「无法打开 ZCode，登录回调地址无效」那一页，flow 永远 pending
-		// （2026-12-03 实测：设备上没有任何 App 注册该协议）。
-		// 明确告诉用户改走「电脑登录 + 粘 Token」，别让人反复白试。
-		out["hint"] = "⚠️ ZCode 的回调是 zcode:// 自定义协议，手机上没有 App 能接，" +
-			"授权完会卡在「登录回调地址无效」那一页，本流程在手机上无法完成。" +
-			"请改在电脑上装 ZCode 客户端登录，再把 API Key 用下面的「粘贴 Token」建账号。"
+		// ZCode 的回调是自定义协议 zcode://oauth/callback，只有桌面客户端能接。
+		// 但网关走的是服务端轮询，不依赖手机接回调：2026-12-10 实测手机浏览器
+		// 授权后仍能 poll 到 ready 并写入 token，所以不能再说「绝对无法完成」。
+		// 保留提醒是为了覆盖一直停在「登录回调地址无效」的情况。
+		out["hint"] = "⚠️ ZCode 的回调是 zcode:// 自定义协议，手机上没有 App 能接。" +
+			"部分浏览器仍可通过服务端轮询完成登录；如果登录页一直停在「回调地址无效」" +
+			"或面板长时间等待，请改在电脑上装 ZCode 客户端登录，再把 API Key 用下面的「粘贴 Token」建账号。"
 		out["needsCode"] = false
 		out["mobileBlocked"] = true
 		return af, out, nil

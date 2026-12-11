@@ -32,6 +32,8 @@ type ProviderStat struct {
 	Failures     int64   `json:"failures"`
 	SuccessRate  float64 `json:"successRate"`
 	AvgLatencyMS int64   `json:"avgLatencyMs"`
+	// LatencyKnown=false 表示没有采样，面板应显示「—」而不是 0ms。
+	LatencyKnown bool `json:"latencyKnown"`
 }
 
 // HourlyStat 是某个小时的用量。
@@ -106,6 +108,20 @@ func (s *Server) providerStatsLocked(days int) []ProviderStat {
 		}
 	}
 
+	// 延迟从用量账本取：旧 usageStat 没有耗时字段，
+	// 原来的 msSum 从未累加，面板永远显示 0ms。
+	latMS := map[string]int64{}
+	latN := map[string]int64{}
+	for _, d := range usageDaySnapshots(days) {
+		for pid, agg := range d.ByProvider {
+			if agg == nil {
+				continue
+			}
+			latMS[pid] += agg.LatencyMS
+			latN[pid] += agg.LatencyN
+		}
+	}
+
 	out := make([]ProviderStat, 0, len(buckets))
 	for pid, a := range buckets {
 		ps := ProviderStat{
@@ -117,8 +133,9 @@ func (s *Server) providerStatsLocked(days int) []ProviderStat {
 		if a.requests > 0 {
 			// 四舍五入到 0.1%
 			ps.SuccessRate = float64(int64(float64(a.okReqs)*1000/float64(a.requests)+0.5)) / 10
-			if a.okReqs > 0 && a.msSum > 0 {
-				ps.AvgLatencyMS = a.msSum / a.okReqs
+			if latN[pid] > 0 {
+				ps.AvgLatencyMS = latMS[pid] / latN[pid]
+				ps.LatencyKnown = true
 			}
 		} else {
 			// 没有请求时成功率按 100%（上游同口径）
@@ -137,13 +154,18 @@ func (s *Server) providerStatsLocked(days int) []ProviderStat {
 
 // hourlyStatsLocked 按小时汇总。
 //
-// 注意：Go 版的按天聚合不含小时维度，所以这里只能给出「按天总量」，
-// 小时分布无法还原。为了不编造数据，返回的 24 个小时格都是 0，
-// 并在响应里明确说明「未采样」。
+// 数据来自用量账本（按天聚合里带 Hourly 桶）；旧实现恒返回 24 个 0，
+// 面板看起来像「这些小时没有请求」，实际只是没采样。
 func (s *Server) hourlyStatsLocked(days int) []HourlyStat {
 	out := make([]HourlyStat, 24)
 	for i := range out {
 		out[i] = HourlyStat{Hour: i}
+	}
+	for _, d := range usageDaySnapshots(days) {
+		for h := 0; h < 24; h++ {
+			out[h].Requests += d.Hourly[h].Requests
+			out[h].Tokens += d.Hourly[h].In + d.Hourly[h].Out
+		}
 	}
 	return out
 }
@@ -241,7 +263,7 @@ func (s *Server) handleUsageHourly(w http.ResponseWriter, r *http.Request) {
 		"ok":    true,
 		"days":  days,
 		"hours": stats,
-		"note":  "Go 版按天聚合，不含小时维度；这里如实返回 0 表示未采样，不是没有请求",
+		"note":  "按小时统计来自用量账本；账本不可用或刚清零时可能为空",
 	})
 }
 

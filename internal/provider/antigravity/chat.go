@@ -120,6 +120,7 @@ func relayStream(src io.Reader, model string, out io.Writer, stream bool) error 
 		accReas = &oai.Accumulator{}
 		sw      *oai.Stream
 		seen    bool
+		done    bool
 		finish  string
 	)
 	if stream {
@@ -138,6 +139,7 @@ func relayStream(src io.Reader, model string, out io.Writer, stream bool) error 
 			continue
 		}
 		if data == "[DONE]" {
+			done = true
 			break
 		}
 		var frame geminiFrame
@@ -201,6 +203,18 @@ func relayStream(src io.Reader, model string, out io.Writer, stream bool) error 
 	}
 	if !seen {
 		return errors.New("antigravity: 上游没有任何内容帧")
+	}
+	// 既没有 [DONE] 也没有 finishReason：流在结束前断了。
+	// 旧实现会照常补一个完成回执，把截断伪装成完整回答。
+	if finish == "" && !done {
+		err := errors.New("antigravity: 上游在完成原因/结束标志前断开（回答可能不完整）")
+		if sw != nil {
+			_ = sw.Fail(err.Error())
+		}
+		return err
+	}
+	if finish == "" {
+		finish = "stop"
 	}
 	if sw != nil {
 		return sw.Finish(finish)

@@ -28,7 +28,9 @@ const (
 	errNetwork   = "network"   // 连接层失败
 	errToolPair  = "toolpair"  // 11148 工具配对
 	errSignature = "signature" // thinking 签名
-	errOther     = "other"
+	// errClientGone 是客户端主动取消（断开连接），不是网关或上游故障。
+	errClientGone = "client_gone"
+	errOther      = "other"
 )
 
 // QualityStats 是进程级的请求质量计数。全部原子操作，不阻塞请求路径。
@@ -141,8 +143,8 @@ func (q *QualityStats) Snapshot() QualitySnapshot {
 			continue
 		}
 		out.Errors[kind] = v
-		// 额度与限流不是故障，不计入真实错误
-		if kind != errQuota && kind != errRateLimit {
+		// 额度、限流与客户端主动取消都不是网关故障，不计入真实错误
+		if kind != errQuota && kind != errRateLimit && kind != errClientGone {
 			real += v
 		}
 	}
@@ -158,7 +160,10 @@ func (q *QualityStats) Snapshot() QualitySnapshot {
 	return out
 }
 
-// ResetQuality 清零质量统计。
+// Reset 清零质量统计。
+//
+// 必须标脏：否则只改了内存，磁盘上仍是旧快照，重启后
+// loadQuality 会把清零前的数字原样读回来（「清了又回来」）。
 func (q *QualityStats) Reset() {
 	q.errMu.Lock()
 	q.errCnts = map[string]*atomic.Int64{}
@@ -169,6 +174,7 @@ func (q *QualityStats) Reset() {
 	q.Attempts.Store(0)
 	q.Requests.Store(0)
 	q.AccountSwitches.Store(0)
+	markQualityDirty()
 }
 
 // classifyUpstreamError 把一个上游失败归类。
@@ -192,6 +198,10 @@ func classifyUpstreamError(status int, body string, authErr, rateLimit, contextE
 		return errRateLimit
 	case status == 401 || status == 403:
 		return errAuth
+	case status == 402:
+		// 402 是付费/额度问题（WorkBuddy 常见），与 429 quota 同口径：
+		// 不算网关故障，否则每次都会显示「其他错误 · 需要处理」。
+		return errQuota
 	case status >= 500:
 		return errUpstream
 	case status == 0:
@@ -230,7 +240,7 @@ func (s *Server) handleQuality(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"data": quality.Snapshot(),
-			"hint": "errors 里 quota/ratelimit 不算故障；realErrors 才是要点关注的。avgAttempts >1.5 说明换号频繁。",
+			"hint": "errors 里 quota/ratelimit 不算故障；自愈重试（如 WorkBuddy 渠道校验改写）也不计入。realErrors 才是要点关注的。avgAttempts >1.5 说明含自愈重试或换号/限频较多。",
 		})
 	case http.MethodPost:
 		quality.Reset()

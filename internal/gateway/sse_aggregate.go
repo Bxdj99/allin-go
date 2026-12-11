@@ -14,7 +14,22 @@ import (
 // 之前 relay 的非流式分支直接把这段 SSE 原样写出 —— 客户端拿到的
 // Content-Type 是 application/json 但内容是 "data: {...}\n\n"，
 // 解析必然失败（实测 workbuddy 三家全部 JSONDecodeError）。
+// aggregateSSEToCompletion 是兼容旧调用方的宽松版本：
+// 即使缺少终止帧也尽量返回已有内容（仅供展示/测试，不用于成功结算）。
 func aggregateSSEToCompletion(raw []byte, model string) []byte {
+	out, _ := aggregateSSE(raw, model, false)
+	return out
+}
+
+// aggregateSSEToCompletionChecked 在聚合结果之外返回「流是否正常结束」。
+//
+// 旧实现只返回字节，缺少终止帧或收到错误帧时也会补一个 finish_reason=stop，
+// 把截断/失败包装成正常 JSON。调用方必须根据第二个返回值决定是否记成功。
+func aggregateSSEToCompletionChecked(raw []byte, model string) ([]byte, bool) {
+	return aggregateSSE(raw, model, true)
+}
+
+func aggregateSSE(raw []byte, model string, requireComplete bool) ([]byte, bool) {
 	var content, reasoning strings.Builder
 	var id string
 	var created int64
@@ -22,6 +37,8 @@ func aggregateSSEToCompletion(raw []byte, model string) []byte {
 	var usage map[string]any
 	var toolCalls []map[string]any
 	toolIdx := map[int]map[string]any{}
+	sawDone := false
+	sawError := false
 
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
@@ -29,8 +46,15 @@ func aggregateSSEToCompletion(raw []byte, model string) []byte {
 			continue // 跳过 ": heartbeat"、event: 等
 		}
 		payload := strings.TrimSpace(line[len("data:"):])
-		if payload == "" || payload == "[DONE]" {
+		if payload == "" {
 			continue
+		}
+		if payload == "[DONE]" {
+			sawDone = true
+			continue
+		}
+		if sseFrameIsError([]byte(payload)) {
+			sawError = true
 		}
 		var chunk struct {
 			ID      string `json:"id"`
@@ -96,6 +120,12 @@ func aggregateSSEToCompletion(raw []byte, model string) []byte {
 		}
 	}
 
+	// 没有终止信号（finish_reason 或 [DONE]）说明流在结束前断了，
+	// 不能补一个 stop 当成功；错误帧同样直接判失败。
+	complete := sawDone || finish != ""
+	if requireComplete && (sawError || !complete) {
+		return nil, false
+	}
 	if id == "" {
 		id = "chatcmpl-aggregated"
 	}
@@ -130,7 +160,7 @@ func aggregateSSEToCompletion(raw []byte, model string) []byte {
 	}
 	b, err := json.Marshal(resp)
 	if err != nil {
-		return nil
+		return nil, false
 	}
-	return b
+	return b, complete
 }

@@ -1500,9 +1500,9 @@ func positiveInt(v any) (int64, error) {
 // doRequest 发请求并读完响应体（带 maxBody 上限）。
 // tokenHTTPClient 只用于「授权码换 token / refresh 换 token」。
 //
-// 与 antigravity 同因（2026-12-02 实测）：用户环境 Clash 以 TUN 接管出站，
-// 代理节点返回错配证书，Go 报 x509 unknown authority，换票永远失败。
-// 范围严格限定在换票，模型请求仍走 HTTPClient 完整校验。
+// 2026-12-10 修：不再用 InsecureSkipVerify 绕过代理节点的证书错配。
+// 换票请求同样可能携带授权码/刷新令牌，必须校验证书与主机名。
+// 根证书由 SetCodexRootCAs 注入内置 CA 池（Android 静态二进制找不到系统根证书）。
 var tokenHTTPClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:               nil,
@@ -1511,7 +1511,7 @@ var tokenHTTPClient = &http.Client{
 		MaxIdleConnsPerHost: 2,
 		IdleConnTimeout:     30 * time.Second,
 		TLSHandshakeTimeout: 15 * time.Second,
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 	},
 }
 

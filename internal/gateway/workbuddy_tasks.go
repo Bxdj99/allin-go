@@ -98,7 +98,23 @@ func (s *Server) handleWorkBuddyTasks(w http.ResponseWriter, r *http.Request) {
 
 	var results []map[string]any
 	var okCount, failedCount, skippedCount int
-	changed := false
+	// 任务结果先暂存，最后按账号代次条件合并。
+	// 全套任务要跑几分钟，期间用户可能删号或重新登录；
+	// 直接改发起时的快照再整份 Save 会把新凭据覆盖掉。
+	type pendingTaskWrite struct {
+		providerID string
+		accountID  string
+		rev        int64
+		tasksRun   map[string]string
+		detail     map[string]string
+		lastRun    int64
+		checkin    bool
+		chkDate    string
+		chkOutcome string
+		chkCredit  int
+		chkStreak  int
+	}
+	var pending []pendingTaskWrite
 
 	for _, p := range targets {
 		origin := wbOriginOf(p)
@@ -127,6 +143,11 @@ func (s *Server) handleWorkBuddyTasks(w http.ResponseWriter, r *http.Request) {
 
 			cust := wbCustomerFromAccount(p, a)
 			accID := a.ID
+			rev := a.Rev
+			// 本轮签到结果（由下面的闭包填写），最后随任务记录一起合并。
+			var chkDate, chkOutcome string
+			var chkCredit, chkStreak int
+			chkDone := false
 			opts := workbuddy.TaskOptions{
 				SkipReport:  opt.SkipReport,
 				SkipCheckin: opt.NoCheckin,
@@ -150,14 +171,12 @@ func (s *Server) handleWorkBuddyTasks(w http.ResponseWriter, r *http.Request) {
 						return workbuddy.Outcome{Status: workbuddy.OutcomeFailed, Message: err.Error()}
 					}
 
-					// 回写签到记录到本轮的 cfg（而不是那个用完即弃的快照）。
-					if cur := findAccount(cfg, p.ID, accID); cur != nil {
-						cur.CheckinDate = today()
-						cur.CheckinOutcome = outcome
-						cur.CheckinCredit = credit
-						cur.CheckinStreak = streak
-						changed = true
-					}
+					// 先记在本轮局部变量里，最后由 Update 按代次合并。
+					chkDate = today()
+					chkOutcome = outcome
+					chkCredit = credit
+					chkStreak = streak
+					chkDone = true
 
 					status := workbuddy.OutcomeOK
 					msg := "签到成功"
@@ -185,33 +204,36 @@ func (s *Server) handleWorkBuddyTasks(w http.ResponseWriter, r *http.Request) {
 			items := workbuddy.RunAllTasks(ctx, cust, opts)
 			cancel()
 
-			// 写回配置：tasksRun / taskOutcomeDetail / lastTaskRun。
-			cur := findAccount(cfg, p.ID, accID)
-			if cur != nil {
-				if cur.TasksRun == nil {
-					cur.TasksRun = map[string]string{}
+			// 暂存写回内容：tasksRun / taskOutcomeDetail / lastTaskRun。
+			rec := pendingTaskWrite{
+				providerID: p.ID,
+				accountID:  accID,
+				rev:        rev,
+				tasksRun:   map[string]string{},
+				detail:     map[string]string{},
+				lastRun:    time.Now().Unix(),
+				checkin:    chkDone,
+				chkDate:    chkDate,
+				chkOutcome: chkOutcome,
+				chkCredit:  chkCredit,
+				chkStreak:  chkStreak,
+			}
+			totalCredit := int64(0)
+			var failed []string
+			for _, it := range items {
+				rec.tasksRun[it.Name] = it.Outcome.Status
+				if it.Outcome.Message != "" {
+					rec.detail[it.Name] = it.Outcome.Message
 				}
-				if cur.TaskOutcomeDetail == nil {
-					cur.TaskOutcomeDetail = map[string]string{}
+				totalCredit += it.Outcome.Credit
+				if it.Outcome.Status == workbuddy.OutcomeFailed {
+					failed = append(failed, it.Name)
 				}
-				totalCredit := int64(0)
-				var failed []string
-				for _, it := range items {
-					cur.TasksRun[it.Name] = it.Outcome.Status
-					if it.Outcome.Message != "" {
-						cur.TaskOutcomeDetail[it.Name] = it.Outcome.Message
-					}
-					totalCredit += it.Outcome.Credit
-					if it.Outcome.Status == workbuddy.OutcomeFailed {
-						failed = append(failed, it.Name)
-					}
-				}
-				cur.LastTaskRun = time.Now().Unix()
-				row["credit"] = totalCredit
-				if len(failed) > 0 {
-					row["failedTasks"] = failed
-				}
-				changed = true
+			}
+			pending = append(pending, rec)
+			row["credit"] = totalCredit
+			if len(failed) > 0 {
+				row["failedTasks"] = failed
 			}
 
 			row["ok"] = true
@@ -238,8 +260,46 @@ func (s *Server) handleWorkBuddyTasks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if changed {
-		if err := s.store.Save(cfg); err != nil {
+	if len(pending) > 0 {
+		err := s.store.Update(func(fresh *config.Config) error {
+			for _, rec := range pending {
+				p := fresh.FindProvider(rec.providerID)
+				if p == nil {
+					continue
+				}
+				for _, a := range p.Accounts {
+					if a == nil || a.ID != rec.accountID {
+						continue
+					}
+					// 账号已换代：这轮任务用的是旧凭据，结果不再写回。
+					// rev=0 表示旧配置尚无代次，按兼容语义接受。
+					if rec.rev != 0 && a.Rev != rec.rev {
+						continue
+					}
+					if a.TasksRun == nil {
+						a.TasksRun = map[string]string{}
+					}
+					if a.TaskOutcomeDetail == nil {
+						a.TaskOutcomeDetail = map[string]string{}
+					}
+					for k, v := range rec.tasksRun {
+						a.TasksRun[k] = v
+					}
+					for k, v := range rec.detail {
+						a.TaskOutcomeDetail[k] = v
+					}
+					a.LastTaskRun = rec.lastRun
+					if rec.checkin {
+						a.CheckinDate = rec.chkDate
+						a.CheckinOutcome = rec.chkOutcome
+						a.CheckinCredit = rec.chkCredit
+						a.CheckinStreak = rec.chkStreak
+					}
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok": false, "error": "任务已执行但配置落盘失败: " + err.Error(), "results": results,
 			})

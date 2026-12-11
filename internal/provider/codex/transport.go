@@ -66,6 +66,14 @@ func SetCodexRootCAs(pool *x509.CertPool) {
 		}
 		tr.TLSClientConfig.RootCAs = pool
 	}
+	// 换票客户端同样需要内置根证书：它现在走严格校验，
+	// Android 上找不到系统根证书就会让续期永远失败。
+	if tr, ok := tokenHTTPClient.Transport.(*http.Transport); ok {
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		tr.TLSClientConfig.RootCAs = pool
+	}
 }
 
 // zstd 压缩说明。

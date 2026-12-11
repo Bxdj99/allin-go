@@ -3,15 +3,26 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
-<meta name="theme-color" content="#0d1117">
+<meta name="theme-color" content="#f3f4f6">
 <title>All In · AI 网关面板</title>
 <link rel="icon" href="data:,">
 <style>
   /* ==================== 主题变量（沿用深色风格） ==================== */
+  /*__THEME_VARS__*/
   :root {
+    color-scheme: light;
+    --bg:#f3f4f6; --card:#ffffff; --inner:#f4f4f5;
+    --line:rgba(15,23,42,.10); --text:#18181b; --dim:#71717a; --fg:var(--text);
+    --primary:#18181b; --primary-ink:#fafafa; --accent:#2563eb;
+    --ok:#16a34a; --warn:#d97706; --err:#dc2626; --ring:rgba(37,99,235,.20);
+    --radius:16px;
+  }
+  :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg:#0d1117; --card:#161b22; --line:#30363d; --text:#e6edf3; --dim:#8b949e;
-    --accent:#58a6ff; --ok:#3fb950; --warn:#d29922; --err:#f85149; --inner:#0b0f14;
+    --bg:#0a0a0a; --card:#18181b; --inner:#27272a;
+    --line:rgba(255,255,255,.10); --text:#fafafa; --dim:#a1a1aa; --fg:var(--text);
+    --primary:#fafafa; --primary-ink:#18181b; --accent:#60a5fa;
+    --ok:#34d399; --warn:#fbbf24; --err:#f87171; --ring:rgba(96,165,250,.28);
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; }
@@ -24,14 +35,14 @@
   /* ==================== 顶部标题 ==================== */
   .hdr {
     position:sticky; top:0; z-index:15; display:flex; align-items:center; justify-content:space-between;
-    gap:10px; padding:12px 0 10px; background:linear-gradient(#0d1117f2,#0d1117d9);
+    gap:10px; padding:12px 0 10px; background:linear-gradient(var(--bg),var(--bg));
     backdrop-filter:blur(8px); border-bottom:1px solid var(--line); margin:0 -12px 12px; padding-left:12px; padding-right:12px;
   }
   .hdr h1 { font-size:17px; margin:0; }
   .sub { color:var(--dim); font-size:11px; word-break:break-all; }
   .pill { font-size:11px; border:1px solid var(--line); border-radius:999px; padding:3px 9px; color:var(--dim); white-space:nowrap; }
   .pill.ok { color:var(--ok); border-color:#2386365c; }
-  .pill.err { color:var(--err); border-color:#f851495c; }
+  .pill.err { color:var(--err); border-color:var(--err); }
 
   /* ==================== 卡片 / 通用 ==================== */
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
@@ -100,9 +111,9 @@
 
   /* ==================== 客户端连接信息（总览页顶部大卡片） ==================== */
   .ccard {
-    background:linear-gradient(160deg,#132030,#161b22 62%);
-    border:1px solid #1f6feb8c; border-radius:14px; padding:16px 15px; margin-bottom:12px;
-    box-shadow:0 0 0 1px #1f6feb1f, 0 8px 22px #0006;
+    background:linear-gradient(160deg,#132030,var(--card) 62%);
+    border:1px solid var(--primary); border-radius:14px; padding:16px 15px; margin-bottom:12px;
+    box-shadow:0 0 0 1px var(--primary), 0 8px 22px #0006;
   }
   .ccard h2 { font-size:13px; margin:0 0 4px; color:var(--accent); font-weight:700; letter-spacing:.5px; }
   .ccard .ccsub { font-size:11px; color:var(--dim); margin-bottom:14px; }
@@ -111,12 +122,12 @@
   .ccrow:last-of-type { margin-bottom:10px; }
   /* 大字号等宽展示：让「地址 / Key」一眼就能看到并抄走 */
   .ccval {
-    flex:1; min-width:0; background:#0a0e13; border:1px solid var(--line); border-radius:9px;
+    flex:1; min-width:0; background:var(--inner); border:1px solid var(--line); border-radius:9px;
     padding:11px 12px; font:600 15px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;
-    color:#e6edf3; word-break:break-all; user-select:all; -webkit-user-select:all;
+    color:var(--text); word-break:break-all; user-select:all; -webkit-user-select:all;
   }
-  .ccval.addr { color:#79c0ff; }
-  .ccval.key { color:#d2a8ff; letter-spacing:.5px; }
+  .ccval.addr { color:var(--text); }
+  .ccval.key { color:var(--accent); letter-spacing:.5px; }
   .ccval.empty { color:var(--dim); font-weight:400; }
   .ccbtn { flex:0 0 auto; }
   .ccmodel {
@@ -125,17 +136,17 @@
   }
 
   /* ==================== 模型筛选（可勾选标签） ==================== */
-  .msx { border-top:1px solid var(--line); padding:10px 12px; background:#0d1117; }
+  .msx { border-top:1px solid var(--line); padding:10px 12px; background:var(--bg); }
   .msx .bar { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:8px; }
   .msx .tips { font-size:11px; color:var(--dim); margin-top:7px; line-height:1.55; }
   .mchk {
     display:inline-flex; align-items:center; gap:5px; cursor:pointer; margin:2px 5px 2px 0;
-    background:#21262d; border:1px solid var(--line); border-radius:6px; padding:3px 8px;
+    background:var(--inner); border:1px solid var(--line); border-radius:6px; padding:3px 8px;
     font-size:11px; color:var(--dim); line-height:1.5;
   }
-  .mchk input { width:auto; margin:0; padding:0; accent-color:#1f6feb; }
+  .mchk input { width:auto; margin:0; padding:0; accent-color:var(--primary); }
   /* 已勾选：亮色边框 + 勾 + 加粗，和未勾选一眼区分 */
-  .mchk.on { color:#e6edf3; border-color:#1f6feb; background:#1f6feb26; font-weight:600; }
+  .mchk.on { color:var(--text); border-color:var(--primary); background:var(--primary); font-weight:600; }
   .mchk.on::after { content:"✓"; color:var(--ok); font-weight:700; }
 
   /* ==================== 表单控件 ==================== */
@@ -151,21 +162,21 @@
 
   /* ==================== 按钮 ==================== */
   button {
-    background:#21262d; color:var(--text); border:1px solid var(--line); border-radius:8px;
+    background:var(--inner); color:var(--text); border:1px solid var(--line); border-radius:8px;
     padding:9px 14px; font-size:13px; font-family:inherit; cursor:pointer;
   }
-  button:active { background:#30363d; }
+  button:active { background:var(--line); }
   button:disabled { opacity:.5; cursor:default; }
-  button.primary { background:#1f6feb; border-color:#1f6feb; }
+  button.primary { background:var(--primary); border-color:var(--primary); }
   button.primary:active { background:#388bfd; }
-  button.danger { color:var(--err); border-color:#f8514959; }
+  button.danger { color:var(--err); border-color:var(--line); }
   button.sm { padding:5px 10px; font-size:12px; border-radius:7px; }
 
   /* ==================== 开关 ==================== */
   .switch { position:relative; display:inline-block; width:40px; height:22px; flex:0 0 auto; }
   .switch input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
-  .switch .sl { position:absolute; inset:0; background:#30363d; border-radius:11px; transition:.15s; pointer-events:none; }
-  .switch .sl::after { content:""; position:absolute; width:16px; height:16px; border-radius:50%; background:#c9d1d9; top:3px; left:3px; transition:.15s; }
+  .switch .sl { position:absolute; inset:0; background:var(--line); border-radius:11px; transition:.15s; pointer-events:none; }
+  .switch .sl::after { content:""; position:absolute; width:16px; height:16px; border-radius:50%; background:var(--text); top:3px; left:3px; transition:.15s; }
   .switch input:checked + .sl { background:#238636; }
   .switch input:checked + .sl::after { transform:translateX(18px); background:#fff; }
 
@@ -191,12 +202,12 @@
   .pname { font-size:14px; font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .pmeta { font-size:11px; color:var(--dim); margin-top:3px; word-break:break-all; }
   .pacts { display:flex; gap:6px; margin-top:9px; flex-wrap:wrap; }
-  .tag { display:inline-block; background:#21262d; border:1px solid var(--line); border-radius:6px; padding:1px 7px; font-size:11px; color:var(--dim); margin:2px 4px 0 0; }
-  .tag.on { color:var(--accent); border-color:#1f6feb59; }
+  .tag { display:inline-block; background:var(--inner); border:1px solid var(--line); border-radius:6px; padding:1px 7px; font-size:11px; color:var(--dim); margin:2px 4px 0 0; }
+  .tag.on { color:var(--accent); border-color:var(--primary); }
 
   /* 卡片内账号行 */
-  .accs { border-top:1px solid var(--line); background:#0d1117; }
-  .acc { display:flex; align-items:center; gap:9px; padding:9px 12px; border-bottom:1px solid #21262d; }
+  .accs { border-top:1px solid var(--line); background:var(--bg); }
+  .acc { display:flex; align-items:center; gap:9px; padding:9px 12px; border-bottom:1px solid var(--inner); }
   .acc:last-child { border-bottom:0; }
   .acc .main { flex:1; min-width:0; }
   .acc .nm { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -212,8 +223,8 @@
   table.tbl tr:last-child td { border-bottom:0; }
   .badge { display:inline-block; border-radius:6px; padding:1px 6px; font-size:11px; border:1px solid var(--line); color:var(--dim); white-space:nowrap; }
   .badge.ok { color:var(--ok); border-color:#2386365c; background:#23863614; }
-  .badge.warn { color:var(--warn); border-color:#d299225c; background:#d2992214; }
-  .badge.err { color:var(--err); border-color:#f851495c; background:#f8514914; }
+  .badge.warn { color:var(--warn); border-color:var(--warn); background:var(--warn); }
+  .badge.err { color:var(--err); border-color:var(--err); background:var(--err); }
 
   /* ==================== 登录流程 ==================== */
   .code-big {
@@ -228,7 +239,7 @@
   /* ==================== 底部标签栏 ==================== */
   .tabs {
     position:fixed; left:0; right:0; bottom:0; z-index:20; display:flex;
-    background:#161b22f2; backdrop-filter:blur(10px);
+    background:var(--card); backdrop-filter:blur(10px);
     border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom);
   }
   .tab {
@@ -244,7 +255,7 @@
     z-index:40; display:flex; flex-direction:column; align-items:center; gap:6px; pointer-events:none; padding:0 16px;
   }
   .toast {
-    max-width:100%; background:#1c2128; border:1px solid var(--line); border-left:3px solid var(--accent);
+    max-width:100%; background:var(--card); border:1px solid var(--line); border-left:3px solid var(--accent);
     border-radius:8px; padding:8px 12px; font-size:12px; box-shadow:0 6px 18px #0008;
     animation:tin .18s ease-out; word-break:break-word;
   }
@@ -259,17 +270,17 @@
   .login-float {
     position: fixed; top: 10px; right: 10px; z-index: 1000;
     display: none; align-items: center; gap: 8px;
-    background: #161b22; border: 1px solid #30363d; border-radius: 10px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
     padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.45);
     font-size: 12px;
   }
   .login-float.on { display: flex; }
   .login-float .lf-dot {
-    width: 8px; height: 8px; border-radius: 50%; background: #d29922;
+    width: 8px; height: 8px; border-radius: 50%; background: var(--warn);
     animation: lfpulse 1.2s ease-in-out infinite;
   }
   @keyframes lfpulse { 0%,100%{opacity:.35} 50%{opacity:1} }
-  .login-float.ready .lf-dot { background: #3fb950; animation: none; }
+  .login-float.ready .lf-dot { background: var(--ok); animation: none; }
   .fold { border-bottom:1px solid var(--line); }
   .fold:last-child { border-bottom:none; }
   .fold > summary {
@@ -291,8 +302,209 @@
 
 .page { display:none; }
   .page.active { display:block; }
-  .mchk.probed-ok { border-color:#3fb950 !important; }
+  .mchk.probed-ok { border-color:var(--ok) !important; }
   .mchk.probed-bad { opacity:.6; }
+</style>
+
+<style>
+  /* ==================== WorkBuddy Manager 视觉体系 ==================== */
+  html { -webkit-text-size-adjust:100%; }
+  body {
+    background:var(--bg); color:var(--text);
+    font-family:Inter,"Noto Sans SC",-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px; line-height:1.6;
+    padding:0 16px calc(92px + env(safe-area-inset-bottom));
+  }
+  .hdr {
+    max-width:1120px; margin:0 auto 18px; padding:14px 0 12px;
+    background:var(--card);
+    background:var(--card);
+    border-bottom:1px solid var(--line); backdrop-filter:blur(16px);
+    -webkit-backdrop-filter:blur(16px);
+  }
+  .hdr h1 { font-size:17px; font-weight:650; letter-spacing:-.01em; }
+  .sub { font-size:11px; color:var(--dim); }
+  .hdr-actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+  .theme-toggle {
+    width:34px; height:34px; padding:0; border-radius:999px;
+    background:var(--inner); border:1px solid transparent; color:var(--dim);
+    font-size:16px; line-height:1; display:grid; place-items:center;
+  }
+  .theme-toggle:active { background:var(--line); }
+  main { max-width:1120px; margin:0 auto; }
+
+  .card {
+    background:var(--card); border:1px solid var(--line); border-radius:20px;
+    padding:18px; margin-bottom:14px; box-shadow:0 1px 2px rgba(15,23,42,.03);
+  }
+  .page > details.foldcard { border-radius:20px; background:var(--card); border-color:var(--line); }
+  .page > details.foldcard > summary { padding:15px 0; }
+  .page > details.foldcard[open] > summary { margin-bottom:14px; border-bottom-color:var(--line); }
+  .sec { margin:20px 0 8px; font-size:11px; font-weight:600; letter-spacing:.02em; color:var(--dim); }
+  .sec::after { background:var(--line); }
+  .card h2 { font-size:12px; font-weight:600; letter-spacing:.02em; color:var(--dim); margin-bottom:12px; }
+  .hint { font-size:11px; color:var(--dim); }
+  code { background:var(--inner); border-color:transparent; border-radius:7px; }
+
+  input, select, textarea {
+    background:var(--inner); border:1px solid transparent; border-radius:12px;
+    padding:9px 11px; font-size:13px; color:var(--text);
+  }
+  input:hover, select:hover, textarea:hover { background:var(--line); }
+  input:focus, select:focus, textarea:focus {
+    background:var(--card); border-color:var(--accent);
+    box-shadow:0 0 0 3px var(--ring); outline:none;
+  }
+  .field label { font-size:11px; color:var(--dim); margin-bottom:6px; }
+
+  button {
+    background:var(--inner); color:var(--text); border:1px solid transparent;
+    border-radius:999px; padding:8px 14px; font-size:13px; font-weight:500;
+    transition:background .15s, transform .1s, opacity .15s;
+  }
+  button:hover { background:var(--line); }
+  button:active { transform:translateY(1px); }
+  button.primary { background:var(--primary); border-color:var(--primary); color:var(--primary-ink); }
+  button.primary:hover { opacity:.9; }
+  button.danger, .btn.danger { color:var(--err); }
+  .btnrow { gap:8px; }
+
+  .pill {
+    background:var(--inner); border:1px solid transparent; border-radius:999px;
+    padding:4px 10px; font-size:11px; color:var(--dim);
+  }
+  .pill.ok { color:var(--ok); border-color:var(--line); }
+  .pill.err { color:var(--err); border-color:var(--line); }
+
+  .statgrid { gap:10px; }
+  .stat {
+    background:var(--inner); border:1px solid transparent; border-radius:14px;
+    padding:10px 12px;
+  }
+  .stat .k { font-size:11px; color:var(--dim); }
+  .stat .v { font-size:18px; color:var(--text); font-weight:650; }
+
+  .ccard {
+    background:var(--card); border:1px solid var(--line); border-radius:20px;
+    padding:18px; box-shadow:none;
+  }
+  .ccard h2 { color:var(--text); font-size:13px; font-weight:650; letter-spacing:-.01em; }
+  .ccard .ccsub { font-size:11px; color:var(--dim); }
+  .ccval, .ccval.addr, .ccval.key {
+    background:var(--inner); border:1px solid transparent; border-radius:12px;
+    color:var(--text); font-size:14px;
+  }
+  .ccval.key { color:var(--accent); }
+
+  .mchk {
+    background:var(--inner); border:1px solid transparent; border-radius:999px;
+    padding:4px 10px; font-size:11px; color:var(--dim);
+  }
+  .mchk.on { background:var(--card); border-color:var(--text); color:var(--text); }
+
+  .tblwrap { border:1px solid var(--line); border-radius:14px; overflow:auto; }
+  table.tbl { border-collapse:separate; border-spacing:0; width:100%; }
+  table.tbl th {
+    color:var(--dim); font-size:11px; font-weight:500; letter-spacing:.02em;
+    padding:10px 12px; border-bottom:1px solid var(--line); background:var(--card);
+    position:sticky; top:0;
+  }
+  table.tbl td { padding:10px 12px; border-bottom:1px solid var(--line); font-size:13px; }
+  table.tbl tr:last-child td { border-bottom:0; }
+  table.tbl tbody tr:hover { background:var(--inner); }
+
+  .badge { border-radius:999px; padding:2px 8px; border-color:transparent; }
+  .badge.ok { background:var(--inner); border-color:transparent; }
+  .badge.warn { background:var(--inner); border-color:transparent; }
+  .badge.err { background:var(--inner); border-color:transparent; }
+
+  .switch .sl { background:var(--line); }
+  .switch .sl::after { background:var(--card); }
+  .switch input:checked + .sl { background:var(--ok); }
+
+  .toast {
+    background:var(--card); border:1px solid var(--line); border-left:0;
+    border-radius:14px; box-shadow:0 12px 30px rgba(0,0,0,.12);
+  }
+
+  /* 底部悬浮 dock：移动端保留文字，桌面端图标 + 分隔线 */
+  .tabs {
+    left:12px; right:12px; bottom:calc(10px + env(safe-area-inset-bottom));
+    border:1px solid var(--line); border-top:1px solid var(--line);
+    border-radius:20px; background:var(--card);
+    background:var(--card);
+    backdrop-filter:blur(18px); -webkit-backdrop-filter:blur(18px);
+    box-shadow:0 10px 30px rgba(15,23,42,.12);
+    padding:6px; gap:2px; padding-bottom:6px;
+  }
+  .tab { border-radius:14px; padding:7px 2px; font-size:10px; color:var(--dim); }
+  .tab .ico { width:20px; height:20px; }
+  .tab.active { background:var(--inner); color:var(--text); }
+  .tab-label { line-height:1.2; }
+  .dock-sep { display:none; }
+
+  @media (min-width:768px) {
+    body { padding:0 24px 112px; }
+    .hdr { padding:16px 0 14px; }
+    .tabs {
+      left:50%; right:auto; transform:translateX(-50%);
+      bottom:20px; padding:8px; gap:4px; border-radius:20px;
+    }
+    .tab { flex:0 0 48px; padding:9px 0; }
+    .tab-label { display:none; }
+    .dock-sep { display:block; width:1px; height:26px; background:var(--line); margin:auto 5px; }
+    .card { padding:20px; }
+  }
+
+  /* ==================== 用量统计（Manager 风格） ==================== */
+  .um-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+  .um-title { font-size:19px; font-weight:650; letter-spacing:-.015em; }
+  .um-desc { font-size:11px; margin-top:4px; }
+  .um-subcard { background:var(--inner); border-radius:20px; padding:16px; }
+  .um-subhead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:9px; font-size:12px; font-weight:600; }
+  .um-subhead .dim { font-weight:400; }
+  .um-bars { display:flex; align-items:flex-end; gap:3px; height:92px; padding-top:6px; border-bottom:1px solid var(--line); }
+  .um-bar { flex:1; min-width:2px; border-radius:5px 5px 2px 2px; background:var(--accent); opacity:.82; transition:opacity .15s; }
+  .um-bar:hover { opacity:1; }
+  .um-bar.alt { background:var(--ok); }
+  .um-xaxis { display:flex; justify-content:space-between; gap:8px; margin-top:5px; font-size:10px; color:var(--dim); }
+  /* 趋势图：对齐 WorkBuddy Manager 的 ComposedChart（Token 柱 + 成功/积分/失败线） */
+  .um-trend { position:relative; height:260px; margin-top:4px; }
+  .um-trend svg { width:100%; height:100%; display:block; overflow:visible; }
+  .um-trend .um-tip {
+    position:absolute; z-index:5; pointer-events:none; min-width:150px;
+    background:var(--card); border:1px solid var(--line); border-radius:12px;
+    padding:8px 10px; font-size:12px; line-height:1.65; box-shadow:0 8px 24px rgba(0,0,0,.18);
+    opacity:0; transform:translateY(4px); transition:opacity .12s;
+  }
+  .um-trend .um-tip.on { opacity:1; transform:none; }
+  .um-tip .um-tip-t { color:var(--dim); font-size:11px; margin-bottom:2px; }
+  .um-tip .um-tip-r { display:flex; justify-content:space-between; gap:14px; }
+  .um-tip .um-tip-r b { font-variant-numeric:tabular-nums; }
+  .um-sharebar { height:4px; border-radius:999px; background:var(--line); margin-top:4px; overflow:hidden; }
+  .um-sharebar i { display:block; height:100%; border-radius:999px; background:var(--accent); }
+  .um-empty { height:92px; display:grid; place-items:center; color:var(--dim); font-size:11px; border-bottom:1px dashed var(--line); }
+  .um-legend { display:flex; gap:12px; font-size:10px; color:var(--dim); margin-top:6px; flex-wrap:wrap; }
+  .um-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:4px; vertical-align:1px; }
+  .um-tablewrap { overflow-x:auto; border:1px solid var(--line); border-radius:14px; }
+  .um-actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:flex-end; }
+  .um-ta { width:100%; box-sizing:border-box; font:12px/1.5 ui-monospace,Menlo,monospace; padding:10px 12px; border-radius:12px; border:1px solid var(--line); background:var(--inner); color:var(--fg); resize:vertical; }
+  .btn-sm { font-size:12px; padding:6px 12px; }
+  .btn-primary { background:var(--accent); color:#fff; border-color:transparent; }
+  table.um-tbl { width:100%; border-collapse:separate; border-spacing:0; font-size:12px; }
+  table.um-tbl th { text-align:left; padding:7px 7px; font-size:9.5px; font-weight:500; color:var(--dim); letter-spacing:.02em; border-bottom:1px solid var(--line); white-space:nowrap; }
+  table.um-tbl td { padding:7px 7px; border-bottom:1px solid var(--line); vertical-align:top; white-space:nowrap; font-size:11px; }
+  table.um-tbl td:first-child { min-width:64px; }
+  table.um-tbl tr:last-child td { border-bottom:0; }
+  table.um-tbl td.num, table.um-tbl th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  table.um-tbl tbody tr:hover { background:var(--inner); }
+  .um-sub { font-size:10px; color:var(--dim); }
+  .um-warn { border:1px solid var(--warn); background:var(--inner); color:var(--warn); border-radius:14px; padding:10px 12px; font-size:11px; line-height:1.6; }
+  @media (min-width:768px) {
+    .um-head { align-items:center; }
+    .um-bars { height:120px; }
+    .um-empty { height:120px; }
+  }
 </style>
 </head>
 <body>
@@ -305,7 +517,7 @@
 </div>
 
   <!-- 未填口令时的全局提示：任何请求 401 都会让它亮起来 -->
-  <div id="noKeyBanner" style="display:none;position:sticky;top:0;z-index:999;background:#f85149;color:#fff;padding:10px 14px;font-size:13px;line-height:1.6">
+  <div id="noKeyBanner" style="display:none;position:sticky;top:0;z-index:999;background:var(--err);color:#fff;padding:10px 14px;font-size:13px;line-height:1.6">
     <b>还没填网关口令</b> —— 点模块的「运行」键可以看到，拿到后粘到下面的输入框并保存。
   </div>
 
@@ -315,7 +527,10 @@
     <h1>All In · AI 网关</h1>
     <div class="sub" id="endpoint">-</div>
   </div>
-  <div class="pill" id="health">…</div>
+  <div class="hdr-actions">
+    <button class="theme-toggle" id="btnTheme" type="button" aria-label="切换主题" title="切换主题">☾</button>
+    <div class="pill" id="health">…</div>
+  </div>
 </header>
 
 <main>
@@ -407,7 +622,7 @@
   <div id="healthBanner" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:10px;font-size:13px"></div>
 
   <!-- 端口迁移提示：只有当前用的是旧默认端口 3425 才出现 -->
-  <div id="portNotice" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:10px;font-size:13px;background:rgba(210,153,34,.12);border:1px solid #d29922;color:#d29922">
+  <div id="portNotice" style="display:none;margin-bottom:12px;padding:12px 14px;border-radius:10px;font-size:13px;background:rgba(210,153,34,.12);border:1px solid var(--warn);color:var(--warn)">
     <div id="portNoticeText" style="line-height:1.6"></div>
     <div class="btnrow" style="margin-top:8px">
       <button class="btn sm primary" id="btnPortSwitch">换到 <span id="portSuggest">6868</span></button>
@@ -728,7 +943,7 @@
   </div>
   <div class="card">
     <h2>WorkBuddy 任务中心</h2>
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 10px;background:#0b0f14;border-radius:8px">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;padding:8px 10px;background:var(--inner);border-radius:8px">
       <div>
         <div style="font-size:13px">自动任务</div>
         <div class="dim" style="font-size:11px">每天 <span id="autoHours">09:00 / 21:00</span> 自动跑全套 10 项：上报 → 签到 → 连登 → 赠礼 → 补偿 → 补签 → 领养 → 出行 → 抽奖</div>
@@ -745,7 +960,7 @@
       </div>
       <label style="position:relative;display:inline-block;width:48px;height:26px;flex-shrink:0">
         <input type="checkbox" id="autoCheckinToggle" style="opacity:0;width:0;height:0">
-        <span id="autoCheckinSlider" style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:#30363d;transition:.3s;border-radius:26px"></span>
+        <span id="autoCheckinSlider" style="position:absolute;cursor:pointer;top:0;left:0;right:0;bottom:0;background:var(--line);transition:.3s;border-radius:26px"></span>
       </label>
     </div>
     <div class="hint" style="margin-top:0">
@@ -859,6 +1074,64 @@
 
 <!-- ==================== 4. 用量 ==================== -->
 <section class="page" id="page-usage">
+  <div class="card" id="umPricingCard" hidden style="margin-bottom:12px">
+    <div class="um-head">
+      <div>
+        <div class="um-title">计费价格（DeepSeek 官方价）</div>
+        <div class="dim um-desc" id="umPriceMeta">加载中…</div>
+      </div>
+      <div class="um-actions">
+        <button class="btn btn-sm" id="umPriceClose">关闭</button>
+      </div>
+    </div>
+    <div id="umPriceBody" style="margin-top:10px"></div>
+    <div class="um-subhead" style="margin-top:14px">自定义价目（覆盖）</div>
+    <div class="dim" style="margin:6px 0 8px">官方调价后不必等新版本：把新版本 JSON 贴进来，effective_from 写生效日期即可（可以只写 models，峰谷时段与节假日会自动继承）。只影响该日期之后的调用，历史账不重算。清空后保存 = 恢复默认。</div>
+    <textarea id="umPriceOverride" class="um-ta" rows="8" placeholder='{"versions":[{"effective_from":"2026-12-01","verified_at":"2026-12-01","models":{"deepseek-v4.1-flash":{...}}}]}'></textarea>
+    <div class="um-actions" style="margin-top:8px">
+      <button class="btn btn-primary btn-sm" id="umPriceSave">保存价目</button>
+      <button class="btn btn-sm" id="umPriceReset">恢复默认价目</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="um-head">
+      <div>
+        <div class="um-title">用量统计</div>
+        <div class="dim um-desc">按时间、模型与密钥维度统计 Token 消耗与请求量（每 60 秒自动刷新）</div>
+      </div>
+      <div class="btnrow" style="margin:0">
+        <select id="umRange" style="width:auto;min-width:92px" aria-label="统计范围">
+          <option value="1" selected>今日</option>
+          <option value="7">最近 7 天</option>
+          <option value="30">最近 30 天</option>
+          <option value="90">最近 90 天</option>
+          <option value="custom">自定义</option>
+        </select>
+        <span id="umCustomWrap" style="display:none;align-items:center;gap:6px">
+          <input type="date" id="umStart" style="width:auto" aria-label="开始日期">
+          <span class="dim">至</span>
+          <input type="date" id="umEnd" style="width:auto" aria-label="结束日期">
+          <button class="btn" id="umApplyRange">应用</button>
+        </span>
+        <button class="btn" id="umRefresh">刷新</button>
+        <button class="btn" id="umRepair">修复统计</button>
+        <button class="btn" id="umRebuild">重建统计</button>
+        <button class="btn danger" id="umClearLedger">清空账本</button>
+      </div>
+    </div>
+    <div id="umHealth" class="dim" style="font-size:11px;margin-top:8px"></div>
+    <div id="umRealtime" class="statgrid" style="margin-top:14px"></div>
+    <div id="umRealtimeChart" style="margin-top:12px"></div>
+    <div id="umSummary" class="statgrid" style="margin-top:12px"></div>
+    <div id="umCost" class="um-subcard" style="margin-top:12px"></div>
+    <div id="umCharts" style="margin-top:12px"></div>
+    <div id="umByModel" style="margin-top:12px"></div>
+    <div id="umByKey" style="margin-top:12px"></div>
+    <div id="umByAccount" style="margin-top:12px"></div>
+    <div id="umByAccountModel" style="margin-top:12px"></div>
+    <div id="umUpstream" style="margin-top:12px"></div>
+    <div id="umCredits" style="margin-top:12px"></div>
+  </div>
   <div class="sec"><span class="sec-ico">📊</span>现状</div>
   <div class="card">
     <h2>各账号现状 <button class="btn sm" id="btnStatusRefresh" style="margin-left:auto">刷新</button></h2>
@@ -875,14 +1148,14 @@
       <button class="btn sm" id="btnCreditStatsToggle" style="margin-left:6px">—</button>
       <button class="btn sm danger" id="btnUsageReset" style="margin-left:6px">清零</button></h2>
     <div class="dim" style="font-size:12px;margin-bottom:10px">
-      按账号累计消耗的积分与 token，<b>数据会落盘，重启后继续累加</b>。
+      按账号累计消耗的积分与 token（历史累计，不按天拆分；上方账本是升级后新口径），<b>数据会落盘，重启后继续累加</b>。
     </div>
     <div id="usageSummary" class="dim">点「刷新」加载</div>
     <div id="usageTable" style="margin-top:10px"></div>
     <div class="hint" style="margin-top:12px">
-      <b>积分怎么算的：</b>上游聊天响应里不返回积分字段，所以按「余额下降量」推算——
-      每次积分刷新（10 分钟）对比该账号前后余额，下降多少就记多少。
-      充值或额度重置导致的余额上升不计入消耗。
+      <b>积分怎么算的：</b>上游响应带 <code>usage.credit</code> 时按响应记；
+      不带的供应商才按「余额下降量」推算（每次积分刷新对比前后余额，充值或额度重置导致的上升不计）。
+      两者不会叠加：一旦某账号报过 credit，就不再叠加余额差。
     </div>
   </div>
 
@@ -997,8 +1270,8 @@
         <div class="dim" style="font-size:12px;margin-top:8px">
           <b>这是累计值</b>，从上次清零算起（重启不清零）。历史失效账号留下的错误会一直算在里面，
           看着像「现在还在错」，其实早就换掉了。<br>
-          <b>真错误</b>已剔除「额度耗尽」与「窗口限流」——那两个是账号状态，不是故障。<br>
-          <b>平均尝试</b>大于 1.5 说明换号频繁。
+          <b>真错误</b>已剔除「额度耗尽」「窗口限流」「客户端取消」——那些是账号状态或客户端行为，不是故障；自愈重试也不计入。<br>
+          <b>平均尝试</b>大于 1.5 说明含自愈重试，或换号/限频较多。
         </div>
       </div>
     </details>
@@ -1023,7 +1296,7 @@
       </div>
     </details>
     <div class="dim" style="font-size:12px;margin-top:8px">
-      以上统计不受日志开关影响（只存内存，重启清零）。
+      以上统计不受日志开关影响；质量与工具统计会落盘，重启后继续累计（可点清零）。
     </div>
   </div>
 </section>
@@ -1289,12 +1562,12 @@
       <div class="fold-body">
         <div class="dim" style="font-size:12px;margin-bottom:10px">
           单次请求超过这个 token 数就砍掉较早的历史。<b>0 = 默认 95 万</b>（上游硬上限约 105 万，留余量只在触顶时才裁）。<br>
-          <span style="color:#d29922">注意：这是<b>上限</b>，不是保证装得下。</b></span>
+          <span style="color:var(--warn)">注意：这是<b>上限</b>，不是保证装得下。</b></span>
           实际保留量受两个因素影响：① 中文按 1 字≈1 token 计，比英文占得多；
           ② 工具定义（tools）会先扣掉一块。<br>
           实测你当前的长会话被裁到约 <b>52 万 token</b> —— 想留住更多历史，把预算往上调（如 150 万），
           代价是单次请求更贵。<br>
-          <span style="color:#3fb950">另有一道 <b>4 MiB 字节硬闸</b>：请求体超过 4MB 会自动压到线下，
+          <span style="color:var(--ok)">另有一道 <b>4 MiB 字节硬闸</b>：请求体超过 4MB 会自动压到线下，
           与预算配置无关。这是实测出来的线 —— 4.18MB 的请求上游能收，6.29MB 的必被掐断。</span>
         </div>
         <div class="field">
@@ -1475,20 +1748,52 @@
 
 <!-- ==================== 底部标签栏 ==================== -->
 <nav class="tabs">
-  <button class="tab active" data-tab="overview"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg>总览</button>
-  <button class="tab" data-tab="tasks"><svg class="ico" viewBox="0 0 24 24"><path d="M8 4h9.5A2.5 2.5 0 0 1 20 6.5V20l-4-2.4L12 20l-4-2.4L4 20V6.5A2.5 2.5 0 0 1 6.5 4H8Z"/><path d="M8.5 9.5h7"/><path d="M8.5 13h4.5"/></svg>任务</button>
-  <button class="tab" data-tab="providers"><svg class="ico" viewBox="0 0 24 24"><path d="M4 8.5 12 4l8 4.5-8 4.5-8-4.5Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg>供应商</button>
-  <button class="tab" data-tab="groups"><svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="6" r="2.6"/><circle cx="12" cy="18" r="2.6"/><path d="M8.6 6h6.8"/><path d="M7.4 8.3 10.8 15.6"/><path d="M16.6 8.3 13.2 15.6"/></svg>路由</button>
-  <button class="tab" data-tab="accounts"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.6-4 4.2-6 7.5-6s5.9 2 7.5 6"/></svg>账号</button>
-  <button class="tab" data-tab="usage"><svg class="ico" viewBox="0 0 24 24"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H3"/></svg>用量</button>
-  <button class="tab" data-tab="logs"><svg class="ico" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 10h10"/><path d="M4 15h13"/><path d="M4 20h7"/></svg>日志</button>
-  <button class="tab" data-tab="settings"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg>设置</button>
+  <button class="tab active" data-tab="overview" title="总览"><svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.6"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.6"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.6"/></svg><span class="tab-label">总览</span></button>
+  <button class="tab" data-tab="tasks" title="任务"><svg class="ico" viewBox="0 0 24 24"><path d="M8 4h9.5A2.5 2.5 0 0 1 20 6.5V20l-4-2.4L12 20l-4-2.4L4 20V6.5A2.5 2.5 0 0 1 6.5 4H8Z"/><path d="M8.5 9.5h7"/><path d="M8.5 13h4.5"/></svg><span class="tab-label">任务</span></button><span class="dock-sep" aria-hidden="true"></span>
+  <button class="tab" data-tab="providers" title="供应商"><svg class="ico" viewBox="0 0 24 24"><path d="M4 8.5 12 4l8 4.5-8 4.5-8-4.5Z"/><path d="M4 12.5 12 17l8-4.5"/><path d="M4 16.5 12 21l8-4.5"/></svg><span class="tab-label">供应商</span></button>
+  <button class="tab" data-tab="groups" title="路由"><svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.6"/><circle cx="18" cy="6" r="2.6"/><circle cx="12" cy="18" r="2.6"/><path d="M8.6 6h6.8"/><path d="M7.4 8.3 10.8 15.6"/><path d="M16.6 8.3 13.2 15.6"/></svg><span class="tab-label">路由</span></button><span class="dock-sep" aria-hidden="true"></span>
+  <button class="tab" data-tab="accounts" title="账号"><svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.6-4 4.2-6 7.5-6s5.9 2 7.5 6"/></svg><span class="tab-label">账号</span></button>
+  <button class="tab" data-tab="usage" title="用量"><svg class="ico" viewBox="0 0 24 24"><path d="M4 20V10"/><path d="M10 20V4"/><path d="M16 20v-7"/><path d="M22 20H3"/></svg><span class="tab-label">用量</span></button>
+  <button class="tab" data-tab="logs" title="日志"><svg class="ico" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 10h10"/><path d="M4 15h13"/><path d="M4 20h7"/></svg><span class="tab-label">日志</span></button><span class="dock-sep" aria-hidden="true"></span>
+  <button class="tab" data-tab="settings" title="设置"><svg class="ico" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></svg><span class="tab-label">设置</span></button>
 </nav>
 
 <div id="toasts"></div>
 
 <script>
 "use strict";
+/* 主题：默认跟随系统，手动切换后记住 */
+function themeDarkNow() {
+  const t = document.documentElement.dataset.theme;
+  if (t === 'dark') return true;
+  if (t === 'light') return false;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+function themeSyncButton() {
+  const b = document.getElementById('btnTheme');
+  if (!b) return;
+  const dark = themeDarkNow();
+  b.textContent = dark ? '☀' : '☾';
+  b.setAttribute('aria-label', dark ? '切换到浅色' : '切换到深色');
+  b.title = dark ? '切换到浅色' : '切换到深色';
+}
+function themeInit() {
+  try {
+    const saved = localStorage.getItem('allin-theme');
+    if (saved === 'light' || saved === 'dark') document.documentElement.dataset.theme = saved;
+    else document.documentElement.dataset.theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch (e) {}
+  const b = document.getElementById('btnTheme');
+  if (b) b.addEventListener('click', () => {
+    const next = themeDarkNow() ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('allin-theme', next); } catch (e) {}
+    themeSyncButton();
+  });
+  themeSyncButton();
+}
+themeInit();
+
 /* =====================================================================
    全局面板状态
    S.key       网关口令（存在 localStorage）
@@ -1712,6 +2017,7 @@ const LOADERS = {
   // 后一个 loadUsage 覆盖了前面，导致保底开关与积分统计的状态从不加载，
   // 用户看到的就是「打开保底，返回再进来又变回关闭」。
   usage: async () => {
+    await loadUsageManager();
     await loadAccountStatus();
     await loadUsage();
     await loadCreditStatsToggle();
@@ -1723,15 +2029,34 @@ const LOADERS = {
   settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
 };
 
-function switchTab(name) {
+// 记住当前页签：刷新（F5 / WebView 重开 / 登录跳转回来）都回到这一页，而不是总览。
+// 用 localStorage 而不是 history.state：面板经常是 WebView 里直接打开的，
+// 那类环境没有可用的历史栈，但 localStorage 在（口令也存这里）。
+const TAB_KEY = 'allin_tab';
+function saveTab(name) {
+  try { localStorage.setItem(TAB_KEY, name); } catch (e) { /* 隐私模式，忽略 */ }
+}
+function readTab() {
+  let name = '';
+  try { name = localStorage.getItem(TAB_KEY) || ''; } catch (e) { /* 忽略 */ }
+  // 只认当前存在的标签页，防止旧版本残留的名字让面板开成空白页
+  const ok = Array.prototype.some.call(
+    document.querySelectorAll('.tab'),
+    (b) => b.dataset.tab === name
+  );
+  return ok ? name : 'overview';
+}
+function switchTab(name, opts) {
+  const remember = !(opts && opts.remember === false);
   S.tab = name;
+  if (remember) saveTab(name);
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + name));
   window.scrollTo({ top: 0 });
   // 切到这三页时补折一次：卡片可能在这之后才被动态渲染出来。
   // foldPageCards 有 dataset.folded 保护，重复调用不会二次包装。
   // typeof 保护：FOLD_PAGES 定义在文件更靠后的位置，
-  // 启动时那次 switchTab('overview') 会撞上 TDZ，直接引用会抛 ReferenceError。
+  // 启动时那次 switchTab(...) 会撞上 TDZ，直接引用可能抛 ReferenceError。
   try {
     if (typeof FOLD_PAGES !== 'undefined' && typeof foldPageCards === 'function' &&
         FOLD_PAGES.indexOf('page-' + name) >= 0) {
@@ -2193,8 +2518,8 @@ async function loadHealth() {
     const isWarn = lvl === 'warn';
     box.style.background = isErr ? 'rgba(248,81,73,.12)'
       : isWarn ? 'rgba(210,153,34,.12)' : 'rgba(63,185,80,.10)';
-    box.style.border = '1px solid ' + (isErr ? '#f85149' : isWarn ? '#d29922' : '#3fb950');
-    box.style.color = isErr ? '#f85149' : isWarn ? '#d29922' : '#3fb950';
+    box.style.border = '1px solid ' + (isErr ? 'var(--err)' : isWarn ? 'var(--warn)' : 'var(--ok)');
+    box.style.color = isErr ? 'var(--err)' : isWarn ? 'var(--warn)' : 'var(--ok)';
     // 附上冷却详情
     let detail = '';
     (d.providers || []).forEach(p => {
@@ -2213,7 +2538,7 @@ async function loadHealth() {
     (d.expiring || []).forEach(it => {
       const days = Number(it.daysLeft);
       const overdue = days < 0;
-      const color = overdue ? '#f85149' : '#d29922';
+      const color = overdue ? 'var(--err)' : 'var(--warn)';
       detail += '<div style="font-size:11px;margin-top:4px;opacity:.9;color:' + color + '">' +
         (overdue ? '⚠ ' : '⏳ ') + esc(it.providerName || it.provider) + ' / ' + esc(it.accountName || it.accountId) +
         '：' + (overdue ? '已过期 ' + Math.abs(days).toFixed(1) + ' 天' : '还剩 ' + days.toFixed(1) + ' 天') +
@@ -2349,8 +2674,8 @@ async function loadPortNotice() {
     el('portSuggest').textContent = d.suggested;
     const isErr = d.severity === 'error';
     box.style.background = isErr ? 'rgba(248,81,73,.12)' : 'rgba(210,153,34,.12)';
-    box.style.borderColor = isErr ? '#f85149' : '#d29922';
-    box.style.color = isErr ? '#f85149' : '#d29922';
+    box.style.borderColor = isErr ? 'var(--err)' : 'var(--warn)';
+    box.style.color = isErr ? 'var(--err)' : 'var(--warn)';
     el('portNoticeText').innerHTML =
       '<b>' + (isErr ? '❌ 端口被浏览器拦截' : '⚠️ 端口提示') + '</b><br>' + esc(d.reason) +
       '<div style="margin-top:6px;font-size:12px">' +
@@ -2456,20 +2781,37 @@ function collectOverviewPicks() {
 }
 
 async function saveOverviewPicks() {
+  // 只提交「这一页真的渲染出勾选框」的供应商，并且只提交有变化的。
+  //
+  // 旧实现遍历 S.providers 全量提交：禁用供应商不在运行模型列表里，
+  // 勾选状态没被渲染，却被当成「全不选」保存，等于静默清空它的暴露配置；
+  // 模型列表加载失败时也没有保存门槛。
+  const cards = Array.from(document.querySelectorAll('[data-ovmsx]'));
+  if (!cards.length) {
+    toast('模型列表还没加载出来，未保存', 'err');
+    return;
+  }
   const picks = collectOverviewPicks();
-  const provs = (S.providers || []).filter((p) => (p.models || []).length);
+  let saved = 0;
   try {
-    for (const p of provs) {
-      const list = picks[p.id] || [];
-      // 全选时不写字段（保持「自动全暴露」语义）
-      if (list.length === (p.models || []).length) {
-        await api('/api/providers/models/expose', { method: 'POST', body: { providerId: p.id, models: p.models } });
-      } else {
-        await api('/api/providers/models/expose', { method: 'POST', body: { providerId: p.id, models: list } });
-      }
+    for (const card of cards) {
+      const pid = card.dataset.ovmsx;
+      const p = (S.providers || []).find((x) => x.id === pid);
+      if (!p || !(p.models || []).length) continue;
+      const list = picks[pid] || [];
+      // 与当前已保存的暴露列表一致就跳过，避免无意义写盘。
+      const cur = exposedOf(p).slice().sort().join('\n');
+      const next = list.slice().sort().join('\n');
+      if (cur === next) continue;
+      await api('/api/providers/models/expose', { method: 'POST', body: { providerId: pid, models: list } });
+      saved++;
     }
-    toast('筛选已保存', 'ok');
-    loadOverview();
+    if (saved) {
+      toast('筛选已保存（' + saved + ' 个供应商）', 'ok');
+      loadOverview();
+    } else {
+      toast('没有需要保存的改动');
+    }
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -2575,7 +2917,7 @@ async function diagnoseCatalog() {
     }
     let html = '';
     rows.forEach(r => {
-      html += '<div class="card" style="margin:8px 0 0;background:#0b0f14;padding:10px">' +
+      html += '<div class="card" style="margin:8px 0 0;background:var(--inner);padding:10px">' +
         '<div style="font-size:13px;margin-bottom:6px"><b>' + esc(r.accountId) + '</b>';
       if (r.ok) {
         html += ' <span class="ok">共 ' + r.total + ' 个模型</span>';
@@ -2590,7 +2932,7 @@ async function diagnoseCatalog() {
         const host = String(p.origin || '').replace(/^https?:\/\//, '');
         const okp = !p.error;
         html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0;' +
-          (okp ? '' : 'color:#f85149') + '">' +
+          (okp ? '' : 'color:var(--err)') + '">' +
           '<span>' + esc(host) + ' / ' + esc(p.ua) + '</span>' +
           '<span>' + (okp ? (p.kept || 0) + ' 个' : esc(String(p.error).slice(0, 60))) + '</span></div>';
       });
@@ -2650,7 +2992,7 @@ async function saveCheckinSchedule() {
 function paintToggle(on) {
   const slider = el('autoCheckinSlider');
   if (!slider) return;
-  slider.style.background = on ? '#3fb950' : '#30363d';
+  slider.style.background = on ? 'var(--ok)' : 'var(--line)';
   // 用背景 + 圆形滑块模拟
   slider.innerHTML = '<span style="position:absolute;content:\'\';height:20px;width:20px;left:' +
     (on ? '24px' : '3px') + ';bottom:3px;background:#fff;transition:.3s;border-radius:50%"></span>';
@@ -2688,21 +3030,21 @@ function renderCredits(d) {
   rows.forEach(r => {
     const name = r.name || r.accountId || '?';
     if (!r.ok) {
-      html += '<div style="padding:8px 0;border-bottom:1px solid #21262d">' +
+      html += '<div style="padding:8px 0;border-bottom:1px solid var(--inner)">' +
         '<div style="display:flex;justify-content:space-between;font-size:13px">' +
         '<span>' + esc(name) + '</span><span class="err">查询失败</span></div>' +
         '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.error || '').slice(0,80)) + '</div></div>';
       return;
     }
     const pct = Number(r.percent) || 0;
-    const color = pct > 50 ? '#3fb950' : pct > 20 ? '#d29922' : '#f85149';
-    html += '<div style="padding:10px 0;border-bottom:1px solid #21262d">' +
+    const color = pct > 50 ? 'var(--ok)' : pct > 20 ? 'var(--warn)' : 'var(--err)';
+    html += '<div style="padding:10px 0;border-bottom:1px solid var(--inner)">' +
       '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">' +
         '<span>' + esc(name) + '</span>' +
         '<span style="color:' + color + '"><b>' + fmtCredit(r.remaining) + '</b>' +
         '<span class="dim"> / ' + fmtCredit(r.total) + '</span></span>' +
       '</div>' +
-      '<div style="height:5px;background:#21262d;border-radius:3px;overflow:hidden">' +
+      '<div style="height:5px;background:var(--inner);border-radius:3px;overflow:hidden">' +
         '<div style="width:' + Math.min(100, pct) + '%;height:100%;background:' + color + '"></div>' +
       '</div>' +
       '<div class="dim" style="font-size:11px;margin-top:4px;line-height:1.7">' +
@@ -2719,7 +3061,7 @@ function renderCredits(d) {
     // 明细：每个还有余额的包
     const bs = r.buckets || [];
     if (bs.length) {
-      html += '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:#8b949e">' +
+      html += '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:var(--dim)">' +
         '查看 ' + bs.length + ' 个有效包明细</summary><div style="margin-top:4px">';
       bs.slice(0, 20).forEach(b => {
         html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:2px 0;opacity:.85">' +
@@ -2760,7 +3102,7 @@ async function checkUpdate() {
     const d = await api('/api/update/check');
     el('verCurrent').textContent = d.current || '未知';
     const vb = el('verBadge');
-    if (vb) { vb.textContent = d.current || '未知'; vb.style.color = '#22c55e'; }
+    if (vb) { vb.textContent = d.current || '未知'; vb.style.color = 'var(--ok)'; }
     if (d.error) {
       let hint = '';
       if (/连不上|timeout|TLS|EOF|connection/i.test(d.error || '')) {
@@ -2837,27 +3179,35 @@ async function applyUpdate() {
   }
 }
 
-// 等网关重启回来：轮询 /api/update/check，通了就刷新页面。
+// 等网关重启回来：轮询带鉴权的 /api/health，通了就刷新页面。
 // 网关重启通常 3~10 秒，这里最多等 60 秒。
+//
+// 旧实现用不带鉴权的 fetch('/api/update/check')：正常配了口令的环境
+// 会一直收到 401 并报超时。现在走 api() 带上口令，并用 instance 字段
+// 确认「真的是新进程」而不是旧进程还没退。
 async function waitForGatewayBack(expectVersion) {
   const startedAt = Date.now();
   const deadline = startedAt + 60000;
   let down = false;
+  let beforeInstance = '';
+  try {
+    const h = await api('/api/health');
+    beforeInstance = h.instance || '';
+  } catch (e) { /* 网关已在重启中，拿不到旧实例就退回版本比较 */ }
 
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 1500));
     try {
-      const r = await fetch('/api/update/check', { cache: 'no-store' });
-      if (!r.ok) continue;
-      const d = await r.json();
-      // 第一次连上说明网关已经回来；若版本还是旧的，可能是重启后仍在跑旧进程，再等一轮
-      if (expectVersion && d.current && d.current !== expectVersion) {
-        continue;
-      }
+      const d = await api('/api/health');
+      if (d.service && d.service !== 'allin-go') continue;
+      // 旧实例还在服务时 instance 不变，继续等。
+      if (beforeInstance && d.instance && d.instance === beforeInstance) continue;
+      // 更新场景：版本还没变说明仍在跑旧进程，再等一轮。
+      if (expectVersion && d.version && d.version !== expectVersion) continue;
       el('verUpdate').innerHTML =
-        '<div class="ok"><b>网关已重启，当前版本 ' + esc(d.current || '') + '</b></div>' +
+        '<div class="ok"><b>网关已重启，当前版本 ' + esc(d.version || '') + '</b></div>' +
         '<div class="dim" style="font-size:12px;margin-top:6px">页面即将刷新…</div>';
-      toast('已更新到 ' + (d.current || '新版本'), 'ok');
+      toast('已更新到 ' + (d.version || '新版本'), 'ok');
       setTimeout(() => location.reload(), 1200);
       return;
     } catch (e) {
@@ -2935,7 +3285,7 @@ function renderTasks(results) {
   let html = '';
   results.forEach(r => {
     const tasks = r.tasks || [];
-    html += '<div class="card" style="margin:8px 0 0;background:#0b0f14">' +
+    html += '<div class="card" style="margin:8px 0 0;background:var(--inner)">' +
       '<div style="font-size:13px;margin-bottom:6px"><b>' + esc(r.name || r.accountId) + '</b>' +
       (r.credit ? ' <span class="ok">+' + r.credit + ' 积分</span>' : '') +
       (r.ok ? ' <span class="ok">✓</span>' : ' <span class="err">✗</span>') + '</div>' +
@@ -2982,7 +3332,7 @@ async function loadTaskStatus() {
     let html = '';
     rows.forEach(r => {
       const st = r.status || {};
-      html += '<div class="card" style="margin:8px 0 0;background:#0b0f14">' +
+      html += '<div class="card" style="margin:8px 0 0;background:var(--inner)">' +
         '<div style="font-size:13px;margin-bottom:6px"><b>' + esc(r.name || r.accountId) + '</b></div>';
       if (st.buddy) {
         html += '<div class="kv"><span>宠物</span><span>' + esc(st.buddy.name || '无') + '</span></div>';
@@ -3846,7 +4196,7 @@ async function loadRoutingRules() {
       if (d.preferred) {
         const p = accs.find(a => a.id === d.preferred);
         badge.textContent = '优先 ' + (p ? (p.name || p.id) : d.preferred);
-        badge.style.color = '#22c55e';
+        badge.style.color = 'var(--ok)';
       } else {
         badge.textContent = '策略 ' + (d.routeMode || 'sticky');
         badge.style.color = 'var(--dim)';
@@ -3854,7 +4204,7 @@ async function loadRoutingRules() {
     }
 
     // 规则说明
-    const color = r => r === 'high' ? '#ef4444' : r === 'mid' ? '#f59e0b' : '#22c55e';
+    const color = r => r === 'high' ? 'var(--err)' : r === 'mid' ? 'var(--warn)' : 'var(--ok)';
     el('routeRules').innerHTML = (d.rules || []).map(r =>
       '<div style="padding:8px 0;border-bottom:1px solid var(--line)">'
       + '<div style="display:flex;gap:8px;align-items:center">'
@@ -3863,8 +4213,8 @@ async function loadRoutingRules() {
       +   (r.risk === 'high' ? '影响大' : r.risk === 'mid' ? '需权衡' : '安全') + '</span>'
       + '</div>'
       + '<div class="dim" style="font-size:12px;margin-top:2px">' + esc(r.desc) + '</div>'
-      + '<div style="font-size:12px;margin-top:2px"><span style="color:#22c55e">＋</span> ' + esc(r.pros) + '</div>'
-      + '<div style="font-size:12px;margin-top:2px"><span style="color:#ef4444">－</span> ' + esc(r.cons) + '</div>'
+      + '<div style="font-size:12px;margin-top:2px"><span style="color:var(--ok)">＋</span> ' + esc(r.pros) + '</div>'
+      + '<div style="font-size:12px;margin-top:2px"><span style="color:var(--err)">－</span> ' + esc(r.cons) + '</div>'
       + '</div>'
     ).join('');
   } catch (e) {
@@ -3884,7 +4234,7 @@ async function saveRoutingRules() {
   try {
     await api('/api/routing-rules', { method: 'POST', body });
     toast('已保存并生效', 'ok');
-    el('routeState').innerHTML = '<span style="color:#22c55e">● 已生效</span>';
+    el('routeState').innerHTML = '<span style="color:var(--ok)">● 已生效</span>';
     await loadRoutingRules();
   } catch (e) {
     toast('保存失败：' + e.message, 'err');
@@ -3908,7 +4258,7 @@ async function loadKeepaliveHours() {
     const badge = el('kaBadge');
     if (badge && !badge.textContent.startsWith('成功')) {
       badge.textContent = hrs.length ? '每日 ' + hrs.join(',') + ' 点' : '每日保活已关闭';
-      badge.style.color = hrs.length ? '#22c55e' : 'var(--dim)';
+      badge.style.color = hrs.length ? 'var(--ok)' : 'var(--dim)';
     }
   } catch (e) { /* 读不到就不填 */ }
 }
@@ -3919,7 +4269,7 @@ async function saveKeepaliveHours() {
   try {
     const d = await api('/api/schedule', { method: 'POST', body: { keepaliveHours: hrs } });
     toast(hrs.length ? '每日保活已设为 ' + hrs.join(',') + ' 点' : '每日保活已关闭', 'ok');
-    el('kaState').innerHTML = '<span style="color:#22c55e">● 已保存</span>';
+    el('kaState').innerHTML = '<span style="color:var(--ok)">● 已保存</span>';
     await loadKeepaliveHours();
   } catch (e) {
     toast('保存失败：' + e.message, 'err');
@@ -3938,17 +4288,17 @@ async function runKeepalive() {
     const badge = el('kaBadge');
     if (badge) {
       badge.textContent = '成功 ' + (r.success || 0) + ' / 失败 ' + (r.failed || 0);
-      badge.style.color = (r.failed || 0) > 0 ? '#f59e0b' : '#22c55e';
+      badge.style.color = (r.failed || 0) > 0 ? 'var(--warn)' : 'var(--ok)';
     }
     const rows = (r.results || []).map(x => {
-      const st = x.ok ? '<span style="color:#22c55e">成功</span>'
+      const st = x.ok ? '<span style="color:var(--ok)">成功</span>'
         : x.skipped ? '<span class="dim">跳过：' + esc(x.skipped) + '</span>'
-        : '<span style="color:#ef4444">失败：' + esc(x.error || '') + '</span>';
+        : '<span style="color:var(--err)">失败：' + esc(x.error || '') + '</span>';
       return '<div style="padding:3px 0;border-bottom:1px solid var(--line)">'
         + esc(x.name || x.accountId || '') + ' ' + st + '</div>';
     }).join('');
     el('kaResult').innerHTML = rows || '<span class="dim">没有可续期的账号</span>';
-    el('kaState').innerHTML = '<span style="color:#22c55e">● 完成</span>';
+    el('kaState').innerHTML = '<span style="color:var(--ok)">● 完成</span>';
     toast('保活完成：成功 ' + (r.success || 0) + '，失败 ' + (r.failed || 0), r.failed ? 'warn' : 'ok');
   } catch (e) {
     el('kaState').innerHTML = '<span class="err">失败：' + esc(e.message) + '</span>';
@@ -3973,9 +4323,9 @@ async function loadSwitchPolicy() {
 }
 
 function riskColor(r) {
-  if (r === 'high') return '#ef4444';
-  if (r === 'mid') return '#f59e0b';
-  return '#22c55e';
+  if (r === 'high') return 'var(--err)';
+  if (r === 'mid') return 'var(--warn)';
+  return 'var(--ok)';
 }
 function riskLabel(r) {
   if (r === 'high') return '影响大';
@@ -3994,7 +4344,7 @@ function renderSwitchPolicy() {
     const lb = _switchOptions.find(o => o.key === 'loadBalance');
     badge.textContent = '保底 ' + (amt ? amt.current : '-')
       + ' · 负载均衡 ' + (lb && lb.current ? '开' : '关');
-    badge.style.color = (lb && lb.current) ? '#f59e0b' : '#22c55e';
+    badge.style.color = (lb && lb.current) ? 'var(--warn)' : 'var(--ok)';
   }
 
   box.innerHTML = _switchOptions.map(o => {
@@ -4014,8 +4364,8 @@ function renderSwitchPolicy() {
       +   input
       + '</div>'
       + '<div class="dim" style="font-size:12px;margin-top:4px">' + esc(o.desc) + '</div>'
-      + '<div style="font-size:12px;margin-top:4px"><span style="color:#22c55e">＋</span> ' + esc(o.pros) + '</div>'
-      + '<div style="font-size:12px;margin-top:2px"><span style="color:#ef4444">－</span> ' + esc(o.cons) + '</div>'
+      + '<div style="font-size:12px;margin-top:4px"><span style="color:var(--ok)">＋</span> ' + esc(o.pros) + '</div>'
+      + '<div style="font-size:12px;margin-top:2px"><span style="color:var(--err)">－</span> ' + esc(o.cons) + '</div>'
       + '<div class="dim" style="font-size:11px;margin-top:2px">默认：' + o.default + '</div>'
       + '</div>';
   }).join('');
@@ -4041,7 +4391,7 @@ async function saveSwitchPolicy() {
     _switchOptions = r.options || _switchOptions;
     renderSwitchPolicy();
     toast('已保存并生效', 'ok');
-    el('switchState').innerHTML = '<span style="color:#22c55e">● 已生效</span>';
+    el('switchState').innerHTML = '<span style="color:var(--ok)">● 已生效</span>';
   } catch (e2) {
     toast('保存失败：' + e2.message, 'err');
   } finally {
@@ -4073,7 +4423,7 @@ async function loadCompress() {
     const cb = el('compressBadge');
     if (cb) {
       cb.textContent = compressOn ? '已开启' : '已关闭';
-      cb.style.color = compressOn ? '#22c55e' : 'var(--dim)';
+      cb.style.color = compressOn ? 'var(--ok)' : 'var(--dim)';
     }
     // 裁剪徽标：开关状态 + 预算
     const trimOn = d.trimEnabled !== false;
@@ -4082,7 +4432,7 @@ async function loadCompress() {
       const v = d.trimBudget || 0;
       const budget = v ? '上限 ' + v.toLocaleString() + ' token' : '上限 95 万（默认）';
       tb.textContent = (trimOn ? '' : '已关闭 · ') + budget;
-      tb.style.color = trimOn ? 'var(--dim)' : '#d29922';
+      tb.style.color = trimOn ? 'var(--dim)' : 'var(--warn)';
     }
     // 上下文预算预设按钮：点一下就填进输入框，再点「保存裁剪设置」生效
     const budgetHint = el('trimBudgetHint');
@@ -4094,16 +4444,16 @@ async function loadCompress() {
         budgetHint.style.color = 'var(--dim)';
       } else if (v < 200000) {
         budgetHint.textContent = '⚠ 预算很低：省积分明显，但长对话会频繁丢历史，模型容易忘掉前面说过的要求。';
-        budgetHint.style.color = '#d29922';
+        budgetHint.style.color = 'var(--warn)';
       } else if (v < 500000) {
         budgetHint.textContent = '省积分倾向：一部长篇小说级的会话会在中途丢掉较早部分。';
-        budgetHint.style.color = '#d29922';
+        budgetHint.style.color = 'var(--warn)';
       } else if (v <= 1000000) {
         budgetHint.textContent = '推荐区间：能装下绝大多数真实会话，又给上游留了余量。';
-        budgetHint.style.color = '#22c55e';
+        budgetHint.style.color = 'var(--ok)';
       } else {
         budgetHint.textContent = '⚠ 已接近或超过上游硬上限（约 105 万），上游仍可能报超限；超出部分靠自动重裁兜底。';
-        budgetHint.style.color = '#d29922';
+        budgetHint.style.color = 'var(--warn)';
       }
     }
     document.querySelectorAll('#trimPresets [data-budget]').forEach(function (btn) {
@@ -4151,7 +4501,7 @@ async function saveCompressOnly() {
   };
   try {
     await api('/api/compress/set', { method: 'POST', body });
-    el('compressState').innerHTML = '<span style="color:#22c55e">● 已保存</span>';
+    el('compressState').innerHTML = '<span style="color:var(--ok)">● 已保存</span>';
     toast('压缩设置已保存', 'ok');
     await loadCompress();
   } catch (e) {
@@ -4164,7 +4514,7 @@ async function saveTrimOnly() {
   const body = { trimBudget: parseInt(el('fTrimBudget').value || '0', 10) };
   try {
     await api('/api/compress/set', { method: 'POST', body });
-    el('trimState').innerHTML = '<span style="color:#22c55e">● 已保存</span>';
+    el('trimState').innerHTML = '<span style="color:var(--ok)">● 已保存</span>';
     toast('裁剪预算已保存', 'ok');
     await loadCompress();
   } catch (e) {
@@ -4203,7 +4553,7 @@ function renderLogSamples(samples) {
   }
   box.innerHTML = samples.map(x => {
     const ok = (x.status || 0) >= 200 && (x.status || 0) < 300;
-    const color = ok ? '#22c55e' : '#ef4444';
+    const color = ok ? 'var(--ok)' : 'var(--err)';
     return '<div style="padding:6px 0;border-bottom:1px solid var(--line);font-size:12px">'
       + '<span style="color:' + color + ';font-weight:600">' + (x.status || '?') + '</span> '
       + '<span class="dim">' + esc(x.time || '') + '</span> '
@@ -4285,7 +4635,7 @@ async function loadQuality() {
     const badge = el('qBadge');
     if (badge) {
       badge.textContent = real > 0 ? '真错误 ' + real : '正常';
-      badge.style.color = real > 0 ? '#ef4444' : '#22c55e';
+      badge.style.color = real > 0 ? 'var(--err)' : 'var(--ok)';
     }
 
     const errHtml = keys.length
@@ -4296,8 +4646,8 @@ async function loadQuality() {
       '<div class="dim" style="font-size:11px">累计统计（重启不清零，可点下面清零）</div>'
       + '<div>请求 <b>' + (d.requests || 0) + '</b> 次 · 上游尝试 <b>' + (d.attempts || 0)
       + '</b> 次 · 平均 <b>' + avg + '</b> 次/请求'
-      + (Number(avg) > 1.5 ? ' <span class="err">（换号偏多）</span>' : '') + '</div>'
-      + '<div style="margin-top:6px">真错误 <b style="color:#ef4444">' + real + '</b></div>'
+      + (Number(avg) > 1.5 ? ' <span class="err">（含自愈重试/换号/限频）</span>' : '') + '</div>'
+      + '<div style="margin-top:6px">真错误 <b style="color:var(--err)">' + real + '</b></div>'
       + '<div style="margin-top:6px">错误分布：' + errHtml + '</div>'
       + '<div style="margin-top:6px">裁剪 <b>' + (d.trimHits || 0) + '</b> 次，省下 <b>'
       + (d.trimSaved || 0).toLocaleString() + '</b> token'
@@ -4318,13 +4668,13 @@ async function loadToolUsage() {
     _toolRows = r.rows || [];
     el('toolUsageSummary').innerHTML =
       '共 <b>' + (s.total || 0) + '</b> 个工具 · 用过 <b>' + (s.usedEver || 0) + '</b> 个 · '
-      + '闲置 <b style="color:#f59e0b">' + (s.idle || 0) + '</b> 个'
+      + '闲置 <b style="color:var(--warn)">' + (s.idle || 0) + '</b> 个'
       + '<span class="dim">（统计 ' + (s.requests || 0) + ' 次请求）</span>';
 
     const badge = el('tBadge');
     if (badge) {
       badge.textContent = '闲置 ' + (s.idle || 0) + '/' + (s.total || 0);
-      badge.style.color = (s.idle || 0) > 0 ? '#f59e0b' : '#22c55e';
+      badge.style.color = (s.idle || 0) > 0 ? 'var(--warn)' : 'var(--ok)';
     }
     renderToolList();
   } catch (e) {
@@ -4353,7 +4703,7 @@ function renderToolList() {
     const idle = t.idle;
     return '<div style="display:flex;gap:8px;padding:4px 0;border-bottom:1px solid var(--line);align-items:baseline">'
       + '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'
-      + (idle ? 'color:#f59e0b' : '') + '">' + esc(t.name) + '</span>'
+      + (idle ? 'color:var(--warn)' : '') + '">' + esc(t.name) + '</span>'
       + '<span class="dim" style="flex:none;font-size:12px">'
       + (idle ? '闲置' : '用了 ' + t.used + ' 次') + '</span>'
       + '</div>';
@@ -4517,7 +4867,7 @@ async function loadCreditStats() {
       return;
     }
     el('usageSummary').innerHTML =
-      '累计消耗 <b style="color:#f59e0b">' + fmtCreditCompact(d.totalCredit) + '</b> 积分　' +
+      '累计消耗 <b style="color:var(--warn)">' + fmtCreditCompact(d.totalCredit) + '</b> 积分　' +
       '共 <b>' + (d.totalReq || 0) + '</b> 次调用';
 
     const body = rows.map((r) => {
@@ -4605,8 +4955,11 @@ on('btnUsageReset', 'click', async () => {
   }
 });
 
-// 体检结果里的「重新登录」按钮：发起登录流，并把要覆盖的账号 ID 带过去
-on('probeBox', 'click', async (e) => {
+// 体检结果里的「重新登录」按钮：发起登录流，并把要覆盖的账号 ID 带过去。
+//
+// 按钮渲染在 probeBoxAccounts 里，旧实现却把委托绑在 probeBox 上，
+// 正常点击没有任何回执。两个容器都绑，避免以后再挪位置又失联。
+async function onProbeReloginClick(e) {
   const btn = e.target.closest && e.target.closest('.btn-relogin');
   if (!btn) return;
   const vendor = btn.dataset.vendor;
@@ -4620,7 +4973,9 @@ on('probeBox', 'click', async (e) => {
   } finally {
     btn.disabled = false;
   }
-});
+}
+on('probeBox', 'click', onProbeReloginClick);
+on('probeBoxAccounts', 'click', onProbeReloginClick);
 
 // 授权页按钮：打开 / 复制
 on('loginFlowBox', 'click', async (e) => {
@@ -4658,9 +5013,9 @@ on('btnProbeAccounts', 'click', async (e) => {
 
     const summary = [];
     summary.push('共 <b>' + d.total + '</b> 个');
-    summary.push('可用 <b style="color:#22c55e">' + d.usable + '</b>');
-    if (d.relogin) summary.push('需重登 <b style="color:#ef4444">' + d.relogin + '</b>');
-    if (d.noCredit) summary.push('额度尽 <b style="color:#f59e0b">' + d.noCredit + '</b>');
+    summary.push('可用 <b style="color:var(--ok)">' + d.usable + '</b>');
+    if (d.relogin) summary.push('需重登 <b style="color:var(--err)">' + d.relogin + '</b>');
+    if (d.noCredit) summary.push('额度尽 <b style="color:var(--warn)">' + d.noCredit + '</b>');
 
     const body = rows.map((r) => {
       const [label, cls] = PROBE_LABEL[r.status] || [r.status, ''];
@@ -4784,6 +5139,12 @@ function failKind(msg) {
 
 // stateBadge: 一行渲染出当前状态（含冷却倒计时）
 function stateBadge(r) {
+  if (r.riskPaused === true) {
+    const sec = Number(r.riskRemainSec || 0);
+    const t = sec >= 60 ? Math.round(sec / 60) + ' 分钟' : sec + ' 秒';
+    return '<span class="badge err">风控暂停 · 剩 ' + esc(t) + '</span>' +
+      (r.riskReason ? '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.riskReason).slice(0, 40)) + '</div>' : '');
+  }
   if (r.cooling === true) {
     const sec = Number(r.coolRemainSec || 0);
     const k = failKind(r.lastFailure);
@@ -4820,6 +5181,10 @@ const DIAG_META = {
   network:  { name: '网络异常',     advice: '检查代理/DNS，或换个网络重试', must: true },
   toolpair: { name: '工具配对断裂', advice: '裁剪把 tool 调用切开了，可调高裁剪预算', must: true },
   signature:{ name: '签名校验失败', advice: 'thinking 签名不兼容，换模型或重新登录', must: true },
+  stream_incomplete: { name: '上游断流', advice: '上游在结束前断开；偶发可忽略，频繁出现看网络或换模型', must: true },
+  upstream_stream_error: { name: '上游流内报错', advice: '上游在 SSE 里返回错误事件；看日志原文，多为上游临时故障', must: true },
+  client_gone: { name: '客户端取消', advice: '客户端自己断开了请求，不算网关故障', must: false },
+  loop_guard: { name: '复读熔断', advice: '输出陷入重复，网关已主动中断以节省额度', must: false },
   other:    { name: '其他错误',     advice: '看下方日志明细定位', must: true },
 };
 
@@ -4854,7 +5219,7 @@ async function loadDiag() {
 
     const avg = Number(q.avgAttempts || 0);
     const avgHint = avg > 1.5
-      ? '<span class="warn">平均每次成功要试 ' + avg.toFixed(2) + ' 次（偏高：换号或限频较多）</span>'
+      ? '<span class="warn">平均每次成功要试 ' + avg.toFixed(2) + ' 次（偏高：含自愈重试、换号或限频）</span>'
       : '<span class="ok">平均 ' + avg.toFixed(2) + ' 次成一次（正常）</span>';
 
     box.innerHTML =
@@ -4899,7 +5264,9 @@ async function loadAccountStatus() {
         return '<tr><td>' + esc(accountLabel(r.key)) +
           '<div class="dim" style="font-size:11px">' + esc(providerLabel(r.key)) + '</div></td>' +
           '<td class="num">' + esc(bal) + '</td>' +
-          '<td>' + stateBadge(r) + '</td>' +
+          '<td>' + stateBadge(r) +
+            (r.speedTps ? '<div class="dim" style="font-size:11px">' + esc(r.speedTps) + ' tok/s</div>' : '') +
+          '</td>' +
           '<td class="num"><span class="ok">' + esc(r.successes || 0) + '</span>' +
             ' / <span class="err">' + esc(r.failures || 0) + '</span></td>' +
           '</tr>';
@@ -4929,6 +5296,7 @@ async function loadPool() {
         '<td class="num">' + esc(r.successes || 0) + '</td>' +
         '<td class="num">' + esc(r.failures || 0) + '</td>' +
         '<td>' + stateBadge(r) +
+        (r.speedTps ? '<div class="dim" style="font-size:11px">' + esc(r.speedTps) + ' tok/s</div>' : '') +
         (r.lastUsedSec != null ? '<div class="dim" style="font-size:11px">' + esc(fmtAgo(r.lastUsedSec)) + '用过</div>' : '') +
         '</td></tr>').join('') +
       '</tbody></table></div>';
@@ -4971,7 +5339,7 @@ function renderLoginEmbed(url, siteName, deadlineAt) {
     // 一嵌进来点登录就会把整个页面顶掉，反而更乱。
     // 也不做同窗口跳转：面板被顶掉后页面内的悬浮条与轮询全消失，用户回不来
     // （2026-12-03 用户实测）。改成新标签打开，面板原地不动。
-    '<div style="border:1px solid #30363d;border-radius:8px;padding:14px;background:#0d1117">' +
+    '<div style="border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--bg)">' +
       '<div style="font-size:13px;margin-bottom:10px">' +
         '点下面的按钮去 ' + esc(siteName) + ' 登录页，用手机号登录。' +
       '</div>' +
@@ -5112,6 +5480,17 @@ function restorePendingLogin() {
     const left = Math.max(0, Math.round((p.deadlineAt - Date.now()) / 1000));
     t.textContent = label + '：还在等授权（剩 ' + left + ' 秒）';
   }
+  // 新文档里流程卡片是空的：必须按已保存的流程元信息重建，
+  // 否则需要手动粘贴回调链接 / Cookie 的流程只能看到浮条，没有输入框可用。
+  // 只重建空容器 —— bfcache 返回时 DOM 还在，不能冲掉用户已输入的内容。
+  const box = el(S.poll.boxId || 'flowBox');
+  if (box) {
+    box.style.display = 'block';
+    if (!box.innerHTML.trim()) {
+      box.innerHTML = renderAuthStart(p.kind, p.start, p.deadlineAt);
+      bindAuthExtras(p.kind, p.start, S.poll.gen);
+    }
+  }
   schedulePoll(p.kind, p.start, S.poll.gen, 0);
   return true;
 }
@@ -5134,7 +5513,7 @@ function renderFold() {
   if (badge) {
     // 与压缩/裁剪徽标同款口径：颜色直接写 inline style（面板没有 .warn 类）
     badge.textContent = _fold.toUser ? '折叠中' : '关闭';
-    badge.style.color = _fold.toUser ? '#d29922' : 'var(--dim)';
+    badge.style.color = _fold.toUser ? 'var(--warn)' : 'var(--dim)';
   }
 }
 
@@ -5207,12 +5586,28 @@ async function loadKeys() {
     } else {
       html += '<div style="margin-top:8px">';
       rows.forEach(k => {
+        const quota = Number(k.quotaTokens) || 0;
+        const daily = Number(k.dailyQuota) || 0;
+        const used = Number(k.usedTokens) || 0;
+        const usedDaily = Number(k.usedDaily) || 0;
+        const limits = [];
+        limits.push('累计 ' + used + (quota > 0 ? ' / ' + quota : ' / 不限'));
+        if (daily > 0) limits.push('今日 ' + usedDaily + ' / ' + daily);
+        if (k.expiresAt) {
+          const exp = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
+          limits.push('到期 ' + new Date(exp).toLocaleDateString());
+        }
+        if (k.ipAllowlist && k.ipAllowlist.length) limits.push('IP ' + k.ipAllowlist.join(','));
+        if (k.models && k.models.length) limits.push('模型 ' + k.models.join(','));
         html += '<div class="kv" style="align-items:center">' +
           '<span>' + esc(k.note || k.id) + ' <code class="dim">' + esc(k.preview) + '</code>' +
-          (k.enabled ? '' : ' <span class="err">(已停用)</span>') + '</span>' +
+          (k.enabled ? '' : ' <span class="err">(已停用)</span>') +
+          '<span class="dim" style="display:block;font-size:12px;margin-top:2px">' + esc(limits.join(' · ')) + '</span>' +
+          '</span>' +
           '<span>' +
             '<button class="btn sm" data-keytoggle="' + esc(k.id) + '" data-on="' + (k.enabled ? '0' : '1') + '">' +
               (k.enabled ? '停用' : '启用') + '</button> ' +
+            '<button class="btn sm" data-keyedit="' + esc(k.id) + '">限额</button> ' +
             '<button class="btn sm danger" data-keydel="' + esc(k.id) + '">删除</button>' +
           '</span></div>';
       });
@@ -5239,8 +5634,100 @@ async function loadKeys() {
         } catch (e) { toast(e.message, 'err'); }
       });
     });
+    box.querySelectorAll('[data-keyedit]').forEach(b => {
+      b.addEventListener('click', () => {
+        const k = rows.find(r => r.id === b.dataset.keyedit);
+        editKeyLimits(k);
+      });
+    });
   } catch (e) {
     box.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
+  }
+}
+
+// keyLimitDate 按浏览器本地时区显示到期日。回显和解析必须用同一时区，
+// 否则 UTC 以西的地区只改额度也会把到期日推后一天。
+function keyLimitDate(k) {
+  if (!k || !k.expiresAt) return '';
+  const ms = Number(k.expiresAt) < 1e12 ? Number(k.expiresAt) * 1000 : Number(k.expiresAt);
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+// keyLimitString 把当前限额拼成一行，供「限额」按钮的输入框回显。
+function keyLimitString(k) {
+  if (!k) return '';
+  const parts = [];
+  if (k.quotaTokens) parts.push('quota=' + k.quotaTokens);
+  if (k.dailyQuota) parts.push('daily=' + k.dailyQuota);
+  const exp = keyLimitDate(k);
+  if (exp) parts.push('expire=' + exp);
+  if (k.ipAllowlist && k.ipAllowlist.length) parts.push('ips=' + k.ipAllowlist.join(','));
+  if (k.models && k.models.length) parts.push('models=' + k.models.join(','));
+  return parts.join('; ');
+}
+
+// editKeyLimits 用一个单行格式编辑限额，避免为五种字段各弹一次输入框。
+// 留空表示「全部不限/清空」；quota=0 / daily=0 / expire=0 也可显式清除。
+async function editKeyLimits(k) {
+  if (!k) return;
+  const raw = prompt(
+    '限额设置（留空=全部不限/清空）\n' +
+    '格式：quota=累计token; daily=每日token; expire=YYYY-MM-DD; ips=IP或CIDR,逗号分隔; models=模型名,支持 workbuddy/*\n' +
+    '示例：quota=2000000; daily=200000; expire=2027-01-01; ips=127.0.0.1,192.168.1.0/24; models=workbuddy/glm-5.4',
+    keyLimitString(k));
+  if (raw === null) return;
+  // 未出现的字段保持原值，避免「只改额度」顺手清掉 IP/模型/到期。
+  const body = {
+    id: k.id,
+    quotaTokens: k.quotaTokens || 0,
+    dailyQuota: k.dailyQuota || 0,
+    expiresAt: k.expiresAt || 0,
+    ipAllowlist: (k.ipAllowlist || []).slice(),
+    models: (k.models || []).slice(),
+  };
+  if (!raw.trim()) {
+    body.quotaTokens = 0;
+    body.dailyQuota = 0;
+    body.expiresAt = 0;
+    body.ipAllowlist = [];
+    body.models = [];
+  }
+  const origExpire = keyLimitDate(k);
+  for (const part of raw.split(/[;\n]+/)) {
+    const seg = part.trim();
+    if (!seg) continue;
+    const i = seg.indexOf('=');
+    if (i < 0) continue;
+    const key = seg.slice(0, i).trim().toLowerCase();
+    const val = seg.slice(i + 1).trim();
+    if (key === 'quota') body.quotaTokens = Math.max(0, parseInt(val, 10) || 0);
+    else if (key === 'daily') body.dailyQuota = Math.max(0, parseInt(val, 10) || 0);
+    else if (key === 'expire') {
+      if (!val || val === '0') { body.expiresAt = 0; continue; }
+      // 日期没改时保留原始毫秒值，避免本地日末解析把非日末的到期时间改掉。
+      if (val === origExpire && k.expiresAt) { body.expiresAt = Number(k.expiresAt); continue; }
+      let ms = 0;
+      if (/^\d+$/.test(val)) {
+        ms = Number(val) < 1e12 ? Number(val) * 1000 : Number(val);
+      } else {
+        ms = new Date(val + 'T23:59:59').getTime();
+      }
+      if (!ms || isNaN(ms)) { toast('到期时间格式不对：' + val, 'err'); return; }
+      body.expiresAt = ms;
+    } else if (key === 'ips') {
+      body.ipAllowlist = val ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+    } else if (key === 'models') {
+      body.models = val ? val.split(',').map(s => s.trim()).filter(Boolean) : [];
+    }
+  }
+  try {
+    await api('/api/keys', { method: 'POST', body });
+    toast('限额已保存', 'ok');
+    loadKeys();
+  } catch (e) {
+    toast('保存失败：' + e.message, 'err');
   }
 }
 
@@ -5250,7 +5737,7 @@ async function createKey() {
   try {
     const d = await api('/api/keys', { method: 'POST', body: { note } });
     el('keyNewBox').innerHTML =
-      '<div class="card" style="border-color:#3fb950;margin:0">' +
+      '<div class="card" style="border-color:var(--ok);margin:0">' +
         '<div class="ok" style="font-size:12px;margin-bottom:6px">新 Key 已生成（只显示这一次，请立刻复制）</div>' +
         '<div class="code-big" style="font-size:12px;word-break:break-all">' + esc(d.key) + '</div>' +
         '<div class="btnrow" style="margin-top:8px"><button class="btn sm" id="btnCopyNewKey">复制 Key</button></div>' +
@@ -5470,9 +5957,9 @@ function renderAuthStart(vendor, d, deadlineAt) {
   }
   if (d.hint) {
     if (d.mobileBlocked) {
-      // 该供应商在手机上根本走不通（如 ZCode 的 zcode:// 自定义协议），
-      // 用醒目告警块，别让人反复白试。
-      html += '<div style="margin-top:8px;background:#3d1d1d;border:1px solid #f85149;' +
+      // 手机回调可能走不通（如 ZCode 的 zcode:// 自定义协议）；
+      // 仍可能有服务端轮询成功的情况，所以提示用「可能」而不是「一定失败」。
+      html += '<div style="margin-top:8px;background:#3d1d1d;border:1px solid var(--err);' +
         'border-radius:8px;padding:10px;font-size:12px;line-height:1.6;color:#ffb3b3">' +
         esc(d.hint) + '</div>';
     } else {
@@ -5480,7 +5967,7 @@ function renderAuthStart(vendor, d, deadlineAt) {
     }
   }
   if (d.needsCode) {
-    html += '<div class="step" style="margin-top:8px;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:10px">' +
+    html += '<div class="step" style="margin-top:8px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px">' +
       '<b>授权后回到这里完成登录：</b>浏览器会跳到 <code>localhost:1455/1456</code>，页面打不开是正常的。' +
       '长按浏览器地址栏 → 全选 → 复制，然后回来点「读取剪贴板」，提交后自动换票写入账号。</div>' +
       '<div class="btnrow" style="margin-top:6px">' +
@@ -5547,9 +6034,11 @@ function bindStop() {
   const b = el('btnStopFlow');
   if (!b) return;
   b.addEventListener('click', () => {
+    const boxId = S.poll.boxId || 'flowBox';
     stopPoll();
     clearPendingLogin();
-    el('flowBox').innerHTML = '<div class="dim" style="font-size:12px">已取消（服务端的登录流会在有效期后自行过期）</div>';
+    const box = el(boxId) || el('flowBox');
+    if (box) box.innerHTML = '<div class="dim" style="font-size:12px">已取消（服务端的登录流会在有效期后自行过期）</div>';
   });
 }
 
@@ -5694,8 +6183,8 @@ function unitLabel(u) {
 }
 
 function allowColor(pct) {
-  if (pct === undefined || pct === null) return '#8b949e';
-  return pct > 50 ? '#3fb950' : pct > 20 ? '#d29922' : '#f85149';
+  if (pct === undefined || pct === null) return 'var(--dim)';
+  return pct > 50 ? 'var(--ok)' : pct > 20 ? 'var(--warn)' : 'var(--err)';
 }
 
 // fmtReset 把上游的 resetAt 转成人能看的：数字毫秒 / 纯数字字符串都当时刻。
@@ -5719,7 +6208,7 @@ function renderAllowanceAll(d) {
     const rows = g.accounts || [];
     const fail = rows.filter(r => !r.ok).length;
     html += '<div style="margin-bottom:12px">' +
-      '<div style="display:flex;justify-content:space-between;align-items:baseline;padding:6px 0;border-bottom:1px solid #30363d">' +
+      '<div style="display:flex;justify-content:space-between;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--line)">' +
         '<span style="font-size:13px;font-weight:600">' + esc(g.name || g.provider) + '</span>' +
         '<span class="dim" style="font-size:11px">' + rows.length + ' 个账号' +
           (fail ? ' · <span class="err">' + fail + ' 个查询失败</span>' : '') +
@@ -5729,7 +6218,7 @@ function renderAllowanceAll(d) {
     rows.forEach(r => {
       const name = r.name || r.accountId || '?';
       if (!r.ok) {
-        html += '<div style="padding:8px 0;border-bottom:1px solid #21262d">' +
+        html += '<div style="padding:8px 0;border-bottom:1px solid var(--inner)">' +
           '<div style="display:flex;justify-content:space-between;font-size:13px">' +
             '<span>' + esc(name) + '</span><span class="err">查询失败</span></div>' +
           '<div class="dim" style="font-size:11px;margin-top:2px">' + esc(String(r.error || '').slice(0, 90)) + '</div></div>';
@@ -5746,20 +6235,20 @@ function renderAllowanceAll(d) {
       } else {
         right = '<span class="dim">无读数</span>';
       }
-      html += '<div style="padding:9px 0;border-bottom:1px solid #21262d">' +
+      html += '<div style="padding:9px 0;border-bottom:1px solid var(--inner)">' +
         '<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">' +
           '<span>' + esc(name) + '</span><span>' + right + '</span></div>';
       html += '<div style="margin-top:6px">' +
         '<button class="btn sm ck-btn" data-ckp="' + esc(r.provider) + '" data-cka="' + esc(r.accountId) + '">签到状态</button>' +
         '<span class="dim" style="font-size:11px;margin-left:8px"></span></div>';
       if (pct !== null) {
-        html += '<div style="height:5px;background:#21262d;border-radius:3px;overflow:hidden">' +
+        html += '<div style="height:5px;background:var(--inner);border-radius:3px;overflow:hidden">' +
           '<div style="width:' + Math.max(0, Math.min(100, pct)) + '%;height:100%;background:' + color + '"></div></div>';
       }
       // 窗口明细
       const ws = r.windows || [];
       if (ws.length) {
-        html += '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:#8b949e">' +
+        html += '<details style="margin-top:6px"><summary style="font-size:11px;cursor:pointer;color:var(--dim)">' +
           '查看 ' + ws.length + ' 个额度窗口</summary><div style="margin-top:4px">';
         ws.forEach(w => {
           let v = '';
@@ -5779,7 +6268,7 @@ function renderAllowanceAll(d) {
       // 模型池
       const pools = r.modelPools || [];
       if (pools.length) {
-        html += '<details style="margin-top:4px"><summary style="font-size:11px;cursor:pointer;color:#8b949e">' +
+        html += '<details style="margin-top:4px"><summary style="font-size:11px;cursor:pointer;color:var(--dim)">' +
           '查看 ' + pools.length + ' 个模型池</summary><div style="margin-top:4px">';
         pools.forEach(p => {
           (p.windows || []).forEach(w => {
@@ -5857,7 +6346,7 @@ function renderCheckinAll(d) {
   rows.forEach(r => {
     const res = r.result || {};
     const o = res.outcome || (r.ok ? 'unknown' : 'failed');
-    const color = o === 'ok' || o === 'success' ? '#3fb950' : o === 'already' ? '#8b949e' : '#f85149';
+    const color = o === 'ok' || o === 'success' ? 'var(--ok)' : o === 'already' ? 'var(--dim)' : 'var(--err)';
     let extra = '';
     if (res.message) extra = ' <span class="dim">' + esc(String(res.message).slice(0, 60)) + '</span>';
     if (res.credit) extra += ' <span class="dim">+' + fmtCredit(res.credit) + '</span>';
@@ -5898,15 +6387,15 @@ function renderCheckinStatus(d) {
     const label = p.name || p.provider;
     let right = '<span class="dim" style="font-size:11px">未登录</span>';
     if (p.configured && accs.length) right = '<span class="dim" style="font-size:11px">' + accs.length + ' 个账号</span>';
-    html += '<div style="padding:6px 0;border-bottom:1px solid #21262d">' +
+    html += '<div style="padding:6px 0;border-bottom:1px solid var(--inner)">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;font-size:13px">' +
         '<span>' + esc(label) + ' <span class="dim" style="font-size:11px">' + esc(p.provider) + '</span></span>' + right +
       '</div>';
     accs.forEach(a => {
       const o = a.outcome || '';
-      const color = a.done ? '#3fb950'
-        : (o === 'failed' || o === 'auth_required') ? '#f85149'
-        : o ? '#d29922' : '#8b949e';
+      const color = a.done ? 'var(--ok)'
+        : (o === 'failed' || o === 'auth_required') ? 'var(--err)'
+        : o ? 'var(--warn)' : 'var(--dim)';
       html += '<div style="display:flex;justify-content:space-between;font-size:12px;padding:2px 0 2px 10px">' +
         '<span class="dim">' + esc(a.name || a.accountId) + (a.enabled ? '' : '（已停用）') + '</span>' +
         '<span style="color:' + color + '">' + (a.today ? esc(o || '未知') : '今日未签') +
@@ -5973,15 +6462,15 @@ async function loadExpiring() {
     const d = await api('/api/credentials/expiring');
     const list = d.expiring || [];
     if (!list.length) {
-      box.innerHTML = '<span style="color:#3fb950">没有 ' + (d.warnDays || 3) + ' 天内到期的凭据</span>' +
+      box.innerHTML = '<span style="color:var(--ok)">没有 ' + (d.warnDays || 3) + ' 天内到期的凭据</span>' +
         '<div class="dim" style="font-size:11px;margin-top:4px">' + esc(d.note || '') + '</div>';
       return;
     }
     let html = '<div class="dim" style="font-size:11px;margin-bottom:6px">共 ' + list.length + ' 个，按剩余时间排序</div>';
     list.forEach(c => {
       const left = Number(c.daysLeft) || 0;
-      const color = left < 0 ? '#f85149' : left < 1 ? '#f85149' : '#d29922';
-      html += '<div style="padding:8px 0;border-bottom:1px solid #21262d">' +
+      const color = left < 0 ? 'var(--err)' : left < 1 ? 'var(--err)' : 'var(--warn)';
+      html += '<div style="padding:8px 0;border-bottom:1px solid var(--inner)">' +
         '<div style="display:flex;justify-content:space-between;font-size:13px">' +
           '<span>' + esc(c.accountName || c.accountId || '?') +
             ' <span class="dim">(' + esc(c.providerName || c.provider || '') + ')</span></span>' +
@@ -6036,19 +6525,19 @@ function renderUsageProviders(d) {
     return;
   }
   let html = '<div class="dim" style="font-size:11px;margin-bottom:4px">按供应商</div>' +
-    '<div style="display:flex;font-size:11px;color:#8b949e;padding:4px 0;border-bottom:1px solid #30363d">' +
+    '<div style="display:flex;font-size:11px;color:var(--dim);padding:4px 0;border-bottom:1px solid var(--line)">' +
       '<span style="flex:2">供应商</span><span style="flex:1;text-align:right">请求</span>' +
       '<span style="flex:1;text-align:right">Token</span><span style="flex:1;text-align:right">成功率</span>' +
       '<span style="flex:1;text-align:right">均延迟</span></div>';
   rows.forEach(r => {
     const sr = Number(r.successRate) || 0;
-    const color = sr >= 95 ? '#3fb950' : sr >= 80 ? '#d29922' : '#f85149';
-    html += '<div style="display:flex;font-size:12px;padding:4px 0;border-bottom:1px solid #21262d">' +
+    const color = sr >= 95 ? 'var(--ok)' : sr >= 80 ? 'var(--warn)' : 'var(--err)';
+    html += '<div style="display:flex;font-size:12px;padding:4px 0;border-bottom:1px solid var(--inner)">' +
       '<span style="flex:2">' + esc(r.providerId || '?') + '</span>' +
       '<span style="flex:1;text-align:right">' + (r.requests || 0) + '</span>' +
       '<span style="flex:1;text-align:right">' + fmtTokensCN(r.tokens) + '</span>' +
       '<span style="flex:1;text-align:right;color:' + color + '">' + sr.toFixed(1) + '%</span>' +
-      '<span style="flex:1;text-align:right">' + (r.avgLatencyMs || 0) + 'ms</span>' +
+      '<span style="flex:1;text-align:right">' + (r.latencyKnown ? (r.avgLatencyMs || 0) + 'ms' : '—') + '</span>' +
       '</div>';
   });
   box.innerHTML = html;
@@ -6066,9 +6555,9 @@ function renderUsageHours(d) {
     const t = h.tokens || 0;
     const pct = Math.max(t > 0 ? 4 : 1, Math.round(t / max * 100));
     html += '<div title="' + h.hour + ' 点：' + t + ' token / ' + (h.requests || 0) + ' 请求" ' +
-      'style="flex:1;height:' + pct + '%;background:' + (t > 0 ? '#388bfd' : '#21262d') + ';border-radius:2px 2px 0 0"></div>';
+      'style="flex:1;height:' + pct + '%;background:' + (t > 0 ? '#388bfd' : 'var(--inner)') + ';border-radius:2px 2px 0 0"></div>';
   });
-  html += '</div><div style="display:flex;justify-content:space-between;font-size:10px;color:#8b949e;margin-top:2px">' +
+  html += '</div><div style="display:flex;justify-content:space-between;font-size:10px;color:var(--dim);margin-top:2px">' +
     '<span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>';
   box.innerHTML = html;
 }
@@ -6083,7 +6572,7 @@ function renderUsageRecent(d) {
   let html = '<div class="dim" style="font-size:11px;margin-bottom:4px">最近 ' + rows.length + ' 条</div>';
   rows.forEach(r => {
     const err = Number(r.errors) || 0;
-    html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0;border-bottom:1px solid #21262d">' +
+    html += '<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0;border-bottom:1px solid var(--inner)">' +
       '<span>' + esc(String(r.key || '').slice(0, 42)) + '</span>' +
       '<span class="dim">' + (r.inTokens || 0) + '/' + (r.outTokens || 0) + ' tok' +
         (err ? ' · <span class="err">' + err + ' 错</span>' : '') +
@@ -6114,7 +6603,7 @@ async function loadRequestLog() {
     let html = '<div style="font-size:11px">';
     // 表头
     html += '<div style="display:grid;grid-template-columns:52px 1fr 58px 52px;gap:4px;'
-      + 'padding:4px 0;border-bottom:1px solid #30363d;color:var(--dim)">'
+      + 'padding:4px 0;border-bottom:1px solid var(--line);color:var(--dim)">'
       + '<span>时间</span><span>账号 / 模型</span><span>tok 入/出</span><span>积分</span></div>';
     rows.forEach(r => {
       const t = fmtTimeOnly(r.at);
@@ -6129,7 +6618,7 @@ async function loadRequestLog() {
       const okMark = r.ok ? '' : '<span class="err">✕</span> ';
       const lat = r.latencyMs > 0 ? ' · ' + r.latencyMs + 'ms' : '';
       html += '<div style="display:grid;grid-template-columns:52px 1fr 58px 52px;gap:4px;'
-        + 'padding:3px 0;border-bottom:1px solid #21262d">'
+        + 'padding:3px 0;border-bottom:1px solid var(--inner)">'
         + '<span class="dim">' + t + '</span>'
         + '<span>' + okMark + esc(String(r.account || '').slice(0, 26))
         + ' <span class="dim">' + esc(String(r.model || '').slice(0, 18)) + '</span>'
@@ -6212,7 +6701,7 @@ function renderMwFeatures(list) {
   list.forEach(f => {
     const on = f.state === '开';
     html += '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:' +
-      (on ? 'rgba(63,185,80,.18)' : 'rgba(139,148,158,.15)') + ';color:' + (on ? '#3fb950' : '#8b949e') + '">' +
+      (on ? 'rgba(63,185,80,.18)' : 'rgba(139,148,158,.15)') + ';color:' + (on ? 'var(--ok)' : 'var(--dim)') + '">' +
       esc(f.name || f.key) + ' · ' + esc(f.state || '') +
       (f.detail ? '<span style="opacity:.7"> ' + esc(f.detail) + '</span>' : '') + '</span>';
   });
@@ -6252,7 +6741,7 @@ async function saveMiddleware() {
   msg.innerHTML = '<span class="dim">保存中…</span>';
   try {
     await api('/api/middleware', { method: 'POST', body: obj });
-    msg.innerHTML = '<span style="color:#3fb950">已保存并生效</span>';
+    msg.innerHTML = '<span style="color:var(--ok)">已保存并生效</span>';
     await loadMiddleware();
   } catch (e) {
     msg.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
@@ -6307,17 +6796,17 @@ async function runEndpointProbe() {
 function renderProbe(d) {
   const box = el('probeBox');
   const rows = d.results || [];
-  const verdictColor = (d.verdict === 'ok' || d.verdict === 'reachable') ? '#3fb950'
-    : d.verdict === 'timeout' ? '#f85149' : '#d29922';
+  const verdictColor = (d.verdict === 'ok' || d.verdict === 'reachable') ? 'var(--ok)'
+    : d.verdict === 'timeout' ? 'var(--err)' : 'var(--warn)';
   let html = '<div style="font-size:12px;margin-bottom:6px;color:' + verdictColor + '"><b>' +
     esc(d.verdict || '') + '</b> · ' + esc(d.summary || '') + '</div>' +
     '<div class="dim" style="font-size:11px;margin-bottom:6px">' + esc(d.scopeNote || '') + '</div>';
   rows.forEach(r => {
     const ok = r.reachable;
-    html += '<div style="padding:6px 0;border-bottom:1px solid #21262d">' +
+    html += '<div style="padding:6px 0;border-bottom:1px solid var(--inner)">' +
       '<div style="display:flex;justify-content:space-between;font-size:12px">' +
         '<span>' + esc(r.label || r.role || '') + ' <span class="dim">' + esc(r.method || '') + ' ' + esc(r.url || '') + '</span></span>' +
-        '<span style="color:' + (ok ? '#3fb950' : '#f85149') + '">' +
+        '<span style="color:' + (ok ? 'var(--ok)' : 'var(--err)') + '">' +
           (ok ? ('可达 ' + (r.status || '')) : ('不可达 ' + (r.errorKind || ''))) +
           ' · ' + (r.elapsedMs || 0) + 'ms</span>' +
       '</div>' +
@@ -6372,7 +6861,7 @@ async function loadPrivacy() {
     let html = '';
     PV_RULES.forEach(([key, name, detail]) => {
       const on = !!cur[key];
-      html += '<label style="display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid #21262d;cursor:pointer">' +
+      html += '<label style="display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--inner);cursor:pointer">' +
         '<span style="font-size:13px">' + esc(name) +
           '<span class="dim" style="font-size:11px;margin-left:8px">' + esc(detail) + '</span></span>' +
         '<input type="checkbox" data-pv="' + key + '"' + (on ? ' checked' : '') +
@@ -6407,7 +6896,7 @@ async function savePrivacy() {
   body.customPatterns = pats;
   try {
     await api('/api/privacy', { method: 'POST', body: body });
-    msg.innerHTML = '<span style="color:#3fb950">已保存并生效</span>';
+    msg.innerHTML = '<span style="color:var(--ok)">已保存并生效</span>';
     await loadPrivacy();
   } catch (e) {
     msg.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
@@ -6452,7 +6941,14 @@ on('promptText', 'input', () => { el('promptLen').textContent = '（' + el('prom
 on('btnNewKey', 'click', createKey);
 on('btnRefreshKeys', 'click', loadKeys);
 on('btnLoginFloatDone', 'click', finishLoginNow);
-on('btnLoginFloatCancel', 'click', () => { stopPoll(); toast('已取消登录流', 'warn'); });
+on('btnLoginFloatCancel', 'click', () => {
+  // 取消必须连持久化记录一起清：只停轮询的话，切回页面/重载时
+  // onBackToPanel 又会把它恢复出来，用户以为取消没生效。
+  stopPoll();
+  clearPendingLogin();
+  hideLoginFloat();
+  toast('已取消登录流', 'warn');
+});
 on('btnWorkBuddyLogin', 'click', () => startWorkBuddyFlow('workbuddy'));
 on('btnWorkBuddyAiLogin', 'click', () => startWorkBuddyFlow('workbuddy-ai'));
 on('btnTraeLogin', 'click', startTraeFlow);
@@ -6466,6 +6962,493 @@ document.querySelectorAll('[data-authflow]').forEach((b) => {
 /* =====================================================================
    4. 用量
    ===================================================================== */
+
+/* ===================== Manager 风格用量统计 ===================== */
+let _umDays = 1, _umTimer = null, _umGen = 0, _umStart = "", _umEnd = "";
+
+function umTok(n) {
+  n = Number(n) || 0;
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + ' 亿';
+  if (n >= 1e4) return (n / 1e4).toFixed(1) + ' 万';
+  return umNum(n);
+}
+function umNum(n) { return (Number(n) || 0).toLocaleString('zh-CN'); }
+function umPct(v) { return v == null ? '—' : (Number(v) * 100).toFixed(1) + '%'; }
+function umPct100(v) { return v == null ? '—' : Number(v).toFixed(1) + '%'; }
+function umCredit(v) { return fmtCreditCompact(Number(v) || 0); }
+// 估算费用：未收录价目的行传 null，显示「—」而不是 0。
+function umYuan(v) {
+  if (v == null || v === '') return '—';
+  const n = Number(v) || 0;
+  if (n === 0) return '¥0';
+  if (n < 0.01) return '¥' + n.toFixed(4);
+  if (n < 1) return '¥' + n.toFixed(3);
+  return '¥' + n.toFixed(2);
+}
+function umCard(label, value, hint) {
+  return '<div class="stat"><div class="k">' + esc(label) + '</div>' +
+    '<div class="v">' + value + '</div>' +
+    (hint ? '<div class="um-sub" style="margin-top:4px">' + hint + '</div>' : '') + '</div>';
+}
+function umBars(values, opts) {
+  opts = opts || {};
+  if (!values.length) return '<div class="um-empty">暂无数据</div>';
+  const max = Math.max.apply(null, values.map(function (x) { return Number(x) || 0; })) || 1;
+  return '<div class="um-bars">' + values.map(function (v, i) {
+    const n = Number(v) || 0;
+    const h = n > 0 ? Math.max(2, Math.round(n / max * 100)) : 0;
+    return '<div class="um-bar' + (opts.alt ? ' alt' : '') + '" title="' +
+      esc((opts.tip ? opts.tip(i) : '') + ' ' + (opts.fmt ? opts.fmt(v) : umNum(v))) + '" style="height:' + h + '%"></div>';
+  }).join('') + '</div>' +
+    (opts.axis ? '<div class="um-xaxis"><span>' + esc(opts.axis[0]) + '</span><span>' + esc(opts.axis[1]) + '</span></div>' : '');
+}
+// umNiceMax 把坐标轴上界取成 1/2/5×10^n，和 Recharts 的默认刻度观感一致。
+function umNiceMax(v) {
+  v = Number(v) || 0;
+  if (v <= 1) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const n = v / p;
+  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+  return step * p;
+}
+
+// umTrendChart 画 WorkBuddy Manager 风格的组合图：
+// Token 柱（左轴）+ 成功/失败线（右轴）+ 积分线（独立缩放，隐藏轴）。
+function umTrendChart(points, opts) {
+  opts = opts || {};
+  if (!points || !points.length) return '<div class="um-empty">暂无数据</div>';
+  const W = Math.max(300, Number(opts.width) || 720), H = 260;
+  const L = 46, R = 46, T = 10, B = 26;
+  const pw = W - L - R, ph = H - T - B;
+  const n = points.length;
+  const slot = pw / n;
+  const area = opts.shape === 'area';
+  const maxTok = umNiceMax(Math.max.apply(null, points.map(function (p) { return Number(p.tokens) || 0; })));
+  const maxCnt = umNiceMax(Math.max.apply(null, points.map(function (p) { return Math.max(Number(p.success) || 0, Number(p.failed) || 0); })));
+  const maxCr = Math.max.apply(null, points.map(function (p) { return Number(p.credit) || 0; })) || 1;
+  function x(i) { return L + slot * i + slot / 2; }
+  function yTok(v) { return T + ph - (Number(v) || 0) / maxTok * ph; }
+  function yCnt(v) { return T + ph - (Number(v) || 0) / maxCnt * ph; }
+  function yCr(v) { return T + ph - (Number(v) || 0) / maxCr * ph; }
+
+  const out = ['<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Token 消耗趋势">'];
+  for (let g = 0; g <= 4; g++) {
+    const gy = T + ph * g / 4;
+    out.push('<line x1="' + L + '" y1="' + gy.toFixed(1) + '" x2="' + (L + pw) + '" y2="' + gy.toFixed(1) +
+      '" stroke="var(--line)" stroke-dasharray="3 3"/>');
+    out.push('<text x="' + (L - 6) + '" y="' + (gy + 3.5).toFixed(1) +
+      '" text-anchor="end" font-size="10" fill="var(--dim)">' + esc(umTok(maxTok * (4 - g) / 4)) + '</text>');
+    out.push('<text x="' + (L + pw + 6) + '" y="' + (gy + 3.5).toFixed(1) +
+      '" text-anchor="start" font-size="10" fill="var(--dim)">' + esc(umNum(Math.round(maxCnt * (4 - g) / 4))) + '</text>');
+  }
+  if (area) {
+    let d = 'M ' + x(0).toFixed(1) + ' ' + (T + ph);
+    points.forEach(function (p, i) { d += ' L ' + x(i).toFixed(1) + ' ' + yTok(p.tokens).toFixed(1); });
+    d += ' L ' + x(n - 1).toFixed(1) + ' ' + (T + ph) + ' Z';
+    out.push('<path d="' + d + '" fill="var(--accent)" opacity="0.16"/>');
+    let lp = '';
+    points.forEach(function (p, i) { lp += (i ? ' L ' : 'M ') + x(i).toFixed(1) + ' ' + yTok(p.tokens).toFixed(1); });
+    out.push('<path d="' + lp + '" fill="none" stroke="var(--accent)" stroke-width="2"/>');
+  } else {
+    const bw = Math.max(2, Math.min(48, slot * 0.55));
+    points.forEach(function (p, i) {
+      const v = Number(p.tokens) || 0;
+      if (v <= 0) return;
+      const h = ph * v / maxTok;
+      out.push('<rect x="' + (x(i) - bw / 2).toFixed(1) + '" y="' + (T + ph - h).toFixed(1) +
+        '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="3" fill="' +
+        (p.isNow ? 'var(--ok)' : 'var(--accent)') + '" opacity="0.9"/>');
+    });
+  }
+  function line(key, color) {
+    let d = '';
+    points.forEach(function (p, i) {
+      const y = key === 'credit' ? yCr(p.credit) : yCnt(p[key]);
+      d += (i ? ' L ' : 'M ') + x(i).toFixed(1) + ' ' + y.toFixed(1);
+    });
+    return '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>';
+  }
+  out.push(line('success', 'var(--ok)'));
+  out.push(line('failed', 'var(--err)'));
+  out.push(line('credit', '#a855f7'));
+  const every = Math.max(1, Number(opts.tickEvery) || 1);
+  points.forEach(function (p, i) {
+    // 只按步长画，不强行补最后一个：否则 21:00 与 23:00 会挤在一起。
+    if (i % every !== 0) return;
+    out.push('<text x="' + x(i).toFixed(1) + '" y="' + (H - 8) +
+      '" text-anchor="middle" font-size="10" fill="var(--dim)">' + esc(p.label) + '</text>');
+  });
+  points.forEach(function (p, i) {
+    out.push('<rect class="um-hit" data-i="' + i + '" x="' + (L + slot * i).toFixed(1) + '" y="' + T +
+      '" width="' + slot.toFixed(1) + '" height="' + ph + '" fill="transparent" style="pointer-events:all"/>');
+  });
+  out.push('</svg><div class="um-tip" id="umTrendTip"></div>');
+  return out.join('');
+}
+
+// umBindTrend 给趋势图挂悬浮/触摸提示。
+function umBindTrend(points) {
+  const wrap = el('umTrendWrap');
+  if (!wrap) return;
+  const tip = el('umTrendTip');
+  if (!tip) return;
+  function show(i, cx, cy) {
+    const p = points[i];
+    if (!p) return;
+    tip.innerHTML = '<div class="um-tip-t">' + esc(p.full || p.label) + '</div>' +
+      '<div class="um-tip-r"><span style="color:var(--accent)">Token</span><b>' + esc(umTok(p.tokens)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:var(--ok)">成功请求</span><b>' + esc(umNum(p.success)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:#a855f7">积分消耗</span><b>' + esc(umCredit(p.credit)) + '</b></div>' +
+      '<div class="um-tip-r"><span style="color:var(--err)">失败请求</span><b>' + esc(umNum(p.failed)) + '</b></div>';
+    const box = wrap.getBoundingClientRect();
+    const tw = tip.offsetWidth || 160;
+    let left = cx + 12;
+    if (left + tw > box.width - 4) left = cx - tw - 12;
+    tip.style.left = Math.max(4, left) + 'px';
+    tip.style.top = Math.max(4, cy - 24) + 'px';
+    tip.classList.add('on');
+  }
+  wrap.querySelectorAll('.um-hit').forEach(function (r) {
+    const i = Number(r.getAttribute('data-i'));
+    function ev(e) {
+      const box = wrap.getBoundingClientRect();
+      const pt = (e.touches && e.touches[0]) || e;
+      show(i, pt.clientX - box.left, pt.clientY - box.top);
+    }
+    r.addEventListener('mouseenter', ev);
+    r.addEventListener('mousemove', ev);
+    r.addEventListener('touchstart', ev, { passive: true });
+  });
+  wrap.addEventListener('mouseleave', function () { tip.classList.remove('on'); });
+}
+
+// umDayKey 返回本地时区的 YYYY-MM-DD。
+function umDayKey(d) {
+  const p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+// umParseDay 把 YYYY-MM-DD 按本地时区解析成 Date。
+function umParseDay(key) {
+  const p = String(key || '').split('-');
+  return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+}
+
+function umTable(title, rows, cols, note) {
+  let html = '<div class="um-subcard"><div class="um-subhead">' + esc(title) +
+    (note ? '<span class="dim">' + esc(note) + '</span>' : '') + '</div>';
+  if (!rows || !rows.length) return html + '<div class="um-empty" style="height:64px">暂无数据</div></div>';
+  html += '<div class="um-tablewrap"><table class="um-tbl"><thead><tr>' +
+    cols.map(function (c) { return '<th' + (c.num ? ' class="num"' : '') + '>' + esc(c.label) + '</th>'; }).join('') +
+    '</tr></thead><tbody>' + rows.map(function (r) {
+      return '<tr>' + cols.map(function (c) {
+        const raw = c.fmt ? c.fmt(r) : r[c.key];
+        return '<td' + (c.num ? ' class="num"' : '') + '>' + (c.html ? raw : esc(raw == null ? '—' : String(raw))) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div></div>';
+  return html;
+}
+function umRender(data) {
+  const s = data.summary || {}, rt = data.realtime || {};
+  el('umHealth').innerHTML = s.usage_health && s.usage_health.ok
+    ? '统计正常 · 今日已记录 ' + umNum(s.usage_health.logs_today) + ' 条请求 · 账本保留 90 天 · 升级后开始累计'
+    : '<span class="um-warn">统计可能未累计：' + esc((s.usage_health && s.usage_health.detail) || '请点「修复统计」重建聚合') + '</span>';
+
+  el('umRealtime').innerHTML =
+    umCard('当前并发', umNum(rt.client_inflight), '客户端在途 ' + umNum(rt.client_inflight) +
+      ' · 峰值 ' + umNum((rt.peaks || {}).concurrency) + ' · 上限 ' + (rt.capacity == null ? '不限' : umNum(rt.capacity))) +
+    umCard('RPM', umNum(rt.rpm_60), '峰值 ' + umNum((rt.peaks || {}).rpm) + ' · 3 分钟均 ' + (rt.rpm_3m == null ? '—' : Number(rt.rpm_3m).toFixed(1))) +
+    umCard('今日请求', umNum(s.today_requests), '失败 ' + umNum(s.today_failed) + ' · ' + umTok(s.today_tokens) + ' token') +
+    umCard('本周请求', umNum(s.week_requests), umTok(s.week_tokens) + ' token');
+  el('umSummary').innerHTML =
+    umCard('活跃密钥', umNum(s.active_keys), '今日有调用的 Key') +
+    umCard('Top 模型', esc(s.top_model || '—'), '按请求 + token') +
+    umCard('今日积分', umCredit(s.today_credit), '上游 usage.credit') +
+    umCard('缓存命中率', umPct(s.today_cache_hit_rate), '今日 input token 命中占比');
+
+  const series = rt.series || {};
+  const rpm = series.rpm || [];
+  el('umRealtimeChart').innerHTML = '<div class="um-subcard"><div class="um-subhead">近 3 分钟' +
+    '<span class="dim">15 秒一桶 · 完成请求数</span></div>' +
+    umBars(rpm, { axis: ['3 分钟前', '现在'], tip: function (i) { return '第 ' + (i + 1) + ' 桶'; } }) +
+    '<div class="um-legend"><span><i class="um-dot" style="background:var(--accent)"></i>完成请求</span>' +
+    '<span>当前并发 ' + umNum(rt.client_inflight) + ' · 峰值 ' + umNum((rt.peaks || {}).concurrency) + '</span></div></div>';
+
+  el('umCost').innerHTML = '<div class="um-subhead">按 DeepSeek 官方价估算' +
+    '<span class="dim">' + (s.cost_available ? '分高峰/空闲、缓存命中/未命中，仅供参考' : '价目未加载，费用显示 —') +
+    ' · <a href="#" id="umPricingLink">价目与说明 →</a></span></div>' +
+    '<div class="statgrid">' +
+    umCard('今日费用', s.today_cost == null ? '—' : umYuan(s.today_cost),
+      '按调用时刻官方价' + (s.today_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.today_unpriced) + ' 次未计价</span>' : '')) +
+    umCard('本周费用', s.week_cost == null ? '—' : umYuan(s.week_cost),
+      '近 7 天' + (s.week_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.week_unpriced) + ' 次未计价</span>' : '')) +
+    umCard('累计费用', s.total_cost == null ? '—' : umYuan(s.total_cost),
+      '账本内累计' + (s.total_unpriced > 0 ? ' · <span style="color:var(--warn)">另有 ' + umNum(s.total_unpriced) + ' 次未计价</span>' : '')) +
+    umCard('今日积分', umCredit(s.today_credit), '上游实际扣费') +
+    '</div>' +
+    '<div class="dim" style="margin-top:6px">按每次调用时刻的官方价目估算（分高峰/空闲、缓存命中/未命中），仅供参考。上游真实扣的积分见右边的「今日积分」。' +
+    (s.today_unpriced > 0 ? ' 今日另有 ' + umNum(s.today_unpriced) + ' 次未收录价目，未计入费用。' : '') +
+    '</div>';
+
+  // 趋势图：对齐 WorkBuddy Manager 的 ComposedChart。
+  // 范围来自后端 range：今日/单日 → 24 小时桶；多日 → 按天；>30 天用面积图。
+  const rng = data.range || {};
+  const hourly = data.hourly || [];
+  const daily = data.daily || [];
+  const rangeDays = Number(rng.days) || _umDays || 1;
+  const isHourly = rangeDays <= 1;
+  const points = [];
+  let tickEvery = 1;
+  let shape = 'bar';
+  if (isHourly) {
+    const dayKey = rng.from || umDayKey(new Date());
+    const isToday = dayKey === umDayKey(new Date());
+    const nowH = new Date().getHours();
+    for (let h = 0; h < 24; h++) {
+      const row = hourly[h] || {};
+      const hh = (h < 10 ? '0' : '') + h;
+      points.push({
+        label: hh + ':00',
+        full: dayKey + ' ' + hh + ':00',
+        tokens: Number(row.tokens) || 0,
+        success: Math.max(0, (Number(row.requests) || 0) - (Number(row.failed) || 0)),
+        failed: Number(row.failed) || 0,
+        credit: Number(row.credit) || 0,
+        isNow: isToday && h === nowH,
+      });
+    }
+    tickEvery = 3;
+  } else {
+    const byDay = {};
+    daily.forEach(function (x) { byDay[x.day] = x; });
+    const startDay = rng.from ? umParseDay(rng.from) : new Date(Date.now() - (rangeDays - 1) * 86400000);
+    const endDay = rng.to ? umParseDay(rng.to) : new Date();
+    const todayKey = umDayKey(new Date());
+    for (let d = new Date(startDay); d <= endDay; d.setDate(d.getDate() + 1)) {
+      const key = umDayKey(d);
+      const row = byDay[key] || {};
+      points.push({
+        label: key.slice(5),
+        full: key,
+        tokens: Number(row.tokens) || 0,
+        success: Number(row.success) || 0,
+        failed: Number(row.failed) || 0,
+        credit: Number(row.credit) || 0,
+        isNow: key === todayKey,
+      });
+    }
+    tickEvery = rangeDays <= 7 ? 1 : rangeDays <= 30 ? 5 : 15;
+    shape = rangeDays > 30 ? 'area' : 'bar';
+  }
+  const trendW = Math.max(320, (el('umCharts').clientWidth || 360) - 30);
+  el('umCharts').innerHTML = '<div class="um-subcard"><div class="um-subhead">Token 消耗趋势' +
+    '<span class="dim">' + (isHourly ? '按小时（当日汇总）' : '按天') + '</span></div>' +
+    '<div class="um-trend" id="umTrendWrap">' +
+    umTrendChart(points, { width: trendW, shape: shape, tickEvery: tickEvery }) + '</div>' +
+    '<div class="um-legend">' +
+    '<span><i class="um-dot" style="background:var(--accent)"></i>Token</span>' +
+    '<span><i class="um-dot" style="background:var(--ok)"></i>成功请求</span>' +
+    '<span><i class="um-dot" style="background:#a855f7"></i>积分消耗</span>' +
+    '<span><i class="um-dot" style="background:var(--err)"></i>失败请求</span>' +
+    '</div></div>';
+  umBindTrend(points);
+  if (el('umPricingLink')) el('umPricingLink').addEventListener('click', function (e) { e.preventDefault(); showPricing(); });
+
+  // 按模型：像 Manager 一样在名称下画占比条（按 token 份额）。
+  const modelRows = (data.by_model || []).slice();
+  const maxModelTok = Math.max.apply(null, modelRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  modelRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxModelTok * 100); });
+  el('umByModel').innerHTML = umTable('按模型', modelRows, [
+    { key: 'name', label: '名称', html: true, fmt: function (r) {
+      return '<i class="um-dot" style="background:var(--accent);margin-right:6px"></i>' + esc(r.name || '—') +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%"></i></div>';
+    } },
+    { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
+    { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
+    { key: 'cache_hit_rate', label: '缓存命中', num: true, fmt: function (r) { return umPct(r.cache_hit_rate); } },
+    { key: 'tokens_per_sec', label: '速度', num: true, fmt: function (r) { return r.tokens_per_sec == null ? '—' : Number(r.tokens_per_sec).toFixed(1) + ' tok/s'; } },
+    { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
+    { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
+  ]);
+  el('umByKey').innerHTML = umTable('按密钥', data.by_key, [
+    { key: 'name', label: '密钥' },
+    { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
+    { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
+    { key: 'cache_hit_rate', label: '缓存命中', num: true, fmt: function (r) { return umPct(r.cache_hit_rate); } },
+    { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
+    { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
+  ]);
+  const accRows = (data.by_account || []).slice();
+  const maxAccTok = Math.max.apply(null, accRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  accRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxAccTok * 100); });
+  el('umByAccount').innerHTML = umTable('按账号', accRows, [
+    { key: 'account', label: '账号', html: true, fmt: function (r) {
+      return '<i class="um-dot" style="background:var(--ok);margin-right:6px"></i>' + esc(r.account || '—') +
+        '<span class="dim" style="font-size:11px"> · ' + esc(r.provider || '') + '</span>' +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%;background:var(--ok)"></i></div>';
+    } },
+    { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
+    { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
+    { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
+    { key: 'success_rate', label: '成功率', num: true, fmt: function (r) { return umPct100(r.success_rate); } },
+  ]);
+  const amRows = (data.by_account_model || []).slice();
+  const maxAmTok = Math.max.apply(null, amRows.map(function (r) { return Number(r.tokens) || 0; })) || 1;
+  amRows.forEach(function (r) { r._share = Math.round((Number(r.tokens) || 0) / maxAmTok * 100); });
+  el('umByAccountModel').innerHTML = umTable('按账号 × 模型', amRows, [
+    { key: 'account', label: '账号', html: true, fmt: function (r) {
+      return esc(r.account || '—') + '<div class="dim" style="font-size:11px">' + esc(r.model || '') + '</div>' +
+        '<div class="um-sharebar"><i style="width:' + (r._share || 0) + '%;background:var(--warn)"></i></div>';
+    } },
+    { key: 'model', label: '模型' },
+    { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
+    { key: 'tokens', label: 'Token', num: true, fmt: function (r) { return umTok(r.tokens); } },
+    { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
+  ]);
+  el('umUpstream').innerHTML = umTable('上游账号状态', data.upstream, [
+    { key: 'account', label: '账号', fmt: function (r) { return (r.account || '—') + ' · ' + (r.provider || ''); } },
+    { key: 'credits_remaining', label: '余额', num: true, fmt: function (r) { return r.credits_ready ? umCredit(r.credits_remaining) : '—'; } },
+    { key: 'speed_tps', label: '速度', num: true, fmt: function (r) { return r.speed_tps == null ? '—' : Number(r.speed_tps).toFixed(1) + ' tok/s'; } },
+    { key: 'successes', label: '成功', num: true, fmt: function (r) { return umNum(r.successes); } },
+    { key: 'failures', label: '连续失败', num: true, fmt: function (r) { return umNum(r.failures); } },
+    { key: 'state', label: '状态', fmt: function (r) {
+      if (r.risk_paused) return '<span class="badge err">风控暂停</span>';
+      if (r.need_relogin) return '<span class="badge err">需重登</span>';
+      if (r.cooling) return '<span class="badge warn">冷却 ' + umNum(r.cool_remain_sec) + 's</span>';
+      return '<span class="badge ok">正常</span>';
+    }, html: true },
+  ], '来自账号额度/积分接口，与上方账本口径不同；直连上游的调用不可见');
+  el('umCredits').innerHTML = umTable('额度流水', data.credits, [
+    { key: 'day', label: '日期' },
+    { key: 'requests', label: '请求', num: true, fmt: function (r) { return umNum(r.requests); } },
+    { key: 'credit', label: '积分', num: true, fmt: function (r) { return umCredit(r.credit); } },
+    { key: 'cost', label: '费用(元·官方价)', num: true, fmt: function (r) { return umYuan(r.cost); } },
+  ]);
+}
+
+function umPctOf(v) { return Number(v || 0).toFixed(1) + '%'; }
+async function showPricing() {
+  const card = el('umPricingCard');
+  card.hidden = false;
+  try {
+    const p = await api('/api/pricing');
+    const money = function (v) { return v == null || v === '' ? '—' : v; };
+    let html = '<div>当前' + (p.peak ? '<b>高峰</b>' : '空闲') + '时段 · 生效版本 ' + esc(p.effective_from || '—') +
+      (p.days_since_checked != null ? ' · 上次核对官方价 ' + p.days_since_checked + ' 天前' : '') + '</div>' +
+      '<div>高峰：北京时间周一至周五 9:00-12:00、14:00-18:00（不含法定节假日）；其余时段空闲，单价是高峰的一半。</div>';
+    if (p.days_since_checked > 30) html += '<div class="err">价目已超过 ' + p.days_since_checked + ' 天没核对，可能已经调价，请核对官方价目。</div>';
+    if (p.missing_holiday_years && p.missing_holiday_years.length) html += '<div class="warn">缺少 ' + p.missing_holiday_years.join('、') + ' 年的节假日安排：这些日期只按周几判断，节假日会被按高峰价计（偏高）。</div>';
+    const rows = p.models || [];
+    if (rows.length) {
+      html += '<div class="um-tablewrap" style="margin-top:8px"><table class="um-tbl"><thead><tr><th>模型</th><th class="num">缓存命中 高峰/空闲</th><th class="num">缓存未命中 高峰/空闲</th><th class="num">输出 高峰/空闲</th></tr></thead><tbody>';
+      rows.forEach(function (m) {
+        html += '<tr><td>' + esc(m.model) + '</td><td class="num">' + money(m.cache_hit_peak) + ' / ' + money(m.cache_hit_idle) + '</td><td class="num">' + money(m.cache_miss_peak) + ' / ' + money(m.cache_miss_idle) + '</td><td class="num">' + money(m.output_peak) + ' / ' + money(m.output_idle) + '</td></tr>';
+      });
+      html += '</tbody></table></div><div class="dim" style="margin-top:4px;font-size:11px">单位：元 / 百万 tokens。「—」表示该版本没收录这一档价（例如不区分缓存命中）。全部已收录模型：' + esc((p.priced_models || []).join('、') || '—') + '。</div>';
+    }
+    el('umPriceBody').innerHTML = html;
+    el('umPriceOverride').value = p.override || '';
+  } catch (e) {
+    el('umPriceBody').innerHTML = '<span class="err">加载价目失败：' + esc(e.message) + '</span>';
+  }
+}
+async function umSavePricing(raw) {
+  try {
+    await api('/api/pricing/set', { method: 'POST', body: { override: raw } });
+    toast(raw ? '价目已保存' : '已恢复默认价目');
+    showPricing();
+    loadUsageManager();
+  } catch (e) { toast('保存失败：' + e.message, 'err'); }
+}
+async function loadUsageManager() {
+  // 请求代次：多个请求重叠时只让最新一次提交视图、错误和刷新计时，
+  // 否则旧响应会把新范围的数据覆盖回去，计时器也会被反复重排。
+  const gen = ++_umGen;
+  const mode = el('umRange') ? el('umRange').value : '';
+  let url = '/api/usage/manager?';
+  if (mode === 'custom' && _umStart && _umEnd) {
+    url += 'start=' + encodeURIComponent(_umStart) + '&end=' + encodeURIComponent(_umEnd);
+  } else {
+    url += 'days=' + encodeURIComponent(_umDays);
+  }
+  try {
+    const d = await api(url);
+    if (gen !== _umGen) return;
+    umRender(d);
+  } catch (e) {
+    if (gen !== _umGen) return;
+    el('umHealth').innerHTML = '<span class="err">用量统计加载失败：' + esc(e.message) + '</span>';
+  }
+  if (gen !== _umGen) return;
+  if (_umTimer) clearTimeout(_umTimer);
+  _umTimer = setTimeout(function () { if (S.tab === 'usage') loadUsageManager(); }, 60000);
+}
+
+async function umAction(path, label) {
+  if (!confirm(label + '会从落盘账本重放全部事件，可能需要几秒。继续？')) return;
+  try {
+    const r = await api(path, { method: 'POST', body: {} });
+    toast(label + '完成：重放 ' + umNum(r.events) + ' 条 / ' + umNum(r.days) + ' 天', 'ok');
+    await loadUsageManager();
+  } catch (e) {
+    toast(label + '失败：' + e.message, 'err');
+  }
+}
+
+on('umRefresh', 'click', loadUsageManager);
+// 旋转/改窗口宽度后按新宽度重画趋势图（SVG viewBox 是渲染时算的）。
+let _umResizeTimer = 0;
+window.addEventListener('resize', function () {
+  if (S.tab !== 'usage') return;
+  clearTimeout(_umResizeTimer);
+  _umResizeTimer = setTimeout(loadUsageManager, 250);
+});
+on('umRange', 'change', function () {
+  const v = el('umRange').value;
+  const wrap = el('umCustomWrap');
+  if (v === 'custom') {
+    wrap.style.display = 'inline-flex';
+    if (!_umStart) {
+      const end = new Date();
+      const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
+      _umStart = umDayKey(start);
+      _umEnd = umDayKey(end);
+      el('umStart').value = _umStart;
+      el('umEnd').value = _umEnd;
+    }
+    return; // 等用户点「应用」
+  }
+  wrap.style.display = 'none';
+  _umDays = Number(v) || 7;
+  loadUsageManager();
+});
+on('umApplyRange', 'click', function () {
+  const s = el('umStart').value;
+  const e = el('umEnd').value;
+  if (!s || !e) { toast('请选择起止日期', 'err'); return; }
+  if (s > e) { toast('开始日期不能晚于结束日期', 'err'); return; }
+  _umStart = s;
+  _umEnd = e;
+  loadUsageManager();
+});
+on('umRepair', 'click', function () { umAction('/api/usage/repair', '修复统计'); });
+on('umRebuild', 'click', function () { umAction('/api/usage/rebuild', '重建统计'); });
+on('umClearLedger', 'click', async function () {
+  if (!confirm('清空用量账本？会删除全部历史事件（内存与 JSONL），账号与配置不受影响。')) return;
+  try {
+    await api('/api/usage/ledger/clear', { method: 'POST', body: {} });
+    toast('账本已清空', 'ok');
+    loadUsageManager();
+  } catch (e) { toast('清空失败：' + e.message, 'err'); }
+});
+on('umPriceSave', 'click', function () { umSavePricing(el('umPriceOverride').value.trim()); });
+on('umPriceReset', 'click', function () { el('umPriceOverride').value = ''; umSavePricing(''); });
+on('umPriceClose', 'click', function () { el('umPricingCard').hidden = true; });
+
 async function loadUsage() {
   const box = el('usageBox');
   try {
@@ -6559,6 +7542,7 @@ async function saveConfig(patch) {
   if (patch.authKey === undefined) delete cfg.server.authKey;
   const r = await api('/api/config', { method: 'POST', body: cfg });
   S.config = cfg;
+  if (r && r.mirrorWarning) toast(r.mirrorWarning, 'warn');
   return r;
 }
 
@@ -6612,7 +7596,7 @@ on('btnSaveListen', 'click', async (e) => {
    ===================================================================== */
 // 初始化：任何一步失败都不该让整个面板死掉
 try { renderKindSelect(); } catch (e) { console.error('renderKindSelect 失败', e); }
-try { switchTab('overview'); } catch (e) { console.error('switchTab 失败', e); }
+try { switchTab(readTab(), { remember: false }); } catch (e) { console.error('switchTab 失败', e); }
 
 // 启动时把上次没完成的登录流接回来（点授权链接跳浏览器后页面会重载）
 try { restorePendingLogin(); } catch (e) { console.error('restorePendingLogin 失败', e); }

@@ -50,11 +50,22 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, http.StatusOK, s.store.Snapshot().Redacted())
 	case http.MethodPost, http.MethodPut:
-		raw, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-		if err != nil {
-			s.fail(w, http.StatusBadRequest, "读取失败: "+err.Error())
+		pricingCfgMu.Lock()
+		defer pricingCfgMu.Unlock()
+		// 全量配置写入也走统一的有界读取：裸 LimitReader 会把「超过 8 MiB」
+		// 静默截断，随后报成 JSON 语法错误，且不参与进程内存预算。
+		ing := ReadIngressBody(r, maxBodyBytes)
+		if !ing.OK() {
+			msg := ing.Message
+			if msg == "" {
+				msg = "读取失败"
+			}
+			s.fail(w, ing.Status, msg)
 			return
 		}
+		raw := append([]byte(nil), ing.Body...)
+		ing.Close()
+		_ = r.Body.Close()
 		cur := s.store.Snapshot()
 		// 严格 JSON 校验（strict_json.go）。
 		//
@@ -67,10 +78,43 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 				"配置 JSON 不合法（重复键 / 前导零 / 未转义控制字符 / 嵌套过深）: "+serr.Error())
 			return
 		}
+		// 先看顶层键是否存在：整份替换时，漏掉 providers 与「显式清空」
+		// 在 Go 解码后长得一模一样（都是 nil）。前者必须拒绝，后者要允许。
+		// groups / apiKeys 是 omitempty，面板回传时可能整个缺失，
+		// 缺了应保留原值，而不是悄悄清空。
+		var top map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &top); err != nil {
+			s.fail(w, http.StatusBadRequest, "配置不是合法 JSON: "+err.Error())
+			return
+		}
+		if _, ok := top["providers"]; !ok {
+			s.fail(w, http.StatusBadRequest,
+				"配置缺少 providers 字段；如果确实要清空供应商，请显式提交 \"providers\": []")
+			return
+		}
 		var incoming config.Config
 		if err := json.Unmarshal(raw, &incoming); err != nil {
 			s.fail(w, http.StatusBadRequest, "配置不是合法 JSON: "+err.Error())
 			return
+		}
+		// 缺失的可选顶层字段保留原值（面板 GET 回来的脱敏视图本来就会省略空数组）。
+		if _, ok := top["groups"]; !ok {
+			incoming.Groups = cur.Groups
+		}
+		if _, ok := top["apiKeys"]; !ok {
+			incoming.APIKeys = cur.APIKeys
+		}
+		if _, ok := top["routing"]; !ok {
+			incoming.Routing = cur.Routing
+		}
+		if _, ok := top["setup"]; !ok {
+			incoming.Setup = cur.Setup
+		}
+		if _, ok := top["middleware"]; !ok {
+			incoming.Middleware = cur.Middleware
+		}
+		if _, ok := top["privacy"]; !ok {
+			incoming.Privacy = cur.Privacy
 		}
 		// 口令留空表示不修改（脱敏视图里是掩码，原样回传不该把口令写坏）
 		if incoming.Server.AuthKey == "" || strings.Contains(incoming.Server.AuthKey, "...") {
@@ -86,11 +130,23 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		// 供应商/账号的密钥同样要防"掩码写回"：面板拿到的是脱敏视图，
 		// 用户只改端口时会把整份视图原样回传，这里把掩码值还原成真实值。
 		mergeMaskedSecrets(cur, &incoming)
+		// 价目覆盖只由 /api/pricing/set 维护。旧设置页回传的整份配置通常
+		// 没有这个字段，不能因此把已经保存的价目清空。
+		if incoming.Server.PricingOverride == "" {
+			incoming.Server.PricingOverride = cur.Server.PricingOverride
+		}
 		if err := s.store.Save(&incoming); err != nil {
 			s.fail(w, http.StatusInternalServerError, "保存失败: "+err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restartNeeded": incoming.Server.Port != cur.Server.Port})
+		// 配置落盘后同步发布价目，避免内存估价器和磁盘配置长期不一致。
+		setPricingOverride(incoming.Server.PricingOverride)
+		resp := map[string]any{"ok": true, "restartNeeded": incoming.Server.Port != cur.Server.Port}
+		// 主文件写成功但模块副本没同步时明确告知：重启后可能回退。
+		if merr := s.store.MirrorError(); merr != "" {
+			resp["mirrorWarning"] = "配置已写入运行目录，但模块副本同步失败：" + merr
+		}
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 GET/POST"})
 	}
@@ -147,6 +203,19 @@ func (s *Server) handleWorkBuddyCheckin(w http.ResponseWriter, r *http.Request) 
 
 	var results []map[string]any
 	var ok, already, failed, skipped, staleFlag int
+	// 签到结果先记下来，最后按「账号代次」条件合并。
+	// 不能直接改发起时的快照再整份保存：签到要跨网络几十秒，
+	// 期间用户可能删号或重新登录，整份回写会把新凭据覆盖掉。
+	type pendingCheckin struct {
+		providerID string
+		accountID  string
+		rev        int64
+		date       string
+		outcome    string
+		credit     int
+		streak     int
+	}
+	var pending []pendingCheckin
 	changed := false
 
 	for _, target := range targets {
@@ -214,10 +283,15 @@ func (s *Server) handleWorkBuddyCheckin(w http.ResponseWriter, r *http.Request) 
 					ok++
 				}
 				// 回填签到记录（已签到也记，避免下次白打一次上游）
-				a.CheckinDate = today()
-				a.CheckinOutcome = outcome
-				a.CheckinCredit = credit
-				a.CheckinStreak = streak
+				pending = append(pending, pendingCheckin{
+					providerID: p.ID,
+					accountID:  a.ID,
+					rev:        a.Rev,
+					date:       today(),
+					outcome:    outcome,
+					credit:     credit,
+					streak:     streak,
+				})
 				changed = true
 			}
 			results = append(results, row)
@@ -226,7 +300,30 @@ func (s *Server) handleWorkBuddyCheckin(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if changed {
-		if err := s.store.Save(cfg); err != nil {
+		err := s.store.Update(func(fresh *config.Config) error {
+			for _, r := range pending {
+				p := fresh.FindProvider(r.providerID)
+				if p == nil {
+					continue
+				}
+				for _, a := range p.Accounts {
+					if a == nil || a.ID != r.accountID {
+						continue
+					}
+					// 同 ID 已换代（重新登录/替换凭据）：这份签到结果不属于它。
+					// rev=0 表示旧配置尚无代次，按兼容语义接受。
+					if r.rev != 0 && a.Rev != r.rev {
+						continue
+					}
+					a.CheckinDate = r.date
+					a.CheckinOutcome = r.outcome
+					a.CheckinCredit = r.credit
+					a.CheckinStreak = r.streak
+				}
+			}
+			return nil
+		})
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{
 				"ok": false, "error": "签到已完成但配置落盘失败: " + err.Error(), "results": results,
 			})

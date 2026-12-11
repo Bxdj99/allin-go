@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -38,6 +39,22 @@ import (
 )
 
 func main() {
+	// root 消费端调用：验签 + 校验包结构，成功时打印版本号。
+	// 必须在 flag 解析之前处理，避免把子命令当成未知参数。
+	if len(os.Args) > 1 && os.Args[1] == "update-verify" {
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "用法: allin update-verify <zip> <sig>")
+			os.Exit(2)
+		}
+		version, err := gateway.VerifyUpdateArchive(os.Args[2], os.Args[3])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "更新包校验失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(version)
+		return
+	}
+
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("[allin] ")
 
@@ -85,7 +102,10 @@ func main() {
 	}
 
 	if cfg.Server.AuthKeyOrigin == "first-run-random" {
-		log.Printf("首次启动，已生成网关口令：%s", cfg.Server.AuthKey)
+		// 不在常规日志里输出完整口令：日志会被采集/分享，
+		// 而来源字段是持久化的，旧实现等于每次启动都打印一次管理凭据。
+		// 用户需要口令时走面板/管理器的显式展示入口。
+		log.Printf("首次启动，已生成网关口令（已写入配置文件，不在日志中显示）")
 	}
 	log.Printf("配置文件: %s", *cfgPath)
 	log.Printf("监听: http://%s/v1  （模型列表 /v1/models，面板 /）", listen)
@@ -113,7 +133,8 @@ func main() {
 
 	// 退出前把统计刷盘：被 kill 时 ctx 不一定来得及走完，
 	// 定期落盘会丢掉最后一段（实测重启后 requests 从 11 掉回 7）。
-	gateway.FlushQuality()
+	// 账号用量、Key 配额与账本同样要同步落盘，不能只刷质量统计。
+	srv.FlushAll()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()

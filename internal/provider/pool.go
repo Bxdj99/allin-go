@@ -2,6 +2,7 @@ package provider
 
 import (
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,18 @@ type acctState struct {
 	remaining   float64   // 当前可用余额
 	creditTotal float64   // 当前周期总额度，用于算余额比例
 	resetAt     time.Time // 最近一次额度重置/到期时间，零值表示未知
+
+	// speed 是该账号近期生成速度的 EWMA（tokens/秒），只用成功且 token 足够
+	// 的流式请求采样。选号时快号优先 —— 对齐 38 的 speed health：慢号在
+	// 云端治不了，本地能做的是少派活给它。
+	speed       float64
+	speedN      int
+	lastSpeedAt time.Time
+
+	// riskUntil / riskReason 是「账号风险暂停」：上游明确返回风控/异常环境
+	// 一类拒绝时，短时间不再派活，避免越撞越重。
+	riskUntil  time.Time
+	riskReason string
 
 	// spentSinceSnap 是「快照之后又花掉多少」的估算值（单位与 remaining 一致）。
 	//
@@ -403,6 +416,10 @@ func (p *Pool) accountUsable(prov *config.Provider, aid string, exclude map[stri
 			p.mu.Unlock()
 			return nil, false
 		}
+		if st != nil && now.Before(st.riskUntil) {
+			p.mu.Unlock()
+			return nil, false
+		}
 		// 凭据已失效：已绑定的会话也要解绑换号，不能让死号继续吃流量。
 		if st != nil && st.needRelogin {
 			p.mu.Unlock()
@@ -501,13 +518,11 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 
 	now := time.Now()
 	var best *config.Account
-	var bestState *acctState
 	var fallback *config.Account
 	var fallbackUntil time.Time
 	// lowFallback 记住「余额不足但其它方面可用」的第一个账号。
 	// 非严格模式下如果全都不足，就退回用它 —— 旧行为是「不会让用户看到全部不可用」。
 	var lowFallback *config.Account
-	var lowFallbackState *acctState
 
 	// creditCoverage：只有当**所有候选**都有新鲜额度时，才允许拿额度来排序。
 	//
@@ -542,86 +557,101 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		}
 	}
 
-	// rank 返回 true 表示 a 优于 b。
-	// 比较顺序：余额充足性（仅在覆盖率完整时）→ 成功次数 → 到期紧急度 → 最久未用。
-	rank := func(a, b *config.Account, sa, sb *acctState) bool {
+	// 稳定排序键。
+	//
+	// 旧实现是两两比较，且用「差距小即平手」的模糊阈值。
+	// 模糊关系不满足传递性：负载 A≈B、B≈C、A<C 时，
+	// 再叠加速度/成功次数，就可能出现 A 优于 B、B 优于 C、C 又优于 A 的环，
+	// 同样的样本仅调整配置顺序就会选出不同账号。
+	// 现在先把各项分桶成整数，再按固定优先级做字典序比较，结果稳定可复现。
+	type accountRankKey struct {
+		creditReady  int
+		balanceKnown int
+		balancePct   int64
+		expiryKnown  int
+		expiry       int64
+		loadBucket   int64
+		speedBucket  int
+		successes    int64
+		lastUsed     int64
+		id           string
+	}
+	makeRankKey := func(a *config.Account, st *acctState) accountRankKey {
+		k := accountRankKey{id: a.ID}
 		floor := p.creditFloor()
-		aReady, bReady := creditsReady(sa, now, floor), creditsReady(sb, now, floor)
+		ready := creditsReady(st, now, floor)
 		// 覆盖率不完整时不比余额充足性：未知不等于不足。
-		if creditCoverage && aReady != bReady {
-			return aReady
+		if creditCoverage && ready {
+			k.creditReady = 1
 		}
-		// 按路由策略决定比较顺序。
-		//
-		// balance：先比「余额比例」低的，让各号消耗速度趋同。
-		// expiry ：先比到期时间近的，把要作废的额度先用掉。
-		// rotate ：只比成功次数，纯粹均摊。
-		// sticky ：已由 PickForSession 绑定处理，这里的 rank 用于首次选号，
-		//          与 expiry 类似（快到期的优先），避免额度浪费。
 		switch mode {
 		case config.RouteBalance:
-			if aReady && bReady {
-				ap, bp := creditPct(sa), creditPct(sb)
-				if ap != bp {
-					return ap < bp
-				}
+			if ready {
+				k.balanceKnown = 1
+				k.balancePct = int64(creditPct(st) * 1000)
 			}
 		case config.RouteExpiry, config.RouteSticky:
-			if aReady && bReady {
+			if ready {
 				// 优先比「会真正作废」的窗口，跳过吞吐窗口
 				// （小时级/interval 这类到期只是重置，不存在浪费）。
-				ar, br := firstExpiringReset(sa), firstExpiringReset(sb)
-				if ar.IsZero() && br.IsZero() {
-					// 都没有会过期的额度，退回通用重置时间
-					ar, br = creditReset(sa), creditReset(sb)
+				t := firstExpiringReset(st)
+				if t.IsZero() {
+					t = creditReset(st)
 				}
-				switch {
-				case ar.IsZero() && !br.IsZero():
-					return false // 到期未知的排后面
-				case !ar.IsZero() && br.IsZero():
-					return true
-				case !ar.IsZero() && !br.IsZero() && !ar.Equal(br):
-					return ar.Before(br)
+				if !t.IsZero() {
+					k.expiryKnown = 1
+					k.expiry = t.UnixNano()
 				}
 			}
 		}
-
-		// 按「近期真实 token 负载」分高低，这是把重活摊开的关键一步。
-		//
-		// 只按成功次数轮转的问题是轻重大小不分：
-		// 线上两个账号，202 次请求吃掉 7443 万输入 token，
-		// 1028 次请求吃掉 2.39 亿 —— 次数差 5 倍，消耗却接近。
-		// 按 token 加权后，刚跑过重活的号会靠后，请求自然流向更轻的号。
-		//
-		// 负载差在 LOAD_TIE 以内视为持平，继续走下面的轮转，
-		// 免得几 token 的微小差异就完全压过其它策略。
-		la := p.load.Load(key(prov.ID, a.ID))
-		lb := p.load.Load(key(prov.ID, b.ID))
-		if diff := la - lb; diff > loadTie || diff < -loadTie {
-			return la < lb
+		// 负载按 loadTie 分桶：桶内视为持平，桶间严格有序。
+		k.loadBucket = int64(p.load.Load(key(prov.ID, a.ID)) / loadTie)
+		// 速度按 1.25 倍分桶：同一桶内视为噪声，桶间快号优先。
+		// 样本不足或速度未知的桶为 0，不与有样本的账号硬比。
+		if st != nil && st.speedN >= 2 && st.speed > 0 {
+			k.speedBucket = int(math.Log(st.speed) / math.Log(1.25))
+			if k.speedBucket < 0 {
+				k.speedBucket = 0
+			}
 		}
-
-		// 轮转兜底：成功次数少的先上
-		var as, bs int64
-		if sa != nil {
-			as = sa.successes
+		if st != nil {
+			k.successes = st.successes
+			k.lastUsed = st.lastUsed.UnixNano()
 		}
-		if sb != nil {
-			bs = sb.successes
-		}
-		if as != bs {
-			return as < bs
-		}
-		// 最后比谁更久没用过
-		var al, bl time.Time
-		if sa != nil {
-			al = sa.lastUsed
-		}
-		if sb != nil {
-			bl = sb.lastUsed
-		}
-		return al.Before(bl)
+		return k
 	}
+	lessKey := func(x, y accountRankKey) bool {
+		if x.creditReady != y.creditReady {
+			return x.creditReady > y.creditReady
+		}
+		switch mode {
+		case config.RouteBalance:
+			if x.balanceKnown == 1 && y.balanceKnown == 1 && x.balancePct != y.balancePct {
+				return x.balancePct < y.balancePct
+			}
+		case config.RouteExpiry, config.RouteSticky:
+			if x.expiryKnown != y.expiryKnown {
+				return x.expiryKnown > y.expiryKnown // 到期未知的排后面
+			}
+			if x.expiryKnown == 1 && x.expiry != y.expiry {
+				return x.expiry < y.expiry
+			}
+		}
+		if x.loadBucket != y.loadBucket {
+			return x.loadBucket < y.loadBucket
+		}
+		if x.speedBucket != y.speedBucket {
+			return x.speedBucket > y.speedBucket
+		}
+		if x.successes != y.successes {
+			return x.successes < y.successes
+		}
+		if x.lastUsed != y.lastUsed {
+			return x.lastUsed < y.lastUsed
+		}
+		return x.id < y.id
+	}
+	var bestKey accountRankKey
 
 	for _, a := range prov.Accounts {
 		if a == nil || !a.IsEnabled() || a.Key() == "" {
@@ -631,6 +661,11 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			continue
 		}
 		st := p.state[key(prov.ID, a.ID)]
+		if st != nil && now.Before(st.riskUntil) {
+			// 风控暂停：短期不派活，也不进「最早冷却」兜底，
+			// 否则恢复窗口一到又会被选中继续撞。
+			continue
+		}
 		if st != nil && now.Before(st.coolUntil) {
 			// 凭据已判死的账号不参与兜底。
 			//
@@ -654,7 +689,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		if stx := p.state[key(prov.ID, a.ID)]; p.reserveActive() && p.reserveIsStrict() {
 			if ok, why := p.strictAdmit(stx, now); !ok {
 				if lowFallback == nil {
-					lowFallback, lowFallbackState = a, stx
+					lowFallback = a
 				}
 				log.Printf("[STRICT] %s", p.strictRejectReason(a.ID, stx, why))
 				continue
@@ -673,7 +708,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 		// 余额未知交给严格模式决定（非严格视为可用，避免「全部不可用」）。
 		if st != nil && !p.creditUnknown(st, now) && p.effRemainingLocked(st) <= p.creditFloor() {
 			if lowFallback == nil {
-				lowFallback, lowFallbackState = a, st
+				lowFallback = a
 			}
 			continue
 		}
@@ -683,11 +718,12 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 			continue
 		}
 		if best == nil {
-			best, bestState = a, st
+			best = a
+			bestKey = makeRankKey(a, st)
 			continue
 		}
-		if rank(a, best, st, bestState) {
-			best, bestState = a, st
+		if ak := makeRankKey(a, st); lessKey(ak, bestKey) {
+			best, bestKey = a, ak
 		}
 	}
 
@@ -698,7 +734,7 @@ func (p *Pool) pickRanked(prov *config.Provider, exclude map[string]bool, mode s
 	// 非严格模式退回余额最低门槛的那个（旧行为：不让用户看到「全部不可用」）；
 	// 严格模式保持 nil —— 严格模式没有兜底，这是用户明确要求的。
 	if best == nil && !(p.reserveActive() && p.reserveIsStrict()) {
-		best, bestState = lowFallback, lowFallbackState
+		best = lowFallback
 	}
 	// 严格模式：选出来的账号若也低于保底值，就别派活。
 	// 这里覆盖两种情况——正常候选全被过滤掉后退到 fallback，
@@ -864,8 +900,79 @@ func (p *Pool) Success(pid, aid string) {
 	st.coolUntil = time.Time{}
 	st.lastFailure = ""
 	st.needRelogin = false
+	st.riskUntil = time.Time{}
+	st.riskReason = ""
 	st.successes++
 	st.lastUsed = time.Now()
+}
+
+// RecordSpeed 记一次成功请求的生成速度（tokens/秒），用 EWMA 平滑。
+// 样本太短（<50 token）噪声大，直接不要。
+func (p *Pool) RecordSpeed(pid, aid string, tokens int, elapsed time.Duration) {
+	if tokens < 50 || elapsed <= 0 {
+		return
+	}
+	rate := float64(tokens) / elapsed.Seconds()
+	if rate <= 0 || rate > 10000 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		st = &acctState{}
+		p.state[key(pid, aid)] = st
+	}
+	if st.speedN == 0 {
+		st.speed = rate
+	} else {
+		st.speed = st.speed*0.7 + rate*0.3
+	}
+	st.speedN++
+	st.lastSpeedAt = time.Now()
+}
+
+// SpeedOf 返回账号的 EWMA 生成速度与是否有足够样本。
+func (p *Pool) SpeedOf(pid, aid string) (float64, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil || st.speedN < 2 || st.speed <= 0 {
+		return 0, false
+	}
+	return st.speed, true
+}
+
+// MarkRiskPause 让账号在 d 时间内退出轮换（上游风控/异常环境）。
+func (p *Pool) MarkRiskPause(pid, aid, reason string, d time.Duration) {
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := p.state[key(pid, aid)]
+	if st == nil {
+		st = &acctState{}
+		p.state[key(pid, aid)] = st
+	}
+	until := time.Now().Add(d)
+	if until.After(st.riskUntil) {
+		st.riskUntil = until
+	}
+	st.riskReason = reason
+}
+
+// looksLikeRisk 判断上游错误体是否属于账号风控/异常环境，而不是普通的
+// 参数错误或限流。命中后只做短期暂停，不做永久拉黑。
+func looksLikeRisk(text string) bool {
+	for _, kw := range []string{"风控", "风险", "异常环境", "登录异常", "验证环境",
+		"verify", "verification", "captcha", "suspicious", "unusual activity",
+		"risk control", "risk_control", "security check"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 // Fail 记录一次失败，并按状态码决定冷却时长。
@@ -900,6 +1007,20 @@ func (p *Pool) fail(pid, aid string, status int, reason, errBody string) {
 	// 好处是单账号场景不会因一次抖动就被晾着；坏处是死号会被反复重试。
 	if !p.cooldownOnErrorOn() {
 		return
+	}
+
+	// 账号风险暂停：上游明确说风控/异常环境/需要验证时，短期不再派活。
+	// 这类错误继续撞只会让风控窗口变长，与普通 401/429 的恢复规律不同。
+	if status == 400 || status == 401 || status == 403 || status == 429 {
+		if looksLikeRisk(strings.ToLower(errBody + " " + reason)) {
+			until := time.Now().Add(10 * time.Minute)
+			if until.After(st.riskUntil) {
+				st.riskUntil = until
+			}
+			if st.riskReason == "" {
+				st.riskReason = "上游风控/异常环境，暂停 10 分钟"
+			}
+		}
 	}
 
 	var cool time.Duration
@@ -975,6 +1096,22 @@ func (p *Pool) Reset(pid, aid string) {
 	delete(p.state, key(pid, aid))
 }
 
+// ResetCreditSnapshots 丢弃所有账号的余额基线。
+//
+// 面板「清零账号用量」后调用：不清基线的话，下一次额度刷新会把
+// 「清零前 → 现在」的整段余额下降量重新记进刚清零的统计。
+func (p *Pool) ResetCreditSnapshots() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, st := range p.state {
+		if st == nil {
+			continue
+		}
+		st.creditsAt = time.Time{}
+		st.spentSinceSnap = 0
+	}
+}
+
 // Snapshot 导出全部账号健康状态，供管理接口展示。
 func (p *Pool) Snapshot() []map[string]any {
 	p.mu.Lock()
@@ -999,6 +1136,15 @@ func (p *Pool) Snapshot() []map[string]any {
 		}
 		if st.needRelogin {
 			row["needRelogin"] = true
+		}
+		if st.speedN > 0 {
+			row["speedTps"] = float64(int(st.speed*10+0.5)) / 10
+			row["speedSamples"] = st.speedN
+		}
+		if now.Before(st.riskUntil) {
+			row["riskPaused"] = true
+			row["riskRemainSec"] = int64(st.riskUntil.Sub(now).Seconds())
+			row["riskReason"] = st.riskReason
 		}
 		if !st.creditsAt.IsZero() {
 			// creditsRemaining 报「扣掉估算消耗后」的有效余额 ——
@@ -1030,6 +1176,15 @@ type Stats struct {
 
 // pickLeastLoaded 取「已绑定会话数最少」的可用账号，用于 sticky 首次选号。
 // 完全跳过冷却中、被排除、余额不足的账号。
+// fasterAccount 只在两边都有足够速度样本时比较，避免拿一个样本的偶然值
+// 打破同负载平局。没有样本时保持原顺序。
+func fasterAccount(a, b *acctState) bool {
+	if a == nil || b == nil || a.speedN < 2 || b.speedN < 2 {
+		return false
+	}
+	return a.speed > 0 && b.speed > 0 && a.speed > b.speed
+}
+
 func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *config.Account {
 	if prov == nil {
 		return nil
@@ -1037,6 +1192,7 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 	p.mu.Lock()
 	now := time.Now()
 	var best *config.Account
+	var bestSt *acctState
 	bestLoad := -1
 	var fallback *config.Account
 	for _, a := range prov.Accounts {
@@ -1048,6 +1204,9 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		}
 		st := p.state[key(prov.ID, a.ID)]
 		if st != nil && now.Before(st.coolUntil) {
+			continue
+		}
+		if st != nil && now.Before(st.riskUntil) {
 			continue
 		}
 		// 凭据已失效的账号直接排除：它不可能成功，不该占用会话绑定位。
@@ -1080,8 +1239,8 @@ func (p *Pool) pickLeastLoaded(prov *config.Provider, exclude map[string]bool) *
 		}
 
 		load := p.sessions.loadOf(a.ID)
-		if bestLoad < 0 || load < bestLoad {
-			best, bestLoad = a, load
+		if bestLoad < 0 || load < bestLoad || (load == bestLoad && fasterAccount(st, bestSt)) {
+			best, bestSt, bestLoad = a, st, load
 		}
 	}
 	// 严格模式：所有账号都低于保底值时，一个都不给。
