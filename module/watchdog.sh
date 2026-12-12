@@ -29,15 +29,31 @@ pid_is_script() {
     tr '\0' ' ' < "/proc/$_pid/cmdline" 2>/dev/null | grep -q "$_name"
 }
 
-# 单实例：已有的看门狗还活着就直接退出
-if [ -f "$LOCK" ]; then
+# 单实例：原子抢占（临时文件 + ln，目标存在即失败），避免两个看门狗
+# 同时启动都通过检查，也避免读到写了一半的锁。
+acquire_lock() {
+    _tmp="$LOCK.$$"
+    echo $$ > "$_tmp" 2>/dev/null || return 1
+    if ln "$_tmp" "$LOCK" 2>/dev/null; then
+        rm -f "$_tmp"
+        return 0
+    fi
+    rm -f "$_tmp"
+    return 1
+}
+if ! acquire_lock; then
     OLD=$(cat "$LOCK" 2>/dev/null)
     if pid_is_script "$OLD" "watchdog.sh"; then
         exit 0
     fi
+    # 只有锁仍是那个死实例时才清，避免删掉别人刚抢到的锁。
+    [ "$(cat "$LOCK" 2>/dev/null)" = "$OLD" ] && rm -f "$LOCK"
+    acquire_lock || exit 0
 fi
-echo $$ > "$LOCK"
-trap 'rm -f "$LOCK"' EXIT INT TERM
+# 只删自己写的锁：无条件 rm 会删掉别的实例（或后来者）的锁，
+# 导致守护多开（12-12 实测两组 guard/watchdog 并存）。
+release_lock() { [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"; }
+trap release_lock EXIT INT TERM
 
 # 守护循环是否存活：pid 文件指向的进程还得真的是 guard.sh。
 guard_alive() {

@@ -213,14 +213,32 @@ pid_is_script() {
 }
 LOCK="$MODDIR/run/guard.pid"
 mkdir -p "$MODDIR/run" 2>/dev/null
-if [ -f "$LOCK" ]; then
+# 原子抢占：先写临时文件再 ln。ln 在目标存在时会失败，是原子创建；
+# 读锁的一方也不会读到写了一半的空文件（echo > 会先截断，输家曾因此
+# 误判为死锁、删掉赢家的锁再抢，12-12 实测 watchdog 仍然多开）。
+acquire_lock() {
+    _tmp="$LOCK.$$"
+    echo $$ > "$_tmp" 2>/dev/null || return 1
+    if ln "$_tmp" "$LOCK" 2>/dev/null; then
+        rm -f "$_tmp"
+        return 0
+    fi
+    rm -f "$_tmp"
+    return 1
+}
+if ! acquire_lock; then
     OLD=$(cat "$LOCK" 2>/dev/null)
     if pid_is_script "$OLD" "guard.sh"; then
         exit 0
     fi
+    # 只有锁仍是那个死实例时才清，避免删掉别人刚抢到的锁。
+    [ "$(cat "$LOCK" 2>/dev/null)" = "$OLD" ] && rm -f "$LOCK"
+    acquire_lock || exit 0
 fi
-echo $$ > "$LOCK"
-trap 'rm -f "$LOCK"' EXIT INT TERM
+# 只删自己写的锁：两个实例交错启动时，无条件 rm 会把对方（或后来者）的
+# 锁文件删掉，于是又能再起一个，留下多组守护同时巡检（12-12 实测）。
+release_lock() { [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"; }
+trap release_lock EXIT INT TERM
 
 log "守护循环启动（pid $$）"
 

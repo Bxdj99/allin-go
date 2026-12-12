@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.166.7-go
-versionCode=219819
+version=v1.166.8-go
+versionCode=219820
 author=M0SS
-description=**v1.166.7 修复历史压缩摘要被模型复读**：压缩摘要改为写入 tool 结果（保留 tool_calls 与 WorkBuddy 签名），不再以 assistant 文本插入历史，避免模型把摘要当成自己上一句而提前结束回合。
+description=**v1.166.8 修复守护多开**：pid 锁只在内容仍是自己时才删除，避免交错启动时删掉别人的锁导致多组 guard/watchdog 并存；service.sh 单实例检查补 cmdline 核验，重启后不会被复用 pid 误挡。

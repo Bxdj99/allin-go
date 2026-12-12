@@ -25,16 +25,34 @@ MODE=${1:-ensure}
 # 用 pid 文件 + 存活检查挡住。
 LOCK="$MODDIR/run/service.pid"
 mkdir -p "$MODDIR/run" 2>/dev/null
-if [ -f "$LOCK" ]; then
+# 原子抢占（临时文件 + ln，目标存在即失败），避免两个 service.sh 同时
+# 启动都通过检查，也避免读到写了一半的锁。
+acquire_lock() {
+    _tmp="$LOCK.$$"
+    echo $$ > "$_tmp" 2>/dev/null || return 1
+    if ln "$_tmp" "$LOCK" 2>/dev/null; then
+        rm -f "$_tmp"
+        return 0
+    fi
+    rm -f "$_tmp"
+    return 1
+}
+if ! acquire_lock; then
     OLD=$(cat "$LOCK" 2>/dev/null)
-    if [ -n "$OLD" ] && [ -d "/proc/$OLD" ]; then
+    # pid 会复用：重启后 /proc/<旧 pid> 可能是别的进程，光看目录存在会
+    # 误判「已有实例」而直接退出，导致开机不拉起网关。必须核对 cmdline。
+    if [ -n "$OLD" ] && [ -r "/proc/$OLD/cmdline" ] &&
+        tr '\0' ' ' < "/proc/$OLD/cmdline" 2>/dev/null | grep -q "service.sh"; then
         # 已有实例在跑，直接退出
         exit 0
     fi
+    # 只有锁仍是那个死实例时才清，避免删掉别人刚抢到的锁。
+    [ "$(cat "$LOCK" 2>/dev/null)" = "$OLD" ] && rm -f "$LOCK"
+    acquire_lock || exit 0
 fi
-echo $$ > "$LOCK"
-# 退出时清掉 pid 文件
-trap 'rm -f "$LOCK"' EXIT INT TERM
+# 退出时只删自己写的锁，避免交错启动时删掉别人的锁
+release_lock() { [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"; }
+trap release_lock EXIT INT TERM
 RUNDIR=/data/local/tmp/allin-run
 # STAGE 是「网关 → root」的交接目录：网关往里放 zip，本脚本以 root 消费。
 STAGE="$RUNDIR/stage"
