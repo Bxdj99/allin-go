@@ -110,15 +110,20 @@ prepare() {
 
     # 先应用网关写下的「待落地」配置（见 guard.sh 的 sync_back 说明）。
     # 必须在下面的「权威盘 → 运行目录」覆盖之前做，否则会用旧配置盖掉新的。
+    _staging_applied=0
     if [ -f "$CFG_STAGING" ]; then
         if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
             chmod 600 "$MODDATA/config.json" 2>/dev/null
+            cp -f "$CFG_STAGING" "$RUNDATA/config.json" 2>/dev/null
+            chown "$RUNAS:$RUNAS" "$RUNDATA/config.json" 2>/dev/null
+            chmod 600 "$RUNDATA/config.json" 2>/dev/null
             rm -f "$CFG_STAGING" 2>/dev/null
-            log "已应用面板写入的配置（staging → 权威盘）"
+            _staging_applied=1
+            log "已应用面板写入的配置（staging → 权威盘与运行目录）"
         fi
     fi
 
-    if [ -f "$MODDATA/config.json" ] && { [ ! -f "$RUNDATA/config.json" ] || [ "$MODDATA/config.json" -nt "$RUNDATA/config.json" ]; }; then
+    if [ "$_staging_applied" = "0" ] && [ -f "$MODDATA/config.json" ] && { [ ! -f "$RUNDATA/config.json" ] || [ "$MODDATA/config.json" -nt "$RUNDATA/config.json" ]; }; then
         # 覆盖前先比一下「信息量」：权威盘明显更少就不覆盖。
         #
         # 为什么需要这道保险：文件修改时间只反映「谁最后写过」，
@@ -290,12 +295,8 @@ find_busybox() {
     return 1
 }
 
-# 以指定 uid 启动某个命令，尽量保持「降权运行」。
-#
-# 优先级：
-#   1. busybox setuidgid（最通用）
-#   2. su/setpriv 之类系统自带（少见）
-#   3. 都没有就 warn 并从 root 启动 —— 可用性优先于权限隔离
+# 以指定 uid 启动命令。无法降权时必须 fail closed，禁止以 root 启动网关。
+# 网关持有上游账号凭据，shell UID 隔离是安全边界，不可为可用性静默降级。
 start_as_uid() {
     uid="$1"; shift
     # setsid 也可能没有：没有就直接后台启动，
@@ -307,20 +308,31 @@ start_as_uid() {
         $launcher "$BUSYBOX" setuidgid "$uid" "$@" >> "$RUNLOG" 2>&1 < /dev/null &
         return 0
     fi
-    log "警告：找不到 busybox，无法降权到 uid=$uid，改为 root 启动（功能可用，但权限隔离失效）"
-    $launcher "$@" >> "$RUNLOG" 2>&1 < /dev/null &
-    return 0
+    log "错误：找不到可用的 setuidgid，拒绝以 root 启动网关（权限隔离必需）"
+    return 1
 }
 
 start_gateway() {
     prepare || return 1
     log "启动网关（uid=$RUNAS）"
-    start_as_uid "$RUNAS" "$RUNDIR/allin" -config "$RUNDATA/config.json"
+    start_as_uid "$RUNAS" "$RUNDIR/allin" -config "$RUNDATA/config.json" || return 1
 }
 
 # 把运行目录里的配置回写到模块（保存签到记录等）
 sync_back() {
-    if [ -f "$RUNDATA/config.json" ]; then
+    _staging_applied=0
+    if [ -f "$CFG_STAGING" ]; then
+        if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
+            chmod 600 "$MODDATA/config.json" 2>/dev/null
+            cp -f "$CFG_STAGING" "$RUNDATA/config.json" 2>/dev/null
+            chown "$RUNAS:$RUNAS" "$RUNDATA/config.json" 2>/dev/null
+            chmod 600 "$RUNDATA/config.json" 2>/dev/null
+            rm -f "$CFG_STAGING" 2>/dev/null
+            _staging_applied=1
+            log "已应用面板写入的配置（staging → 权威盘与运行目录）"
+        fi
+    fi
+    if [ "$_staging_applied" = "0" ] && [ -f "$RUNDATA/config.json" ]; then
         cp -f "$RUNDATA/config.json" "$MODDATA/config.json" 2>/dev/null
     fi
     # 哨兵也回写一份到模块目录，便于重启后即使运行目录被清掉也能恢复

@@ -104,6 +104,19 @@ func (s *Stream) Run() error {
 
 // readEvent 读一个 SSE 事件（event + data）。
 func (s *Stream) readEvent() (string, string, error) {
+	for {
+		event, data, err := s.readEventFrame()
+		if err != nil {
+			return "", "", err
+		}
+		if data != "" {
+			return event, data, nil
+		}
+		// SSE 注释/空帧是合法心跳；循环跳过，不能递归，否则长连接心跳会持续增长调用栈。
+	}
+}
+
+func (s *Stream) readEventFrame() (string, string, error) {
 	event := "message"
 	var data strings.Builder
 	hasData := false
@@ -141,8 +154,7 @@ func (s *Stream) readEvent() (string, string, error) {
 	}
 	if !hasData {
 		if frameSize > 0 {
-			// 空帧，继续读下一帧
-			return s.readEvent()
+			return "", "", nil
 		}
 		return "", "", io.EOF
 	}

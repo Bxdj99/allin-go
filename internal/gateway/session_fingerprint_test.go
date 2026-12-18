@@ -47,6 +47,15 @@ func TestFingerprintDiffersAcrossSessions(t *testing.T) {
 }
 
 // 客户端自带的会话标识优先，且跨轮稳定。
+func TestFingerprintRepeatedOpeningMessageCollidesWithoutSessionID(t *testing.T) {
+	sharedOpening := user("你好")
+	a := sessionFingerprint(body(t, sharedOpening, asst("你好，有什么能帮你？"), user("查库存 A")))
+	b := sessionFingerprint(body(t, sharedOpening, asst("你好，有什么能帮你？"), user("查库存 B")))
+	if a != b {
+		t.Fatalf("expected current fallback to demonstrate first-message collision, got %q != %q", a, b)
+	}
+}
+
 func TestFingerprintPrefersClientSessionID(t *testing.T) {
 	mk := func(extra map[string]any, msgs ...map[string]any) []byte {
 		m := map[string]any{"messages": msgs}

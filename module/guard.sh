@@ -80,18 +80,21 @@ sync_back() {
     # 优先搬网关写下的「待落地」文件。
     #
     # 为什么需要这个：网关以 uid 2000 运行，写不了 root:root 600 的
-    # $MODDATA/config.json。所以面板每次保存时会同时在模块目录写下
-    # config.json.pending（644，uid 2000 可写），由这里以 root 身份搬正。
-    # 这样「面板改完 → 权威盘同步」是秒级的，不再依赖 10 分钟一轮的轮询，
-    # 也就不会出现「这 10 分钟内重启就回退」。
+    # $MODDATA/config.json。所以面板每次保存时会同时写 staging，由这里 root 搬正。
+    # 应用 staging 的同一轮绝不能再用可能较旧的运行副本覆盖。
+    _staging_applied=0
     if [ -f "$CFG_STAGING" ]; then
         if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
             chmod 600 "$MODDATA/config.json" 2>/dev/null
+            cp -f "$CFG_STAGING" "$RUNDATA/config.json" 2>/dev/null
+            chown "$RUNAS:$RUNAS" "$RUNDATA/config.json" 2>/dev/null
+            chmod 600 "$RUNDATA/config.json" 2>/dev/null
             rm -f "$CFG_STAGING" 2>/dev/null
-            log "已应用面板写入的配置（staging → 权威盘）"
+            _staging_applied=1
+            log "已应用面板写入的配置（staging → 权威盘与运行目录）"
         fi
     fi
-    if [ -f "$RUNDATA/config.json" ]; then
+    if [ "$_staging_applied" = "0" ] && [ -f "$RUNDATA/config.json" ]; then
         cp -f "$RUNDATA/config.json" "$MODDATA/config.json" 2>/dev/null
     fi
     if [ -f "$SCHED_STATE" ]; then
@@ -129,7 +132,8 @@ start_gateway() {
         setsid "$BUSYBOX" setuidgid "$RUNAS" "$RUNDIR/allin" \
             -config "$RUNDATA/config.json" >> "$RUNLOG" 2>&1 < /dev/null &
     else
-        setsid "$RUNDIR/allin" -config "$RUNDATA/config.json" >> "$RUNLOG" 2>&1 < /dev/null &
+        log "错误：找不到 setuidgid，拒绝以 root 启动网关"
+        return 1
     fi
 }
 
@@ -248,13 +252,16 @@ while true; do
         start_gateway
     fi
 
-    # 每轮都检查「面板刚写的配置」，不等 10 分钟。
-    # 面板改完到权威盘落地必须尽快完成，否则这中间重启就会回退。
+    # 每轮都检查「面板刚写的配置」，不等 10 分钟。同步权威盘和运行副本，
+    # 避免刚应用 staging 后网关仍用旧内存/旧文件、下一次重启又回滚。
     if [ -f "$CFG_STAGING" ]; then
         if cp -f "$CFG_STAGING" "$MODDATA/config.json" 2>/dev/null; then
             chmod 600 "$MODDATA/config.json" 2>/dev/null
+            cp -f "$CFG_STAGING" "$RUNDATA/config.json" 2>/dev/null
+            chown "$RUNAS:$RUNAS" "$RUNDATA/config.json" 2>/dev/null
+            chmod 600 "$RUNDATA/config.json" 2>/dev/null
             rm -f "$CFG_STAGING" 2>/dev/null
-            log "已应用面板写入的配置（staging → 权威盘）"
+            log "已应用面板写入的配置（staging → 权威盘与运行目录）"
         fi
     fi
 

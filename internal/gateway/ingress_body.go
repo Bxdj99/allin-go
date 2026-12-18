@@ -156,6 +156,16 @@ func EffectiveIngressLimit(configured int64) int {
 //
 // limit <= 0 时用默认上限；仍会再夹到绝对上限一次。
 func ReadIngressBody(r *http.Request, limit int) *IngressResult {
+	return readIngressBody(r, limit, true)
+}
+
+// ReadIngressBodyBinary 与 ReadIngressBody 相同，但允许 multipart/二进制内容。
+// 图片上传不能走 UTF-8 校验，不过仍必须经过 framing、大小和进程内存预算检查。
+func ReadIngressBodyBinary(r *http.Request, limit int) *IngressResult {
+	return readIngressBody(r, limit, false)
+}
+
+func readIngressBody(r *http.Request, limit int, validateUTF8 bool) *IngressResult {
 	if r == nil || r.Body == nil {
 		return &IngressResult{Status: http.StatusBadRequest, Message: "缺少请求体",
 			Classification: IngressIncomplete}
@@ -193,14 +203,14 @@ func ReadIngressBody(r *http.Request, limit int) *IngressResult {
 		if length > int64(bound) {
 			return ingressFail(http.StatusRequestEntityTooLarge, "Request body too large", IngressTooLarge)
 		}
-		if length == 0 {
-			return &IngressResult{Status: http.StatusOK, Classification: IngressOK}
-		}
 		// 只有 POST/PUT/PATCH 允许带体
 		switch strings.ToUpper(r.Method) {
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
 		default:
 			return ingressFail(http.StatusBadRequest, "Request body not supported for method", IngressInvalidFraming)
+		}
+		if length == 0 {
+			return &IngressResult{Status: http.StatusOK, Classification: IngressOK}
 		}
 		// 内存预算
 		allocation := ingressAllocationBytes(length)
@@ -213,13 +223,17 @@ func ReadIngressBody(r *http.Request, limit int) *IngressResult {
 			return ingressFail(http.StatusServiceUnavailable,
 				"网关正在处理其他大请求，请稍后重试", IngressTooLarge)
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, length))
+		body, err := io.ReadAll(io.LimitReader(r.Body, length+1))
 		if err != nil {
 			lease.Close()
 			if errors.Is(err, io.ErrUnexpectedEOF) {
 				return ingressFail(http.StatusBadRequest, "Incomplete request body", IngressIncomplete)
 			}
 			return ingressFail(http.StatusBadRequest, "Request body read failed", IngressIOError)
+		}
+		if int64(len(body)) > length {
+			lease.Close()
+			return ingressFail(http.StatusRequestEntityTooLarge, "Request body exceeds Content-Length", IngressTooLarge)
 		}
 		if int64(len(body)) < length {
 			lease.Close()
@@ -256,7 +270,7 @@ func ReadIngressBody(r *http.Request, limit int) *IngressResult {
 		lease.Close()
 		return ingressFail(http.StatusRequestEntityTooLarge, "Request body too large", IngressTooLarge)
 	}
-	if !utf8.Valid(body) {
+	if validateUTF8 && !utf8.Valid(body) {
 		lease.Close()
 		return ingressFail(http.StatusBadRequest, "Request body is not valid UTF-8", IngressInvalidUTF8)
 	}

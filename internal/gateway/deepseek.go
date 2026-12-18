@@ -415,7 +415,13 @@ func (s *Server) forwardDeepSeek(w http.ResponseWriter, r *http.Request, p *conf
 	conv := dsConvoKey(body)
 
 	tried := map[string]bool{}
-	sessKey := provider.SessionKey(p.ID, sessionFingerprint(body))
+	var bodyObject map[string]any
+	_ = json.Unmarshal(body, &bodyObject)
+	bodySession := SessionFromBody(bodyObject)
+	if bodySession == "" {
+		bodySession = sessionFingerprint(body)
+	}
+	sessKey := provider.SessionKey(p.ID, bodySession)
 	var lastErr error
 	maxAttempts := s.maxAccountAttempts()
 	for attempt := 0; attempt < maxAttempts; attempt++ {

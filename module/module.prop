@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.166.0-go
-versionCode=219900
+version=v1.167.0-go
+versionCode=220000
 author=M0SS
-description=**v1.166.0 修复 OAuth 回调 IPv6 监听失败被静默忽略**：双栈回环监听必须都成功才报告就绪；IPv6 绑定失败会关闭 IPv4 listener 并明确报错，避免 localhost 解析到 ::1 时登录回调挂起。新增可注入 listener 的回归测试。
+description=**v1.167.0 全面审计修复**：统一 Responses/Images 入站体边界；修复豆包 SSE 心跳递归、WorkBuddy 刷新读错及 loop guard 成功误记；在线更新包拒绝路径穿越与未知条目；配置 staging 防旧数据覆盖，配置落盘使用唯一临时文件并回滚内存状态；无 setuidgid 时禁止 root 启动。

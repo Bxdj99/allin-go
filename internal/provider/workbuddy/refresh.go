@@ -70,7 +70,13 @@ func RefreshAccount(ctx context.Context, provider, access, refresh, domain strin
 		return nil, fmt.Errorf("workbuddy: 续期请求失败: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
+	if readErr != nil {
+		return nil, fmt.Errorf("workbuddy: 读取续期响应失败: %w", readErr)
+	}
+	if len(raw) > 64<<10 {
+		return nil, fmt.Errorf("workbuddy: 续期响应超过 64 KiB 限制")
+	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("workbuddy: refresh token 已失效（HTTP %d），需要重新登录", resp.StatusCode)

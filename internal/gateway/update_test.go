@@ -1,6 +1,51 @@
 package gateway
 
-import "testing"
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func makeUpdateZip(t *testing.T, entries map[string]string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "update.zip")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestValidateUpdateArchive(t *testing.T) {
+	valid := makeUpdateZip(t, map[string]string{"module.prop": "id=allin\\n", "bin/allin": "binary"})
+	if err := validateUpdateArchive(valid); err != nil {
+		t.Fatalf("valid archive rejected: %v", err)
+	}
+
+	for _, name := range []string{"../../outside", "/tmp/outside", "bin\\\\allin", "extra.txt"} {
+		p := makeUpdateZip(t, map[string]string{"module.prop": "id=allin\\n", "bin/allin": "binary", name: "bad"})
+		if err := validateUpdateArchive(p); err == nil {
+			t.Errorf("unsafe archive entry %q accepted", name)
+		}
+	}
+}
 
 // 这是实际踩到的回归：本地跑 v1.18.0（未发 Release），GitHub 最新 Release 还是
 // v1.17.1，只判「不相等」会报成有更新，用户一点就降级，丢掉本地版本的功能。

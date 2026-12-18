@@ -657,10 +657,18 @@ func (s *Store) Path() string { return s.path }
 
 // Save 落盘（先写临时文件再 rename，避免半截文件）。
 func (s *Store) Save(cfg *Config) error {
+	if cfg == nil {
+		return errors.New("配置不能为空")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	previous := s.cfg
 	s.cfg = cfg
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.cfg = previous
+		return err
+	}
+	return nil
 }
 
 func (s *Store) saveLocked() error {
@@ -739,11 +747,35 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := tmpFile.Name()
+	defer os.Remove(tmp)
+	if err := tmpFile.Chmod(perm); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // ScheduleStateName 是自动任务哨兵文件名，与 config.json 同目录。

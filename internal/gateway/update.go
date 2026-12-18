@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -106,7 +108,12 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 解压前先校验 module.prop 的 id，避免装错模块把系统搞坏
+	// 解压前先校验 ZIP 路径与文件清单，拒绝路径穿越、符号链接和未知文件。
+	if err := validateUpdateArchive(tmp); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "更新包结构不安全: " + err.Error()})
+		return
+	}
+	// 解压前再校验 module.prop 的 id，避免装错模块把系统搞坏。
 	id, err := peekModuleID(tmp)
 	if err != nil || id != "allin" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -120,7 +127,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	// 不能在这里直接解压覆盖模块目录：网关以 uid 2000 运行，
 	// /data/adb/modules/allin 属 root、权限 755，写不进去。
 	stageDir := filepath.Join(tmpDir, "stage")
-	if err := os.MkdirAll(stageDir, 0o777); err != nil {
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "准备交接目录失败: " + err.Error()})
 		return
 	}
@@ -129,8 +136,14 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "放置更新包失败: " + err.Error()})
 		return
 	}
-	_ = os.Chmod(staged, 0o644)
-	_ = os.Chmod(stageDir, 0o777)
+	if err := os.Chmod(staged, 0o644); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "设置更新包权限失败: " + err.Error()})
+		return
+	}
+	if err := os.Chmod(stageDir, 0o711); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "设置交接目录权限失败: " + err.Error()})
+		return
+	}
 
 	_ = os.Remove(tmp)
 
@@ -319,13 +332,65 @@ func downloadFile(ctx context.Context, url, dst string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, io.LimitReader(resp.Body, 64<<20))
-	return err
+	n, err := io.Copy(f, io.LimitReader(resp.Body, (64<<20)+1))
+	if err != nil {
+		return err
+	}
+	if n > 64<<20 {
+		return fmt.Errorf("更新包超过 64 MiB 限制")
+	}
+	return f.Sync()
 }
 
 type netErr struct{ msg string }
 
 func (e *netErr) Error() string { return e.msg }
+
+// validateUpdateArchive 只允许模块升级实际需要的根目录文件，拒绝 ZIP Slip、符号链接、
+// 重复条目和异常膨胀文件。在线更新脚本也只处理这些文件，因此未知条目不应放行。
+func validateUpdateArchive(zipPath string) error {
+	allowed := map[string]bool{
+		"module.prop": true, "service.sh": true, "action.sh": true, "uninstall.sh": true,
+		"guard.sh": true, "watchdog.sh": true, "boot-completed.sh": true, "bin/allin": true,
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	seen := make(map[string]bool, len(zr.File))
+	if len(zr.File) == 0 || len(zr.File) > len(allowed) {
+		return fmt.Errorf("条目数量异常: %d", len(zr.File))
+	}
+	var total uint64
+	for _, f := range zr.File {
+		name := f.Name
+		clean := path.Clean(name)
+		if name == "" || strings.Contains(name, "\\") || strings.HasPrefix(name, "/") || clean != name || clean == "." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("非法路径: %q", name)
+		}
+		if !allowed[name] {
+			return fmt.Errorf("未知文件: %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("重复文件: %q", name)
+		}
+		seen[name] = true
+		if f.Mode()&os.ModeSymlink != 0 || f.Mode()&os.ModeType != 0 {
+			return fmt.Errorf("不允许非普通文件: %q", name)
+		}
+		if f.UncompressedSize64 > 64<<20 || total > 64<<20-f.UncompressedSize64 {
+			return fmt.Errorf("解压体积超限")
+		}
+		total += f.UncompressedSize64
+	}
+	for _, required := range []string{"module.prop", "bin/allin"} {
+		if !seen[required] {
+			return fmt.Errorf("缺少必需文件: %s", required)
+		}
+	}
+	return nil
+}
 
 // peekModuleID 从 zip 里读 module.prop 的 id。
 func peekModuleID(zipPath string) (string, error) {
@@ -440,16 +505,22 @@ func copyFile(src, dst string) error {
 		return err
 	}
 	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o777); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-	_, err = io.Copy(out, in)
-	return err
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // fetchBranchVersion 读仓库分支里 module.prop 的版本号。

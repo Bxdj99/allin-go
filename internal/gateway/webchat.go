@@ -88,7 +88,13 @@ func (s *Server) forwardWebChat(w http.ResponseWriter, r *http.Request, p *confi
 		return
 	}
 
-	sessKey := provider.SessionKey(p.ID, sessionFingerprint(body))
+	var bodyObject map[string]any
+	_ = json.Unmarshal(body, &bodyObject)
+	bodySession := SessionFromBody(bodyObject)
+	if bodySession == "" {
+		bodySession = sessionFingerprint(body)
+	}
+	sessKey := provider.SessionKey(p.ID, bodySession)
 	maxAttempts := s.maxAccountAttempts()
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		acct := s.pool.PickForSession(p, tried, sessKey)

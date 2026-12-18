@@ -277,7 +277,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if s == nil || s.store == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "网关配置尚未初始化"})
+			return
+		}
 		cfg := s.store.Snapshot()
+		if cfg == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "网关配置尚未初始化"})
+			return
+		}
 		if cfg.Server.AuthKey == "" && len(cfg.APIKeys) == 0 {
 			next(w, r)
 			return
@@ -343,52 +351,64 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
-	// Responses 协议字段比 Chat 多得多。先做一次规范化：
-	// 剔除未知字段（新客户端可能带新字段，剔除比拒绝宽容）、
-	// 把显式 null 视为未提供、对明显不合法的值给出明确报错。
-	//
-	// 这样客户端拿到的是「哪个字段错了」，而不是上游含糊的 invalid request。
-	// 见 responses_normalize.go（对齐上游 ResponsesBridge.normalize）。
-	if r.Method == http.MethodPost && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-		_ = r.Body.Close()
-		if err == nil {
-			var req map[string]any
-			if json.Unmarshal(body, &req) == nil {
-				if normalized, nerr := NormalizeResponsesRequest(req); nerr == nil {
-					if nb, merr := json.Marshal(normalized); merr == nil {
-						body = nb
-					}
-				} else {
-					// 规范化失败说明请求本身不合法，直接回明确错误，
-					// 不必白跑一次上游
-					s.fail(w, http.StatusBadRequest, nerr.Error())
-					return
-				}
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			r.ContentLength = int64(len(body))
+	// Responses 路径必须先做统一的 framing 和请求体边界校验。
+	if r.Method == http.MethodPost {
+		ing := ReadIngressBody(r, maxBodyBytes)
+		if !ing.OK() {
+			ing.Close()
+			s.fail(w, ing.Status, ing.Message)
+			return
 		}
+		defer ing.Close()
+		body := ing.Body
+		var req map[string]any
+		if json.Unmarshal(body, &req) == nil {
+			if normalized, nerr := NormalizeResponsesRequest(req); nerr == nil {
+				if nb, merr := json.Marshal(normalized); merr == nil {
+					body = nb
+				}
+			} else {
+				s.fail(w, http.StatusBadRequest, nerr.Error())
+				return
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.Header.Del("Content-Length")
 	}
+	// Responses 字段规范化已在有界读取后完成；转发端只读取内存副本。
 	s.forward(w, r, "/responses", protocolOpenAI)
 }
 
 func (s *Server) handleImages(w http.ResponseWriter, r *http.Request) {
+	// 先统一读取一次，图片请求也必须经过 framing、大小和内存预算检查。
+	var body []byte
+	if r.Method == http.MethodPost {
+		ing := ReadIngressBodyBinary(r, maxBodyBytes)
+		if !ing.OK() {
+			ing.Close()
+			s.fail(w, ing.Status, ing.Message)
+			return
+		}
+		defer ing.Close()
+		body = ing.Body
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.Header.Del("Content-Length")
+	}
 	// Codex 生图走独立协议（自己的端点、请求体、只认 ChatGPT 账号），
 	// 先分流；不属于它的请求原样交给通用转发。
 	if r.Method == http.MethodPost && r.Body != nil {
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-		_ = r.Body.Close()
-		if err == nil {
-			if s.handleImagesCodex(w, r, body) {
-				return
-			}
-			if s.handleImagesWorkBuddy(w, r, body, false) {
-				return
-			}
-			// 还回去给 forward 读
-			r.Body = io.NopCloser(bytes.NewReader(body))
+		if s.handleImagesCodex(w, r, body) {
+			return
 		}
+		if s.handleImagesWorkBuddy(w, r, body, false) {
+			return
+		}
+		// 还回去给 forward 读；forward 会再次读取已验证的内存副本。
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		r.Header.Del("Content-Length")
 	}
 	s.forward(w, r, "/images/generations", protocolOpenAI)
 }
@@ -402,12 +422,14 @@ func (s *Server) handleImagesEdits(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "只支持 POST"})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxBodyBytes))
-	_ = r.Body.Close()
-	if err != nil {
-		s.fail(w, http.StatusBadRequest, "读取请求体失败: "+err.Error())
+	ing := ReadIngressBodyBinary(r, maxBodyBytes)
+	if !ing.OK() {
+		ing.Close()
+		s.fail(w, ing.Status, ing.Message)
 		return
 	}
+	defer ing.Close()
+	body := ing.Body
 	if s.handleImagesWorkBuddy(w, r, body, true) {
 		return
 	}
@@ -460,7 +482,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		s.fail(w, ing.Status, msg)
 		return
 	}
-	// 预算在请求处理结束时归还（body 已复制进内存，之后不再需要 lease）
+	// body 后续只读；预算覆盖整个同步请求处理生命周期，return 时归还。
 	defer ing.Close()
 	body := ing.Body
 
@@ -1050,7 +1072,13 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, apiPath string,
 		// x-session-id、x-opencode-session ...）。头里拿不到时指纹会退化成
 		// 「第一条 user 消息」，一旦注入内容变化就整个换 key，缓存白丢。
 		headerSess := SessionFromHeaders(r.Header)
+		var bodyObject map[string]any
+		_ = json.Unmarshal(body, &bodyObject)
+		bodySession := SessionFromBody(bodyObject)
 		fp := headerSess
+		if fp == "" {
+			fp = bodySession
+		}
 		if fp == "" {
 			fp = sessionFingerprint(body)
 		}
@@ -1800,8 +1828,9 @@ func (s *Server) relay(w http.ResponseWriter, resp *http.Response, stream, needB
 			log.Printf("[TOOL] %s/%s %s", providerID, model, prob)
 			quality.RecordError("toolpair")
 		}
-		// 已经写完流：ok 只看上游状态码，token 拿不到就记 0
-		uc.record(providerID, model, resp.StatusCode < 400, insp.result())
+		// 被 loop guard、工具完整性异常或客户端写失败中断的流不能记为成功。
+		streamOK := resp.StatusCode >= 200 && resp.StatusCode < 400 && insp.tripped == nil && insp.toolProblem() == ""
+		uc.record(providerID, model, streamOK, insp.result())
 		return
 	}
 
