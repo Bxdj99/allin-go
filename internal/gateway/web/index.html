@@ -875,7 +875,7 @@
       <button class="btn sm" id="btnCreditStatsToggle" style="margin-left:6px">—</button>
       <button class="btn sm danger" id="btnUsageReset" style="margin-left:6px">清零</button></h2>
     <div class="dim" style="font-size:12px;margin-bottom:10px">
-      按账号累计消耗的积分与 token，<b>数据会落盘，重启后继续累加</b>。
+      按账号累计消耗的积分与 token，<b>数据会落盘，重启后继续累加</b>。缓存字段是否被上游报告会单独显示；输入/输出比例很高时，优先检查上下文和工具定义大小。
     </div>
     <div id="usageSummary" class="dim">点「刷新」加载</div>
     <div id="usageTable" style="margin-top:10px"></div>
@@ -1608,7 +1608,27 @@ function pickErr(data, status) {
   return 'HTTP ' + status;
 }
 
+// 合并并发 GET，避免同一标签 loader/reload 被快速重复触发时重复传输大响应。
+// 只合并只读 GET；POST/PUT/DELETE 必须每次单独执行，不能去重有副作用的操作。
+const _apiGetInflight = new Map();
 async function api(path, opts) {
+  opts = opts || {};
+  const method = String(opts.method || 'GET').toUpperCase();
+  // Include auth identity in the key: changing the gateway key must not reuse a
+  // request that is still in flight with the previous Authorization header.
+  const dedupeKey = path + '|' + (S.key || '');
+  if (method === 'GET' && !opts.noDedupe && _apiGetInflight.has(dedupeKey)) {
+    return _apiGetInflight.get(dedupeKey);
+  }
+  if (method === 'GET' && !opts.noDedupe) {
+    const p = apiRequest(path, opts);
+    _apiGetInflight.set(dedupeKey, p);
+    try { return await p; } finally { if (_apiGetInflight.get(dedupeKey) === p) _apiGetInflight.delete(dedupeKey); }
+  }
+  return apiRequest(path, opts);
+}
+
+async function apiRequest(path, opts) {
   opts = opts || {};
   const init = { method: opts.method || 'GET', headers: { 'Accept': 'application/json' } };
   if (S.key) init.headers['Authorization'] = 'Bearer ' + S.key;
@@ -1658,7 +1678,7 @@ function setKey(k, reload) {
   // 顶部「客户端连接信息」里的 Key 跟着变（本轮新口令默认仍打码显示）
   ccKeyShown = false;
   renderClientCard();
-  if (reload) reloadTab();
+  if (reload) reloadTab(true);
 }
 
 // 优先级：URL hash (#key=xxx) > localStorage
@@ -1696,35 +1716,52 @@ on('keyTop', 'keydown', (e) => {
 
 /* ===================== 标签页切换 ===================== */
 const LOADERS = {
-  overview: async () => { await loadOverview(); await loadHealth(); await loadPortNotice(); },
+  overview: async () => {
+    // 三个只读卡片互不依赖，并行加载；api GET 去重会合并重入请求。
+    await Promise.all([loadOverview(), loadHealth(), loadPortNotice()]);
+  },
   // 「任务」页：自动任务开关与执行时间、签到、额度、积分、手动跑批、思考强度
   tasks: async () => {
-    await loadSchedule();
-    await loadCheckinStatus();
-    await loadAllowanceAll();
-    await loadCredits();
-    await loadTaskStatus();
-    await loadEffort();
+    // 任务页各卡片只读且互不依赖；并行减少移动端首屏等待。
+    await Promise.all([
+      loadSchedule(), loadCheckinStatus(), loadAllowanceAll(),
+      loadCredits(), loadTaskStatus(), loadEffort(),
+    ]);
   },
-  providers: async () => { await loadProviders(); await loadProbeProviders(); },
+  providers: async () => {
+    // 探测供应商列表不依赖详情渲染，和列表并行读取。
+    await Promise.all([loadProviders(), loadProbeProviders()]);
+  },
   accounts: loadAccountsTab,
   // 注意：同一个键只能定义一次。之前 usage 写了两次，
   // 后一个 loadUsage 覆盖了前面，导致保底开关与积分统计的状态从不加载，
   // 用户看到的就是「打开保底，返回再进来又变回关闭」。
   usage: async () => {
-    await loadAccountStatus();
-    await loadUsage();
-    await loadCreditStatsToggle();
-    await loadCreditStats();
+    // 账号状态、累计用量、统计开关和明细均为只读接口，允许并发加载。
+    await Promise.all([
+      loadAccountStatus(), loadUsage(), loadCreditStatsToggle(), loadCreditStats(),
+    ]);
   },
   groups: loadGroups,
   failDisable: loadFailDisable,
-  logs: async () => { await loadLogs(); await loadDiag(); },
-  settings: async () => { await loadSettings(); await loadKeys(); await loadPrompt(); await loadMiddleware(); await loadPrivacy(); await loadEffort(); await checkUpdate(); await loadSwitchPolicy(); await loadRoutingRules(); await loadKeepaliveHours(); },
+  logs: async () => {
+    // 日志、诊断、质量、工具统计全部是只读接口；并发读取且不让 loadLogs
+    // 内部再启动第二轮同接口请求。
+    await Promise.all([loadLogs(), loadDiag(), loadQuality(), loadToolUsage()]);
+  },
+  settings: async () => {
+    // 设置卡片互不依赖；并发加载避免十余个接口串行叠加移动网络延迟。
+    await Promise.all([
+      loadSettings(), loadKeys(), loadPrompt(), loadMiddleware(), loadPrivacy(),
+      loadEffort(), checkUpdate(), loadSwitchPolicy(), loadRoutingRules(), loadKeepaliveHours(),
+    ]);
+  },
 };
 
 function switchTab(name) {
+  if (S.tab === name) return;
   S.tab = name;
+  S._loadingTab = name;
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + name));
   window.scrollTo({ top: 0 });
@@ -1739,11 +1776,22 @@ function switchTab(name) {
     }
   } catch (e) { /* 忽略 */ }
   const fn = LOADERS[name];
-  if (fn) fn();
+  if (fn) {
+    Promise.resolve(fn()).finally(() => {
+      if (S._loadingTab === name) S._loadingTab = '';
+    });
+  } else {
+    S._loadingTab = '';
+  }
 }
-function reloadTab() {
-  const fn = LOADERS[S.tab];
-  if (fn) fn();
+function reloadTab(force) {
+  const tab = S.tab;
+  const fn = LOADERS[tab];
+  if (!fn || (S._loadingTab === tab && !force)) return;
+  S._loadingTab = tab;
+  Promise.resolve(fn()).finally(() => {
+    if (S._loadingTab === tab) S._loadingTab = '';
+  });
 }
 document.querySelectorAll('.tab').forEach((b) => {
   b.addEventListener('click', () => switchTab(b.dataset.tab));
@@ -2058,25 +2106,21 @@ function setHealth(ok, text) {
 
 async function loadOverview() {
   el('endpoint').textContent = location.host + '/v1';
-  // 连接信息卡片先按本地已知信息画一遍（端口可能要等 /api/status 回来才准）
+  // status 与 models 都是本地只读接口，不能因串行等待放大移动端首屏耗时。
   renderClientCard();
-  // 运行状态
+  const statusP = api('/api/status');
+  const modelsP = api('/api/models');
   try {
-    const s = await api('/api/status');
+    const s = await statusP;
     S.status = s;
     renderStatus(s);
     setHealth(true, '在线 ' + fmtDur(s.uptimeSec));
   } catch (e) {
     el('statGrid').innerHTML = '<div class="err">加载运行状态失败：' + esc(e.message) + '</div>';
     setHealth(false, '异常');
-    el('modelCount').textContent = '';
-    el('models').innerHTML = '<span class="dim">口令缺失或服务不可用时无法读取模型</span>';
-    renderClientCard();
-    return;
   }
-  // 模型列表（同时给连接信息卡取一个模型名示例）
   try {
-    const m = await api('/api/models');
+    const m = await modelsP;
     const list = (m && m.data) || [];
     S.models = list.map((x) => x.id);
     el('modelCount').textContent = '(' + list.length + ')';
@@ -2330,9 +2374,9 @@ async function syncModels(boxId) {
     });
     if (out) out.innerHTML = html || '<span class="dim">没有可同步的供应商</span>';
     toast('模型目录已同步，共 ' + (d.modelTotal || 0) + ' 个模型', 'ok');
-    // 刷新供应商与模型列表（总览页的勾选列表要跟着变）
+    // 刷新供应商状态；总览仅在当前可见时刷新，避免后台标签额外打 API。
     if (typeof loadProviders === 'function') await loadProviders();
-    try { await loadOverview(); } catch (e) { /* 忽略 */ }
+    if (S.tab === 'overview') await loadOverview();
   } catch (e) {
     if (out) out.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
     toast(e.message, 'err');
@@ -2526,8 +2570,8 @@ async function probeOverviewModels() {
       }
     }
     toast('检测完成：可用 ' + totalOk + ' / 不可用 ' + totalBad, totalBad ? 'warn' : 'ok');
-    // 重绘：用当前 /v1/models 结果作为「已勾选」基准
-    try { await loadOverview(); } catch (e) { /* 忽略 */ }
+    // 仅总览页可见时刷新模型列表，后台标签不发额外 GET。
+    if (S.tab === 'overview') await loadOverview();
   } catch (e) {
     toast(e.message, 'err');
   } finally {
@@ -4257,7 +4301,6 @@ on('btnTrimToggle', 'click', async (e) => {
 });
 
 async function loadLogs() {
-  await loadCompress();
   try {
     const d = await api('/api/logs?limit=100');
     _logsEnabled = !!d.enabled;
@@ -4267,9 +4310,6 @@ async function loadLogs() {
   } catch (e) {
     el('logSummary').innerHTML = '<span class="err">加载失败：' + esc(e.message) + '</span>';
   }
-  // 这两份统计不受日志开关影响，单独拉
-  loadQuality();
-  loadToolUsage();
 }
 
 // 请求质量：错误分类 / 裁剪收益 / 平均尝试次数
@@ -4299,6 +4339,7 @@ async function loadQuality() {
       + (Number(avg) > 1.5 ? ' <span class="err">（换号偏多）</span>' : '') + '</div>'
       + '<div style="margin-top:6px">真错误 <b style="color:#ef4444">' + real + '</b></div>'
       + '<div style="margin-top:6px">错误分布：' + errHtml + '</div>'
+      + '<div class="dim" style="margin-top:6px">面板状态/统计 GET 不会调用模型；这里只读网关侧快照。</div>'
       + '<div style="margin-top:6px">裁剪 <b>' + (d.trimHits || 0) + '</b> 次，省下 <b>'
       + (d.trimSaved || 0).toLocaleString() + '</b> token'
       + (d.trimRatio ? '（占 <b>' + (d.trimRatio * 100).toFixed(1) + '%</b>）' : '') + '</div>';
@@ -4521,6 +4562,8 @@ async function loadCreditStats() {
       '共 <b>' + (d.totalReq || 0) + '</b> 次调用';
 
     const body = rows.map((r) => {
+      const hit = r.hitRate == null ? '—' : (Number(r.hitRate) * 100).toFixed(1) + '%';
+      const known = Number(r.cacheKnown || 0);
       return '<tr>' +
         '<td style="font-size:11px">' + esc(r.providerId) + '</td>' +
         '<td>' + esc(r.accountId) + '</td>' +
@@ -4528,14 +4571,16 @@ async function loadCreditStats() {
         '<td>' + (r.requests || 0) + '</td>' +
         '<td style="font-size:11px">' + fmtTokens(r.inTokens) + '</td>' +
         '<td style="font-size:11px">' + fmtTokens(r.outTokens) + '</td>' +
+        '<td style="font-size:11px">' + hit + (known ? '<div class="dim">可观测 ' + known + ' 次</div>' : '') + '</td>' +
         '</tr>';
     }).join('');
 
     el('usageTable').innerHTML =
       '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">' +
       '<thead><tr style="text-align:left;opacity:.6">' +
-      '<th>供应商</th><th>账号</th><th>积分</th><th>调用</th><th>输入 token</th><th>输出 token</th>' +
-      '</tr></thead><tbody>' + body + '</tbody></table></div>';
+      '<th>供应商</th><th>账号</th><th>积分</th><th>调用</th><th>输入 token</th><th>输出 token</th><th>缓存命中*</th>' +
+      '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+      '<div class="dim" style="font-size:11px;margin-top:6px">* 仅统计上游实际返回缓存字段的请求；“—”表示未报告或无样本，不等于 0% 命中。</div>';
   } catch (err) {
     el('usageSummary').innerHTML = '<span class="err">加载失败：' + esc(err.message) + '</span>';
   }
@@ -4684,7 +4729,8 @@ on('btnProbeAccounts', 'click', async (e) => {
       '<div style="margin-bottom:8px">' + summary.join('　') + '</div>' +
       '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px">' +
       '<thead><tr style="text-align:left;opacity:.6"><th>供应商</th><th>账号</th><th>状态</th><th>说明</th><th>操作</th></tr></thead>' +
-      '<tbody>' + body + '</tbody></table></div>';
+      '<tbody>' + body + '</tbody></table></div>' +
+      '<div class="dim" style="font-size:11px;margin-top:6px">* 仅统计上游实际返回缓存字段的请求；“—”表示上游未提供或没有可用样本，不等于 0% 命中。</div>';
     await loadProviders();
   } catch (err) {
     el('probeBoxAccounts').innerHTML = '<span class="err">检测失败：' + esc(err.message) + '</span>';
@@ -6020,8 +6066,7 @@ async function loadUsageDetail() {
     renderUsageProviders(prov);
     renderUsageHours(hours);
     renderUsageRecent(recent);
-    // 顺带刷新逐请求明细，省得用户还得再点一次
-    loadRequestLog();
+    // 逐请求明细由独立按钮/卡片按需加载，避免用量详情打开时额外拉一份日志快照。
     el('usageSubHead').textContent = '（最近 ' + (prov.days || hours.days || 7) + ' 天）';
   } catch (e) {
     pb.innerHTML = '<span class="err">' + esc(e.message) + '</span>';
@@ -6704,12 +6749,12 @@ function onBackToPanel() {
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
-  loadOverview();
-  loadHealth();
+  // 回前台只刷新当前页；GET in-flight 合并会吸收 focus/visibility 重叠调用。
+  reloadTab();
   onBackToPanel();
 });
-// pageshow 覆盖 bfcache 返回（visibilitychange 有时不触发）。
-window.addEventListener('pageshow', (e) => { if (e.persisted) { loadHealth(); onBackToPanel(); } });
-window.addEventListener('focus', () => { loadHealth(); onBackToPanel(); });
+// bfcache 返回刷新当前可见页；focus 只处理待完成登录，不额外重拉健康接口。
+window.addEventListener('pageshow', (e) => { if (e.persisted) { reloadTab(); onBackToPanel(); } });
+window.addEventListener('focus', onBackToPanel);
 </script></body>
 </html>

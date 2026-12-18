@@ -54,10 +54,17 @@ func recordToolsDeclared(names []string) {
 	if len(names) == 0 {
 		return
 	}
+	// 一次请求中同名工具可能被重复声明或嵌套展开多次；指标口径是
+	// 「有多少个请求包含该工具」，不是 JSON 数组里出现几次。
+	declaredOnce := make(map[string]struct{}, len(names))
 	for _, n := range names {
 		if n == "" {
 			continue
 		}
+		if _, seen := declaredOnce[n]; seen {
+			continue
+		}
+		declaredOnce[n] = struct{}{}
 		toolStat(n).declared.Add(1)
 	}
 	toolUsageMu.RLock()

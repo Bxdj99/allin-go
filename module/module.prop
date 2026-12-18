@@ -1,6 +1,6 @@
 id=allin
 name=All In
-version=v1.167.0-go
-versionCode=220000
+version=v1.168.0-go
+versionCode=220100
 author=M0SS
-description=**v1.167.0 全面审计修复**：统一 Responses/Images 入站体边界；修复豆包 SSE 心跳递归、WorkBuddy 刷新读错及 loop guard 成功误记；在线更新包拒绝路径穿越与未知条目；配置 staging 防旧数据覆盖，配置落盘使用唯一临时文件并回滚内存状态；无 setuidgid 时禁止 root 启动。
+description=**v1.168.0 UI与Token优化**：只读 API 并发加载与 in-flight 去重；日志页移除重复 quality/tools 请求；状态恢复只刷新当前页；用量表显示缓存命中率及可观测样本；修正工具定义每请求重复计数。模型 token 优化证据和边界见 UI专项审计文档。

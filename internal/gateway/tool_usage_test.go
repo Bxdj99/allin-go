@@ -109,6 +109,19 @@ func TestToolUsageIdleDetection(t *testing.T) {
 	}
 }
 
+// 同一请求里重复出现同名定义只计一次声明。
+func TestToolUsageDuplicateDeclarationInOneRequestCountsOnce(t *testing.T) {
+	toolUsageMu.Lock()
+	toolUsageTable = map[string]*toolUsageStat{}
+	toolUsageMu.Unlock()
+	body := []byte(`{"tools":[{"type":"function","function":{"name":"x"}},{"type":"function","function":{"name":"x"}}],"messages":[]}`)
+	recordToolTraffic(body)
+	rows := toolUsageRows()
+	if len(rows) != 1 || rows[0].Declared != 1 {
+		t.Fatalf("same tool should count once per request, got %+v", rows)
+	}
+}
+
 // 多次请求应累计声明次数。
 func TestToolUsageAccumulates(t *testing.T) {
 	toolUsageMu.Lock()

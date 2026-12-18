@@ -39,7 +39,7 @@ func TestValidateUpdateArchive(t *testing.T) {
 		t.Fatalf("valid archive rejected: %v", err)
 	}
 
-	for _, name := range []string{"../../outside", "/tmp/outside", "bin\\\\allin", "extra.txt"} {
+	for _, name := range []string{"../../outside", "/tmp/outside", "bin\\allin", "extra.txt"} {
 		p := makeUpdateZip(t, map[string]string{"module.prop": "id=allin\\n", "bin/allin": "binary", name: "bad"})
 		if err := validateUpdateArchive(p); err == nil {
 			t.Errorf("unsafe archive entry %q accepted", name)
