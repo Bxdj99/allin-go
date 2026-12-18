@@ -1,6 +1,11 @@
 # All In Go 版功能清单
 
-版本：v1.164.0-go（对齐上游 All-in 1.3.0-test）
+版本：v1.166.0-go（对齐上游 All-in 1.3.0-test）
+
+## v1.166.0 变更（2026-12-18）
+- 修复 OAuth 本机回调在 IPv6 `::1` 监听失败时被静默当作成功的问题。`localhost` 可能解析到 IPv6；旧逻辑只保留 IPv4 listener 并返回已就绪，浏览器回调将无法到达。现在双栈任一绑定失败都会关闭已成功创建的 listener 并返回带端口上下文的错误，现有登录流程会提示用户粘贴完整回调 URL。
+- 新增 `TestStartCodeWaiterClosesIPv4WhenIPv6BindFails`，模拟 IPv6 bind 失败，验证返回错误、无半成品 waiter 且 IPv4 listener 被关闭。
+- 验收：`go test ./...`、`go vet ./...`、Linux/arm64 静态构建及模块 ZIP 版本一致性检查通过。竞态检测因当前 chroot 的 ThreadSanitizer 地址空间不支持而无法运行。
 
 ## v1.164.0 变更（2026-12-06）
 - **登录不再挤掉网关面板**（用户实测痛点：授权回调跳回面板、或"在浏览器打开"同标签跳转，把网关页顶掉，浮条/轮询全没、感知不到登录完成）：

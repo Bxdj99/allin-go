@@ -1,6 +1,6 @@
 package gateway
 
-// 第二批供应商登录入口（8 家），统一成「两段式」：
+// 第二批供应商登录入口，统一成「两段式」：
 //
 //	POST /api/auth/<vendor>/start         → {ok, flowId, url?, userCode?, verificationUri?, intervalMs?, deadline?, needsCode?, needsCookie?, hint?}
 //	GET  /api/auth/<vendor>/poll?flowId=  → {ok, status: pending|done|failed|need_code|need_cookie, account?, error?, hint?}
@@ -246,6 +246,8 @@ var (
 //
 // 为什么要自己起监听：手机上的网关和浏览器是同一台机器，
 // 授权页跳到 localhost 时正好能打到我们；做不到时面板还有「粘贴回调链接」兜底。
+var listenCodeCallback = net.Listen
+
 type codeWaiter struct {
 	// onCode 是「回调收到 code 时」的钩子：由网关注入，
 	// 负责立刻换票 + 写账号 —— 不再等面板下一次轮询。
@@ -264,7 +266,7 @@ type codeWaiter struct {
 
 // startCodeWaiter 在指定端口上挂一个只认 path 的一次性回调接收器。
 func startCodeWaiter(port int, path string) (*codeWaiter, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	ln, err := listenCodeCallback("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		return nil, err
 	}
@@ -327,10 +329,13 @@ try{ if(window.opener){ window.opener.postMessage({type:'allin-auth-done'}, '*')
 	// 浏览器访问 http://localhost:1456 时，部分 Android 会先解析到 ::1，
 	// 只绑 127.0.0.1 就收不到回调 —— 表现为「授权完停在回调页、
 	// 面板报授权码已失效、钩子从未触发」（2026-12-02 实测）。
-	if ln6, e6 := net.Listen("tcp", fmt.Sprintf("[::1]:%d", port)); e6 == nil {
-		cw.ln6 = ln6
-		go func() { _ = srv.Serve(ln6) }()
+	ln6, err := listenCodeCallback("tcp", fmt.Sprintf("[::1]:%d", port))
+	if err != nil {
+		_ = ln.Close()
+		return nil, fmt.Errorf("IPv6 回环回调监听失败（端口 %d）：%w", port, err)
 	}
+	cw.ln6 = ln6
+	go func() { _ = srv.Serve(ln6) }()
 
 	return cw, nil
 }
